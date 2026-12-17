@@ -2,10 +2,10 @@ import os
 
 
 def exec(file_path: str | None, contents: str | None) -> str:
-    if not file_path:
+    if not isinstance(file_path, str) or not file_path:
         return "Error: file_path argument is required"
 
-    if contents is None:
+    if not isinstance(contents, str):
         return "Error: content argument is required"
 
     try:

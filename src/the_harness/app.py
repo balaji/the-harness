@@ -4,7 +4,7 @@ import sys
 from typing import Any, cast
 
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import APIError, OpenAI
 from openai.types.chat import (
     ChatCompletionMessage,
     ChatCompletionMessageFunctionToolCall,
@@ -16,12 +16,14 @@ from the_harness.tools import TOOLS_CATALOG
 from the_harness.tools.bash import exec as bash_tool
 from the_harness.tools.read import exec as read_tool
 from the_harness.tools.write import exec as write_tool
+from the_harness.utils import StringRequiredException, require_str, truncate_output
 
 load_dotenv()
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
 MODEL = os.getenv("OPENROUTER_MODEL", default="anthropic/claude-haiku-4.5")
+REQUEST_TIMEOUT_SECONDS = 120
 
 
 def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
@@ -43,6 +45,9 @@ def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
 
 
 def _execute_tool(name: str, raw_arguments: str) -> str:
+    if not isinstance(raw_arguments, str):
+        return f"Error: arguments for tool '{name}' must be a JSON string"
+
     try:
         args = JSON.loads(raw_arguments)
     except JSON.JSONDecodeError as e:
@@ -51,15 +56,18 @@ def _execute_tool(name: str, raw_arguments: str) -> str:
     if not isinstance(args, dict):
         return f"Error: expected JSON object arguments for tool '{name}', got {type(args).__name__}"
 
-    match name:
-        case "Read":
-            return read_tool(args.get("file_path"))
-        case "Write":
-            return write_tool(args.get("file_path"), args.get("content"))
-        case "Bash":
-            return bash_tool(args.get("command"))
-        case _:
-            return f"Error: unknown tool '{name}'"
+    try:
+        match name:
+            case "Read":
+                return read_tool(require_str(args, "file_path"))
+            case "Write":
+                return write_tool(require_str(args, "file_path"), require_str(args, "content"))
+            case "Bash":
+                return bash_tool(require_str(args, "command"))
+            case _:
+                return f"Error: unknown tool '{name}'"
+    except StringRequiredException as e:
+        return f"{e}"
 
 
 def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
@@ -70,7 +78,7 @@ def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
         messages.append(
             {
                 "role": "system",
-                "content": f"You have access to the following skills:\n\n#{skills_str}",
+                "content": f"You have access to the following skills:\n\n{skills_str}",
             }
         )
     return messages
@@ -78,19 +86,24 @@ def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
 
 def the_loop(args, max_turns: int = 30) -> str | None:
     if not API_KEY:
-        raise RuntimeError("MODEL_API_KEY is not set")
+        raise RuntimeError("OPENROUTER_API_KEY is not set")
 
-    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
+    client = OpenAI(api_key=API_KEY, base_url=BASE_URL, timeout=REQUEST_TIMEOUT_SECONDS)
     messages = _initialize_messages(args.p)
     for _ in range(max_turns):
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=messages,
-            tools=TOOLS_CATALOG,
-        )
+        try:
+            response = client.chat.completions.create(
+                model=MODEL,
+                messages=messages,
+                tools=TOOLS_CATALOG,
+            )
+        except APIError as e:
+            print(f"Error calling model: {e}", file=sys.stderr)
+            return None
 
         if not response.choices:
-            raise RuntimeError("no choices in response")
+            print("Error: no choices in response", file=sys.stderr)
+            return None
 
         first_choice = response.choices[0]
         msg = first_choice.message
@@ -103,10 +116,19 @@ def the_loop(args, max_turns: int = 30) -> str | None:
 
         for tool_call in msg.tool_calls:
             if tool_call.type == "function":
-                result = _execute_tool(tool_call.function.name, tool_call.function.arguments)
+                name = tool_call.function.name
+                raw_arguments = tool_call.function.arguments
+                if isinstance(raw_arguments, str):
+                    print(f"[tool] {name} {truncate_output(raw_arguments)}", file=sys.stderr)
+                    result = _execute_tool(name, raw_arguments)
+                else:
+                    print(f"[tool] {name} (invalid arguments)", file=sys.stderr)
+                    result = f"Error: arguments for tool '{name}' must be a JSON string"
             else:
+                print(f"[tool] unsupported type {tool_call.type}", file=sys.stderr)
                 result = f"Error: unsupported tool call type '{tool_call.type}'"
 
+            print(result, file=sys.stderr)
             messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
 
     print(f"Reached max turns ({max_turns}) without completion.", file=sys.stderr)

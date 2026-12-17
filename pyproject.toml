@@ -1,0 +1,28 @@
+[project]
+name = "the-harness"
+version = "0.1.0"
+description = "My little LLM Harness"
+readme = "README.md"
+authors = [
+    { name = "Balaji Damodaran", email = "damodaran.balaji@gmail.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "openai>=2.15.0",
+    "python-dotenv>=1.2.4",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+line-length = 100
+
+[project.scripts]
+th = "the_harness:main"
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14.0"]
+build-backend = "uv_build"

@@ -1,5 +1,7 @@
-from the_harness.app import the_loop
 import argparse
+
+from the_harness.app import the_loop
+
 
 def main() -> None:
     p = argparse.ArgumentParser()

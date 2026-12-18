@@ -151,6 +151,83 @@ class TestSkills:
 
         assert skills["empty"].body == ""
 
+    def test_loads_named_arguments_from_frontmatter(self, tmp_path: Path) -> None:
+        inline = tmp_path / "inline"
+        inline.mkdir()
+        (inline / "SKILL.md").write_text(
+            "---\nname: inline\ndescription: inline args\narguments: [name, age]\n---\nhi\n",
+            encoding="utf-8",
+        )
+        block = tmp_path / "block"
+        block.mkdir()
+        (block / "SKILL.md").write_text(
+            "---\n"
+            "name: block\n"
+            "description: block args\n"
+            "arguments:\n"
+            "  - first_name\n"
+            "  - file-path\n"
+            "---\n"
+            "hi\n",
+            encoding="utf-8",
+        )
+        empty_list = tmp_path / "empty_list"
+        empty_list.mkdir()
+        (empty_list / "SKILL.md").write_text(
+            "---\nname: empty_list\ndescription: empty list\narguments: []\n---\nhi\n",
+            encoding="utf-8",
+        )
+        null_args = tmp_path / "null_args"
+        null_args.mkdir()
+        (null_args / "SKILL.md").write_text(
+            "---\nname: null_args\ndescription: null args\narguments:\n---\nhi\n",
+            encoding="utf-8",
+        )
+        omitted = tmp_path / "omitted"
+        omitted.mkdir()
+        (omitted / "SKILL.md").write_text(
+            "---\nname: omitted\ndescription: omitted args\n---\nhi\n",
+            encoding="utf-8",
+        )
+
+        skills = identified_claude_skills(tmp_path)
+
+        assert skills["inline"].arguments == ("name", "age")
+        assert skills["block"].arguments == ("first_name", "file-path")
+        assert skills["empty_list"].arguments == ()
+        assert skills["null_args"].arguments == ()
+        assert skills["omitted"].arguments == ()
+
+    def test_skips_skills_with_invalid_arguments(self, tmp_path: Path) -> None:
+        valid = tmp_path / "valid"
+        valid.mkdir()
+        (valid / "SKILL.md").write_text(
+            "---\nname: valid\ndescription: valid skill\narguments: [name]\n---\nhi $name\n",
+            encoding="utf-8",
+        )
+
+        invalid_specs = {
+            "non_list": "arguments: name",
+            "non_str": "arguments: [name, 123]",
+            "empty_str": 'arguments: [""]',
+            "numeric": 'arguments: ["0"]',
+            "whitespace": 'arguments: ["foo bar"]',
+            "leading_hyphen": 'arguments: ["-a"]',
+            "trailing_hyphen": 'arguments: ["a-"]',
+            "duplicate": "arguments: [name, name]",
+        }
+        for folder, arg_line in invalid_specs.items():
+            skill_dir = tmp_path / folder
+            skill_dir.mkdir()
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {folder}\ndescription: invalid\n{arg_line}\n---\nbody\n",
+                encoding="utf-8",
+            )
+
+        skills = identified_claude_skills(tmp_path)
+
+        assert list(skills) == ["valid"]
+
 
 class TestMessages:
     def _use_skills(self, monkeypatch: pytest.MonkeyPatch, skills_dir: Path) -> None:
@@ -304,6 +381,49 @@ class TestMessages:
         assert without_args[1]["content"] == "Fix the issue carefully."
         assert without_args[2]["content"] == "/fix-issue"
 
+    def test_named_arguments_skill_end_to_end(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        skill_dir = tmp_path / "greet"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\n"
+            "name: greet\n"
+            "description: greet user\n"
+            "arguments: [name, age]\n"
+            "---\n"
+            "Hello $name, age $age ($0 / $ARGUMENTS)\n",
+            encoding="utf-8",
+        )
+        self._use_skills(monkeypatch, tmp_path)
+
+        messages = app._initialize_messages("/greet Alice 30")
+
+        assert [message["role"] for message in messages] == ["system", "user", "user"]
+        assert messages[1]["content"] == "Hello Alice, age 30 ($0 / $ARGUMENTS)"
+        assert messages[2]["content"] == "/greet Alice 30"
+
+    def test_stacked_named_and_positional_skills(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        greet_dir = tmp_path / "greet"
+        greet_dir.mkdir()
+        (greet_dir / "SKILL.md").write_text(
+            "---\nname: greet\ndescription: greet\narguments: [name, age]\n---\n$name is $age\n",
+            encoding="utf-8",
+        )
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        (log_dir / "SKILL.md").write_text(
+            "---\nname: log\ndescription: log\n---\nlog: $ARGUMENTS\n",
+            encoding="utf-8",
+        )
+        self._use_skills(monkeypatch, tmp_path)
+
+        messages = app._initialize_messages("/greet /log Alice 30")
+
+        assert messages[1]["content"] == "Alice is 30\nlog: Alice 30"
+
 
 class TestSlashCommandsInPrompt:
     def test_single_command_without_text(self) -> None:
@@ -428,8 +548,14 @@ class TestLoop:
 
 class TestSkillArguments:
     @staticmethod
-    def _skill(body: str) -> Skill:
-        return Skill(name="demo", description="demo", path=Path("SKILL.md"), body=body)
+    def _skill(body: str, arguments: tuple[str, ...] = ()) -> Skill:
+        return Skill(
+            name="demo",
+            description="demo",
+            path=Path("SKILL.md"),
+            body=body,
+            arguments=arguments,
+        )
 
     def test_has_arguments_detects_all_forms(self) -> None:
         assert self._skill("all: $ARGUMENTS").has_arguments() is True
@@ -501,3 +627,72 @@ class TestSkillArguments:
     def test_unclosed_quote_falls_back_to_whitespace_split(self) -> None:
         skill = self._skill("first=$0 second=$1")
         assert substitute_arguments(skill, '"unclosed arg') == 'first="unclosed second=arg'
+
+    def test_named_arguments_has_arguments_and_ignores_default_placeholders(self) -> None:
+        args = ("name", "age")
+        assert self._skill("hi $name", args).has_arguments() is True
+        assert self._skill("age $age", args).has_arguments() is True
+        for body in (
+            "$ARGUMENTS",
+            "$ARGUMENTS[0]",
+            "$0",
+            "$1",
+            "$other",
+            "$names",
+            "$name_extra",
+            r"\$name",
+            r"\\\$name",
+        ):
+            assert self._skill(body, args).has_arguments() is False
+
+    def test_named_arguments_substitution_basics(self) -> None:
+        args = ("name", "age")
+        skill = self._skill("name=$name age=$age again=$name", args)
+        assert substitute_arguments(skill, "Alice 30") == "name=Alice age=30 again=Alice"
+        assert substitute_arguments(skill, '"Alice Smith" 30') == (
+            "name=Alice Smith age=30 again=Alice Smith"
+        )
+        assert substitute_arguments(skill, "Alice") == "name=Alice age= again=Alice"
+        assert substitute_arguments(skill, "Alice 30 extra") == "name=Alice age=30 again=Alice"
+        assert substitute_arguments(skill, "") == "name= age= again="
+        assert substitute_arguments(skill, '"Alice 30') == 'name="Alice age=30 again="Alice'
+
+        only_second = self._skill("age=$age", args)
+        assert substitute_arguments(only_second, "Alice 30") == "age=30"
+
+    def test_named_arguments_ignore_other_argument_forms(self) -> None:
+        args = ("name", "age")
+        mixed = self._skill("$name $age $ARGUMENTS $ARGUMENTS[0] $0 $1 $other", args)
+        assert substitute_arguments(mixed, "Alice 30") == (
+            "Alice 30 $ARGUMENTS $ARGUMENTS[0] $0 $1 $other"
+        )
+
+        no_named_placeholder = self._skill("$ARGUMENTS $ARGUMENTS[0] $0 $1 $other", args)
+        assert substitute_arguments(no_named_placeholder, "") == (
+            "$ARGUMENTS $ARGUMENTS[0] $0 $1 $other"
+        )
+        assert substitute_arguments(no_named_placeholder, "Alice 30") == (
+            "$ARGUMENTS $ARGUMENTS[0] $0 $1 $other\n\nARGUMENTS: Alice 30"
+        )
+
+    def test_named_arguments_escaping_boundaries_and_overlaps(self) -> None:
+        escaped = self._skill(r"\$name \\\$name \\$name", ("name",))
+        assert substitute_arguments(escaped, "Alice") == r"\$name \\\$name \\Alice"
+
+        underscore_overlap = self._skill("$name_full and $name", ("name", "name_full"))
+        assert substitute_arguments(underscore_overlap, "Alice Bob") == "Bob and Alice"
+
+        hyphen_overlap = self._skill("$file-path and $file", ("file", "file-path"))
+        assert substitute_arguments(hyphen_overlap, "a.py b.py") == "b.py and a.py"
+
+        boundary = self._skill("$name-tag and $names", ("name",))
+        assert substitute_arguments(boundary, "Alice") == "Alice-tag and $names"
+
+    def test_named_arguments_no_double_substitution(self) -> None:
+        skill = self._skill("$first and $second", ("first", "second"))
+        assert substitute_arguments(skill, "$second ok") == "$second and ok"
+
+    def test_skill_rejects_invalid_or_duplicate_arguments(self) -> None:
+        for invalid in (("0",), ("",), ("foo bar",), ("-a",), ("a-",), ("name", "name")):
+            with pytest.raises(ValueError):
+                self._skill("body", invalid)

@@ -3,6 +3,7 @@ import re
 import shlex
 from collections.abc import Collection
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import frontmatter
@@ -14,6 +15,36 @@ _ARGUMENT_PATTERN = re.compile(
     r"(?<!\\)(?P<prefix>(?:\\\\)*)"
     r"(?:\$ARGUMENTS\[(?P<bracket_idx>\d+)\]|\$ARGUMENTS\b|\$(?P<pos_idx>\d+)\b)"
 )
+_ARGUMENT_NAME_PATTERN = re.compile(r"^[A-Za-z_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$")
+
+
+@lru_cache(maxsize=128)
+def _named_argument_pattern(arguments: tuple[str, ...]) -> re.Pattern[str]:
+    names = "|".join(re.escape(arg) for arg in sorted(arguments, key=len, reverse=True))
+    return re.compile(rf"(?<!\\)(?P<prefix>(?:\\\\)*)\$(?P<arg_name>{names})\b")
+
+
+def _validate_argument_names(arguments: tuple[str, ...]) -> None:
+    seen: set[str] = set()
+    for arg in arguments:
+        if not isinstance(arg, str) or not _ARGUMENT_NAME_PATTERN.match(arg):
+            raise ValueError(f"Invalid argument name: {arg!r}")
+        if arg in seen:
+            raise ValueError(f"Duplicate argument name: {arg!r}")
+        seen.add(arg)
+
+
+def _parse_frontmatter_arguments(raw: object) -> tuple[str, ...] | None:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        return None
+    arguments = tuple(raw)
+    try:
+        _validate_argument_names(arguments)
+    except ValueError:
+        return None
+    return arguments
 
 
 @dataclass(frozen=True)
@@ -22,8 +53,14 @@ class Skill:
     description: str
     path: Path
     body: str
+    arguments: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _validate_argument_names(self.arguments)
 
     def has_arguments(self) -> bool:
+        if self.arguments:
+            return bool(_named_argument_pattern(self.arguments).search(self.body))
         return bool(_ARGUMENT_PATTERN.search(self.body))
 
 
@@ -46,6 +83,18 @@ def substitute_arguments(s: Skill, phrase: str) -> str:
         return f"{s.body.rstrip()}\n\nARGUMENTS: {cleaned}"
 
     args = _split_arguments(phrase)
+
+    if s.arguments:
+        arg_indices = {name: idx for idx, name in enumerate(s.arguments)}
+        pattern = _named_argument_pattern(s.arguments)
+
+        def _replace_named(match: re.Match[str]) -> str:
+            prefix = match.group("prefix")
+            idx = arg_indices[match.group("arg_name")]
+            value = args[idx] if idx < len(args) else ""
+            return f"{prefix}{value}"
+
+        return pattern.sub(_replace_named, s.body)
 
     def _replace(match: re.Match[str]) -> str:
         prefix = match.group("prefix")
@@ -81,8 +130,18 @@ def identified_claude_skills(skills_dir: str | Path = ".claude/skills") -> dict[
         name = fm.get("name")
         description = fm.get("description")
         if isinstance(name, str) and isinstance(description, str):
+            arguments = _parse_frontmatter_arguments(fm.get("arguments"))
+            if arguments is None:
+                logger.warning("Invalid arguments in skill %s: %r", skill_file, fm.get("arguments"))
+                continue
             body = fm.content if isinstance(fm.content, str) else ""
-            skills[name] = Skill(name=name, description=description, path=skill_file, body=body)
+            skills[name] = Skill(
+                name=name,
+                description=description,
+                path=skill_file,
+                body=body,
+                arguments=arguments,
+            )
 
     return skills
 

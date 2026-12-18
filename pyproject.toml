@@ -23,7 +23,7 @@ dev = [
 line-length = 100
 
 [project.scripts]
-th = "the_harness:main"
+th = "the_harness:run"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]

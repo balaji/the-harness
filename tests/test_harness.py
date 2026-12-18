@@ -16,7 +16,12 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 
 from the_harness import app
-from the_harness.skills.parser import identified_claude_skills
+from the_harness.prompt.parser import (
+    Skill,
+    identified_claude_skills,
+    slash_commands_in_prompt,
+    substitute_arguments,
+)
 from the_harness.tools.bash import exec as bash_exec
 from the_harness.tools.read import MAX_READ_BYTES
 from the_harness.tools.read import exec as read_exec
@@ -166,14 +171,31 @@ class TestMessages:
         )
         self._use_skills(monkeypatch, tmp_path)
 
-        messages = app._initialize_messages("please /demo. now /demo")
+        messages = app._initialize_messages("/demo /demo now")
 
         assert [message["role"] for message in messages] == ["system", "user", "user"]
         assert messages[0]["content"] == (
             "You have access to the following skills:\n\n- demo: does things"
         )
         assert messages[1]["content"] == "follow these steps"
-        assert messages[2]["content"] == "please /demo. now /demo"
+        assert messages[2]["content"] == "/demo /demo now"
+
+    def test_non_leading_slash_command_is_ignored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        skill_dir = tmp_path / "demo"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: does things\n---\nfollow these steps\n",
+            encoding="utf-8",
+        )
+        self._use_skills(monkeypatch, tmp_path)
+
+        prompt = "please /demo now"
+        messages = app._initialize_messages(prompt)
+
+        assert [message["role"] for message in messages] == ["system", "user"]
+        assert messages[1]["content"] == prompt
 
     def test_empty_body_is_still_attached(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -202,11 +224,93 @@ class TestMessages:
         )
         self._use_skills(monkeypatch, tmp_path)
 
-        prompt = "read /tmp/foo and /missing"
-        messages = app._initialize_messages(prompt)
+        for prompt in ("read /tmp/foo and /missing", "/missing hello"):
+            messages = app._initialize_messages(prompt)
+            assert [message["role"] for message in messages] == ["system", "user"]
+            assert messages[1]["content"] == prompt
 
-        assert [message["role"] for message in messages] == ["system", "user"]
-        assert messages[1]["content"] == prompt
+    def test_stacked_slash_commands_share_context(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in ("first", "second", "third"):
+            skill_dir = tmp_path / name
+            skill_dir.mkdir()
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: {name} skill\n---\n{name}: $ARGUMENTS\n",
+                encoding="utf-8",
+            )
+        self._use_skills(monkeypatch, tmp_path)
+
+        messages = app._initialize_messages("/first /second /third shared context")
+
+        assert messages[1]["content"] == (
+            "first: shared context\nsecond: shared context\nthird: shared context"
+        )
+
+    def test_later_slash_command_is_treated_as_context(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in ("first", "second"):
+            skill_dir = tmp_path / name
+            skill_dir.mkdir()
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: {name} skill\n---\n{name}: $ARGUMENTS\n",
+                encoding="utf-8",
+            )
+        self._use_skills(monkeypatch, tmp_path)
+
+        messages = app._initialize_messages("/first some context /second")
+
+        assert messages[1]["content"] == "first: some context /second"
+
+
+class TestSlashCommandsInPrompt:
+    def test_single_command_without_text(self) -> None:
+        assert slash_commands_in_prompt("/demo") == {"demo": ""}
+        assert slash_commands_in_prompt("/demo   ") == {"demo": ""}
+
+    def test_single_command_with_text(self) -> None:
+        assert slash_commands_in_prompt("/demo foo bar") == {"demo": "foo bar"}
+        assert slash_commands_in_prompt("  /demo foo bar") == {"demo": "foo bar"}
+
+    def test_command_not_at_start_is_ignored(self) -> None:
+        assert slash_commands_in_prompt("please /demo foo bar") == {}
+        assert slash_commands_in_prompt("") == {}
+        assert slash_commands_in_prompt("   ") == {}
+
+    def test_stacked_commands_share_context(self) -> None:
+        assert slash_commands_in_prompt("/skill1 /skill2 /skill3 context") == {
+            "skill1": "context",
+            "skill2": "context",
+            "skill3": "context",
+        }
+        assert slash_commands_in_prompt("/skill1 /skill2") == {
+            "skill1": "",
+            "skill2": "",
+        }
+
+    def test_later_command_treated_as_context(self) -> None:
+        assert slash_commands_in_prompt("/skill1 some context /skill2") == {
+            "skill1": "some context /skill2"
+        }
+        assert slash_commands_in_prompt("/skill1 /skill2 some context /skill3") == {
+            "skill1": "some context /skill3",
+            "skill2": "some context /skill3",
+        }
+
+    def test_paths_and_comments_are_kept_as_text(self) -> None:
+        assert slash_commands_in_prompt("/demo read /tmp/foo //bar") == {
+            "demo": "read /tmp/foo //bar"
+        }
+        assert slash_commands_in_prompt("/tmp/foo /demo") == {}
+        assert slash_commands_in_prompt("//bar /demo") == {}
+        assert slash_commands_in_prompt("/demo /tmp/foo") == {"demo": "/tmp/foo"}
+
+    def test_duplicate_command_keeps_first_occurrence(self) -> None:
+        assert slash_commands_in_prompt("/demo /demo foo") == {"demo": "foo"}
+        result = slash_commands_in_prompt("/first /second /first foo")
+        assert list(result) == ["first", "second"]
+        assert result == {"first": "foo", "second": "foo"}
 
 
 class TestLoop:
@@ -262,3 +366,35 @@ class TestLoop:
         logged = capsys.readouterr().err
         assert "[tool] Bash" in logged
         assert "hi" in logged
+
+
+class TestSkillArguments:
+    @staticmethod
+    def _skill(body: str) -> Skill:
+        return Skill(name="demo", description="demo", path=Path("SKILL.md"), body=body)
+
+    def test_has_arguments_detects_all_forms(self) -> None:
+        assert self._skill("all: $ARGUMENTS").has_arguments() is True
+        assert self._skill("pos: $ARGUMENT[0]").has_arguments() is True
+        assert self._skill("short: $1").has_arguments() is True
+        assert self._skill("plain text $FOO").has_arguments() is False
+
+    def test_substitutes_all_three_argument_forms(self) -> None:
+        skill = self._skill("all=($ARGUMENTS) first=$ARGUMENT[0] second=$1")
+        assert substitute_arguments(skill, "one two") == "all=(one two) first=one second=two"
+
+    def test_quoted_arguments_and_missing_indices(self) -> None:
+        skill = self._skill("a=$ARGUMENT[0] b=$1 c=$2 d=$ARGUMENT[3]")
+        assert substitute_arguments(skill, '"hello world" two') == "a=hello world b=two c= d="
+
+    def test_multi_digit_index_and_no_double_substitution(self) -> None:
+        skill = self._skill("$ARGUMENTS | $10 | $1")
+        phrase = " ".join(str(i) for i in range(11))
+        assert substitute_arguments(skill, phrase) == f"{phrase} | 10 | 1"
+
+        nested = self._skill("$ARGUMENTS and $0")
+        assert substitute_arguments(nested, "$0") == "$0 and $0"
+
+    def test_unclosed_quote_falls_back_to_whitespace_split(self) -> None:
+        skill = self._skill("first=$0 second=$1")
+        assert substitute_arguments(skill, '"unclosed arg') == 'first="unclosed second=arg'

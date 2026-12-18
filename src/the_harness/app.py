@@ -11,7 +11,11 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
 )
 
-from the_harness.skills.parser import identified_claude_skills
+from the_harness.prompt.parser import (
+    identified_claude_skills,
+    slash_commands_in_prompt,
+    substitute_arguments,
+)
 from the_harness.tools import TOOLS_CATALOG
 from the_harness.tools.bash import exec as bash_tool
 from the_harness.tools.read import exec as read_tool
@@ -70,18 +74,6 @@ def _execute_tool(name: str, raw_arguments: str) -> str:
         return f"{e}"
 
 
-def _slash_commands_in_prompt(prompt: str) -> list[str]:
-    names: list[str] = []
-    for token in prompt.split():
-        if len(token) < 2 or not token.startswith("/") or token.startswith("//"):
-            continue
-        name = token[1:].rstrip(".,;:!?")
-        if not name or "/" in name:
-            continue
-        names.append(name)
-    return list(dict.fromkeys(names))
-
-
 def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
     user_messages: list[ChatCompletionMessageParam] = []
     system_messages: list[ChatCompletionMessageParam] = []
@@ -95,8 +87,12 @@ def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
             }
         )
 
-        slash_commands = _slash_commands_in_prompt(content)
-        skill_details = [skills[cmd].body for cmd in slash_commands if cmd in skills]
+        slash_commands = slash_commands_in_prompt(content)
+        skill_details = [
+            substitute_arguments(skills[cmd], args)
+            for cmd, args in slash_commands.items()
+            if cmd in skills
+        ]
         if skill_details:
             user_messages.append({"role": "user", "content": "\n".join(skill_details)})
 

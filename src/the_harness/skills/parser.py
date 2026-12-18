@@ -13,14 +13,15 @@ class Skill:
     name: str
     description: str
     path: Path
+    body: str
 
 
-def identified_claude_skills(skills_dir: str | Path = ".claude/skills") -> list[Skill]:
+def identified_claude_skills(skills_dir: str | Path = ".claude/skills") -> dict[str, Skill]:
     root = Path(skills_dir)
     if not root.is_dir():
-        return []
+        return {}
 
-    skills: list[Skill] = []
+    skills: dict[str, Skill] = {}
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         if not entry.is_dir():
             continue
@@ -36,6 +37,7 @@ def identified_claude_skills(skills_dir: str | Path = ".claude/skills") -> list[
         name = fm.get("name")
         description = fm.get("description")
         if isinstance(name, str) and isinstance(description, str):
-            skills.append(Skill(name=name, description=description, path=skill_file))
+            body = fm.content if isinstance(fm.content, str) else ""
+            skills[name] = Skill(name=name, description=description, path=skill_file, body=body)
 
     return skills

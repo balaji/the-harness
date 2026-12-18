@@ -70,18 +70,38 @@ def _execute_tool(name: str, raw_arguments: str) -> str:
         return f"{e}"
 
 
+def _slash_commands_in_prompt(prompt: str) -> list[str]:
+    names: list[str] = []
+    for token in prompt.split():
+        if len(token) < 2 or not token.startswith("/") or token.startswith("//"):
+            continue
+        name = token[1:].rstrip(".,;:!?")
+        if not name or "/" in name:
+            continue
+        names.append(name)
+    return list(dict.fromkeys(names))
+
+
 def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
-    messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": content}]
+    user_messages: list[ChatCompletionMessageParam] = []
+    system_messages: list[ChatCompletionMessageParam] = []
     skills = identified_claude_skills()
     if skills:
-        skills_str = "\n".join([f"- {s.name}: {s.description}" for s in skills])
-        messages.append(
+        skills_str = "\n".join([f"- {s.name}: {s.description}" for s in skills.values()])
+        system_messages.append(
             {
                 "role": "system",
                 "content": f"You have access to the following skills:\n\n{skills_str}",
             }
         )
-    return messages
+
+        slash_commands = _slash_commands_in_prompt(content)
+        skill_details = [skills[cmd].body for cmd in slash_commands if cmd in skills]
+        if skill_details:
+            user_messages.append({"role": "user", "content": "\n".join(skill_details)})
+
+    user_messages.append({"role": "user", "content": content})
+    return system_messages + user_messages
 
 
 def the_loop(args, max_turns: int = 30) -> str | None:

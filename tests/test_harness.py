@@ -128,10 +128,85 @@ class TestSkills:
 
         skills = identified_claude_skills(tmp_path)
 
-        assert len(skills) == 1
-        assert skills[0].name == "demo"
-        assert skills[0].description == "does things"
-        assert skills[0].path == skill_file
+        assert list(skills) == ["demo"]
+        assert skills["demo"].name == "demo"
+        assert skills["demo"].description == "does things"
+        assert skills["demo"].path == skill_file
+        assert skills["demo"].body == "body"
+
+    def test_keeps_empty_body(self, tmp_path: Path) -> None:
+        skill_dir = tmp_path / "empty"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: empty\ndescription: no steps\n---\n",
+            encoding="utf-8",
+        )
+
+        skills = identified_claude_skills(tmp_path)
+
+        assert skills["empty"].body == ""
+
+
+class TestMessages:
+    def _use_skills(self, monkeypatch: pytest.MonkeyPatch, skills_dir: Path) -> None:
+        monkeypatch.setattr(
+            app,
+            "identified_claude_skills",
+            lambda: identified_claude_skills(skills_dir),
+        )
+
+    def test_slash_command_inserts_body_before_prompt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        skill_dir = tmp_path / "demo"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: does things\n---\nfollow these steps\n",
+            encoding="utf-8",
+        )
+        self._use_skills(monkeypatch, tmp_path)
+
+        messages = app._initialize_messages("please /demo. now /demo")
+
+        assert [message["role"] for message in messages] == ["system", "user", "user"]
+        assert messages[0]["content"] == (
+            "You have access to the following skills:\n\n- demo: does things"
+        )
+        assert messages[1]["content"] == "follow these steps"
+        assert messages[2]["content"] == "please /demo. now /demo"
+
+    def test_empty_body_is_still_attached(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        skill_dir = tmp_path / "empty"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: empty\ndescription: no steps\n---\n",
+            encoding="utf-8",
+        )
+        self._use_skills(monkeypatch, tmp_path)
+
+        messages = app._initialize_messages("/empty")
+
+        assert messages[1]["content"] == ""
+        assert messages[2]["content"] == "/empty"
+
+    def test_paths_and_unknown_commands_add_no_body(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        skill_dir = tmp_path / "demo"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: does things\n---\nsteps\n",
+            encoding="utf-8",
+        )
+        self._use_skills(monkeypatch, tmp_path)
+
+        prompt = "read /tmp/foo and /missing"
+        messages = app._initialize_messages(prompt)
+
+        assert [message["role"] for message in messages] == ["system", "user"]
+        assert messages[1]["content"] == prompt
 
 
 class TestLoop:

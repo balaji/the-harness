@@ -87,11 +87,9 @@ def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
             }
         )
 
-        slash_commands = slash_commands_in_prompt(content)
+        slash_commands = slash_commands_in_prompt(content, skills)
         skill_details = [
-            substitute_arguments(skills[cmd], args)
-            for cmd, args in slash_commands.items()
-            if cmd in skills
+            substitute_arguments(skills[cmd], args) for cmd, args in slash_commands.items()
         ]
         if skill_details:
             user_messages.append({"role": "user", "content": "\n".join(skill_details)})

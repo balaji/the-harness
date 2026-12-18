@@ -177,7 +177,7 @@ class TestMessages:
         assert messages[0]["content"] == (
             "You have access to the following skills:\n\n- demo: does things"
         )
-        assert messages[1]["content"] == "follow these steps"
+        assert messages[1]["content"] == "follow these steps\n\nARGUMENTS: now"
         assert messages[2]["content"] == "/demo /demo now"
 
     def test_non_leading_slash_command_is_ignored(
@@ -263,54 +263,112 @@ class TestMessages:
 
         assert messages[1]["content"] == "first: some context /second"
 
+    def test_unknown_leading_slash_token_stays_in_arguments(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        skill_dir = tmp_path / "demo"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: demo skill\n---\ndemo: $ARGUMENTS\n",
+            encoding="utf-8",
+        )
+        self._use_skills(monkeypatch, tmp_path)
+
+        messages = app._initialize_messages("/demo /missing hello")
+        assert [message["role"] for message in messages] == ["system", "user", "user"]
+        assert messages[1]["content"] == "demo: /missing hello"
+        assert messages[2]["content"] == "/demo /missing hello"
+
+        ignored = app._initialize_messages("/missing /demo hello")
+        assert [message["role"] for message in ignored] == ["system", "user"]
+        assert ignored[1]["content"] == "/missing /demo hello"
+
+    def test_skill_without_placeholder_appends_arguments(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        skill_dir = tmp_path / "fix-issue"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: fix-issue\ndescription: fixes an issue\n---\nFix the issue carefully.\n",
+            encoding="utf-8",
+        )
+        self._use_skills(monkeypatch, tmp_path)
+
+        with_args = app._initialize_messages("/fix-issue 123")
+        assert [message["role"] for message in with_args] == ["system", "user", "user"]
+        assert with_args[1]["content"] == "Fix the issue carefully.\n\nARGUMENTS: 123"
+        assert with_args[2]["content"] == "/fix-issue 123"
+
+        without_args = app._initialize_messages("/fix-issue")
+        assert [message["role"] for message in without_args] == ["system", "user", "user"]
+        assert without_args[1]["content"] == "Fix the issue carefully."
+        assert without_args[2]["content"] == "/fix-issue"
+
 
 class TestSlashCommandsInPrompt:
     def test_single_command_without_text(self) -> None:
-        assert slash_commands_in_prompt("/demo") == {"demo": ""}
-        assert slash_commands_in_prompt("/demo   ") == {"demo": ""}
+        assert slash_commands_in_prompt("/demo", {"demo"}) == {"demo": ""}
+        assert slash_commands_in_prompt("/demo   ", {"demo"}) == {"demo": ""}
 
     def test_single_command_with_text(self) -> None:
-        assert slash_commands_in_prompt("/demo foo bar") == {"demo": "foo bar"}
-        assert slash_commands_in_prompt("  /demo foo bar") == {"demo": "foo bar"}
+        assert slash_commands_in_prompt("/demo foo bar", {"demo"}) == {"demo": "foo bar"}
+        assert slash_commands_in_prompt("  /demo foo bar", {"demo"}) == {"demo": "foo bar"}
 
     def test_command_not_at_start_is_ignored(self) -> None:
-        assert slash_commands_in_prompt("please /demo foo bar") == {}
-        assert slash_commands_in_prompt("") == {}
-        assert slash_commands_in_prompt("   ") == {}
+        assert slash_commands_in_prompt("please /demo foo bar", {"demo"}) == {}
+        assert slash_commands_in_prompt("", {"demo"}) == {}
+        assert slash_commands_in_prompt("   ", {"demo"}) == {}
 
     def test_stacked_commands_share_context(self) -> None:
-        assert slash_commands_in_prompt("/skill1 /skill2 /skill3 context") == {
+        skills = {"skill1", "skill2", "skill3"}
+        assert slash_commands_in_prompt("/skill1 /skill2 /skill3 context", skills) == {
             "skill1": "context",
             "skill2": "context",
             "skill3": "context",
         }
-        assert slash_commands_in_prompt("/skill1 /skill2") == {
+        assert slash_commands_in_prompt("/skill1 /skill2", skills) == {
             "skill1": "",
             "skill2": "",
         }
 
     def test_later_command_treated_as_context(self) -> None:
-        assert slash_commands_in_prompt("/skill1 some context /skill2") == {
+        skills = {"skill1", "skill2", "skill3"}
+        assert slash_commands_in_prompt("/skill1 some context /skill2", skills) == {
             "skill1": "some context /skill2"
         }
-        assert slash_commands_in_prompt("/skill1 /skill2 some context /skill3") == {
+        assert slash_commands_in_prompt("/skill1 /skill2 some context /skill3", skills) == {
             "skill1": "some context /skill3",
             "skill2": "some context /skill3",
         }
 
     def test_paths_and_comments_are_kept_as_text(self) -> None:
-        assert slash_commands_in_prompt("/demo read /tmp/foo //bar") == {
+        assert slash_commands_in_prompt("/demo read /tmp/foo //bar", {"demo"}) == {
             "demo": "read /tmp/foo //bar"
         }
-        assert slash_commands_in_prompt("/tmp/foo /demo") == {}
-        assert slash_commands_in_prompt("//bar /demo") == {}
-        assert slash_commands_in_prompt("/demo /tmp/foo") == {"demo": "/tmp/foo"}
+        assert slash_commands_in_prompt("/tmp/foo /demo", {"demo"}) == {}
+        assert slash_commands_in_prompt("//bar /demo", {"demo"}) == {}
+        assert slash_commands_in_prompt("/demo /tmp/foo", {"demo"}) == {"demo": "/tmp/foo"}
 
     def test_duplicate_command_keeps_first_occurrence(self) -> None:
-        assert slash_commands_in_prompt("/demo /demo foo") == {"demo": "foo"}
-        result = slash_commands_in_prompt("/first /second /first foo")
+        assert slash_commands_in_prompt("/demo /demo foo", {"demo"}) == {"demo": "foo"}
+        result = slash_commands_in_prompt("/first /second /first foo", {"first", "second"})
         assert list(result) == ["first", "second"]
         assert result == {"first": "foo", "second": "foo"}
+
+    def test_unknown_leading_names_stay_in_argument_text(self) -> None:
+        assert slash_commands_in_prompt("/demo /missing hello", {"demo"}) == {
+            "demo": "/missing hello"
+        }
+        assert slash_commands_in_prompt("/demo /missing", {"demo"}) == {"demo": "/missing"}
+        assert slash_commands_in_prompt("/first /second /missing hello", {"first", "second"}) == {
+            "first": "/missing hello",
+            "second": "/missing hello",
+        }
+        assert slash_commands_in_prompt("/first /missing /second hello", {"first", "second"}) == {
+            "first": "/missing /second hello",
+        }
+        assert slash_commands_in_prompt("/missing /demo hello", {"demo"}) == {}
+        assert slash_commands_in_prompt("/demo hello", set()) == {}
 
 
 class TestLoop:
@@ -375,16 +433,61 @@ class TestSkillArguments:
 
     def test_has_arguments_detects_all_forms(self) -> None:
         assert self._skill("all: $ARGUMENTS").has_arguments() is True
-        assert self._skill("pos: $ARGUMENT[0]").has_arguments() is True
+        assert self._skill("pos: $ARGUMENTS[0]").has_arguments() is True
         assert self._skill("short: $1").has_arguments() is True
         assert self._skill("plain text $FOO").has_arguments() is False
 
+    def test_ignores_singular_and_suffixed_argument_names(self) -> None:
+        for body in ("singular: $ARGUMENT[0]", "suffixed: $ARGUMENTS_EXTRA"):
+            skill = self._skill(body)
+            assert skill.has_arguments() is False
+            assert substitute_arguments(skill, "") == body
+            assert substitute_arguments(skill, "one two") == f"{body}\n\nARGUMENTS: one two"
+
+    def test_ignores_escaped_dollar_placeholders(self) -> None:
+        for body in (
+            r"price is \$5000",
+            r"\$ARGUMENTS",
+            r"\$ARGUMENTS[0]",
+            r"\$0",
+            r"\\\$0",
+        ):
+            skill = self._skill(body)
+            assert skill.has_arguments() is False
+            assert substitute_arguments(skill, "") == body
+            assert substitute_arguments(skill, "one two") == f"{body}\n\nARGUMENTS: one two"
+
+    def test_appends_arguments_when_no_placeholder_and_phrase_given(self) -> None:
+        skill = self._skill("Fix the issue.")
+        assert substitute_arguments(skill, "123") == "Fix the issue.\n\nARGUMENTS: 123"
+        assert substitute_arguments(skill, "") == "Fix the issue."
+        assert substitute_arguments(skill, "   ") == "Fix the issue."
+
+        empty = self._skill("")
+        assert substitute_arguments(empty, "123") == "ARGUMENTS: 123"
+        assert substitute_arguments(empty, "") == ""
+
+    def test_mixed_escaped_and_unescaped_placeholders(self) -> None:
+        skill = self._skill(r"price is \$5000 for $0 (\$ARGUMENTS / $ARGUMENTS[1])")
+        assert skill.has_arguments() is True
+        assert substitute_arguments(skill, "item two") == (
+            r"price is \$5000 for item (\$ARGUMENTS / two)"
+        )
+
+    def test_escaped_backslash_before_placeholder_still_substitutes(self) -> None:
+        assert self._skill(r"\\$0").has_arguments() is True
+        assert self._skill(r"\\$ARGUMENTS[1]").has_arguments() is True
+        assert self._skill(r"\\$ARGUMENTS").has_arguments() is True
+        assert substitute_arguments(self._skill(r"\\$0"), "one two") == r"\\one"
+        assert substitute_arguments(self._skill(r"\\$ARGUMENTS[1]"), "one two") == r"\\two"
+        assert substitute_arguments(self._skill(r"\\$ARGUMENTS"), "one two") == r"\\one two"
+
     def test_substitutes_all_three_argument_forms(self) -> None:
-        skill = self._skill("all=($ARGUMENTS) first=$ARGUMENT[0] second=$1")
+        skill = self._skill("all=($ARGUMENTS) first=$ARGUMENTS[0] second=$1")
         assert substitute_arguments(skill, "one two") == "all=(one two) first=one second=two"
 
     def test_quoted_arguments_and_missing_indices(self) -> None:
-        skill = self._skill("a=$ARGUMENT[0] b=$1 c=$2 d=$ARGUMENT[3]")
+        skill = self._skill("a=$ARGUMENTS[0] b=$1 c=$2 d=$ARGUMENTS[3]")
         assert substitute_arguments(skill, '"hello world" two') == "a=hello world b=two c= d="
 
     def test_multi_digit_index_and_no_double_substitution(self) -> None:

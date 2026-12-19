@@ -11,12 +11,19 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
 )
 
-from the_harness.skills.parser import identified_claude_skills
+from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.tools import TOOLS_CATALOG
 from the_harness.tools.bash import exec as bash_tool
 from the_harness.tools.read import exec as read_tool
+from the_harness.tools.skill import exec as skill_tool
 from the_harness.tools.write import exec as write_tool
-from the_harness.utils import StringRequiredException, require_str, truncate_output
+from the_harness.utils.skill_utils import identified_claude_skills
+from the_harness.utils.string_utils import (
+    StringRequiredException,
+    optional_str,
+    require_str,
+    truncate_output,
+)
 
 load_dotenv()
 
@@ -26,85 +33,20 @@ MODEL = os.getenv("OPENROUTER_MODEL", default="anthropic/claude-haiku-4.5")
 REQUEST_TIMEOUT_SECONDS = 120
 
 
-def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
-    param: dict[str, Any] = {
-        "role": "assistant",
-        "content": msg.content,
-    }
-    if msg.tool_calls:
-        param["tool_calls"] = [
-            tc.model_dump(exclude_none=True)
-            for tc in msg.tool_calls
-            if isinstance(tc, ChatCompletionMessageFunctionToolCall)
-        ]
-    if msg.refusal:
-        param["refusal"] = msg.refusal
-    if msg.model_extra:
-        param.update(msg.model_extra)
-    return cast(ChatCompletionMessageParam, param)
-
-
-def _execute_tool(name: str, raw_arguments: str) -> str:
-    if not isinstance(raw_arguments, str):
-        return f"Error: arguments for tool '{name}' must be a JSON string"
-
-    try:
-        args = JSON.loads(raw_arguments)
-    except JSON.JSONDecodeError as e:
-        return f"Error: invalid JSON arguments for tool '{name}': {e}"
-
-    if not isinstance(args, dict):
-        return f"Error: expected JSON object arguments for tool '{name}', got {type(args).__name__}"
-
-    try:
-        match name:
-            case "Read":
-                return read_tool(require_str(args, "file_path"))
-            case "Write":
-                return write_tool(require_str(args, "file_path"), require_str(args, "content"))
-            case "Bash":
-                return bash_tool(require_str(args, "command"))
-            case _:
-                return f"Error: unknown tool '{name}'"
-    except StringRequiredException as e:
-        return f"{e}"
-
-
-def _slash_commands_in_prompt(prompt: str) -> list[str]:
-    names: list[str] = []
-    for token in prompt.split():
-        if len(token) < 2 or not token.startswith("/") or token.startswith("//"):
-            continue
-        name = token[1:].rstrip(".,;:!?")
-        if not name or "/" in name:
-            continue
-        names.append(name)
-    return list(dict.fromkeys(names))
-
-
-def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
-    user_messages: list[ChatCompletionMessageParam] = []
-    system_messages: list[ChatCompletionMessageParam] = []
-    skills = identified_claude_skills()
-    if skills:
-        skills_str = "\n".join([f"- {s.name}: {s.description}" for s in skills.values()])
-        system_messages.append(
-            {
-                "role": "system",
-                "content": f"You have access to the following skills:\n\n{skills_str}",
-            }
-        )
-
-        slash_commands = _slash_commands_in_prompt(content)
-        skill_details = [skills[cmd].body for cmd in slash_commands if cmd in skills]
-        if skill_details:
-            user_messages.append({"role": "user", "content": "\n".join(skill_details)})
-
-    user_messages.append({"role": "user", "content": content})
-    return system_messages + user_messages
-
-
 def the_loop(args, max_turns: int = 30) -> str | None:
+    """Run the chat completion loop, executing requested tool calls until completion.
+
+    Args:
+        args: Parsed CLI namespace containing the user prompt in ``args.p``.
+        max_turns: Maximum number of model round-trips before giving up.
+
+    Returns:
+        The final assistant message content, or ``None`` if the loop ends due to
+        an API error, missing choices, or reaching ``max_turns``.
+
+    Raises:
+        RuntimeError: If ``OPENROUTER_API_KEY`` is not set.
+    """
     if not API_KEY:
         raise RuntimeError("OPENROUTER_API_KEY is not set")
 
@@ -153,3 +95,73 @@ def the_loop(args, max_turns: int = 30) -> str | None:
 
     print(f"Reached max turns ({max_turns}) without completion.", file=sys.stderr)
     return None
+
+
+def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
+    param: dict[str, Any] = {
+        "role": "assistant",
+        "content": msg.content,
+    }
+    if msg.tool_calls:
+        param["tool_calls"] = [
+            tc.model_dump(exclude_none=True)
+            for tc in msg.tool_calls
+            if isinstance(tc, ChatCompletionMessageFunctionToolCall)
+        ]
+    if msg.refusal:
+        param["refusal"] = msg.refusal
+    if msg.model_extra:
+        param.update(msg.model_extra)
+    return cast(ChatCompletionMessageParam, param)
+
+
+def _execute_tool(name: str, raw_arguments: str) -> str:
+    if not isinstance(raw_arguments, str):
+        return f"Error: arguments for tool '{name}' must be a JSON string"
+
+    try:
+        args = JSON.loads(raw_arguments)
+    except JSON.JSONDecodeError as e:
+        return f"Error: invalid JSON arguments for tool '{name}': {e}"
+
+    if not isinstance(args, dict):
+        return f"Error: expected JSON object arguments for tool '{name}', got {type(args).__name__}"
+
+    try:
+        match name:
+            case "Read":
+                return read_tool(require_str(args, "file_path"))
+            case "Write":
+                return write_tool(require_str(args, "file_path"), require_str(args, "content"))
+            case "Bash":
+                return bash_tool(require_str(args, "command"))
+            case "Skill":
+                return skill_tool(require_str(args, "name"), optional_str(args, "args"))
+            case _:
+                return f"Error: unknown tool '{name}'"
+    except StringRequiredException as e:
+        return f"{e}"
+
+
+def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
+    user_messages: list[ChatCompletionMessageParam] = []
+    system_messages: list[ChatCompletionMessageParam] = []
+    skills = identified_claude_skills()
+    if skills:
+        skills_str = "\n".join([f"- {s.name}: {s.description}" for s in skills.values()])
+        system_messages.append(
+            {
+                "role": "system",
+                "content": f"You have access to the following skills:\n\n{skills_str}\n\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns.",
+            }
+        )
+
+        slash_commands = slash_commands_in_prompt(content, skills)
+        skill_details = [
+            skills[cmd].substitute_arguments(args) for cmd, args in slash_commands.items()
+        ]
+        if skill_details:
+            user_messages.append({"role": "user", "content": "\n".join(skill_details)})
+
+    user_messages.append({"role": "user", "content": content})
+    return system_messages + user_messages

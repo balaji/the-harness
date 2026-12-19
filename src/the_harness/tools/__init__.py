@@ -57,7 +57,10 @@ TOOLS_CATALOG: list[ChatCompletionToolUnionParam] = [
         "type": "function",
         "function": {
             "name": "Skill",
-            "description": "Load a skill's instructions into the conversation",
+            "description": (
+                "Load a skill's instructions into the conversation. Skills that run in a "
+                "forked context are executed by a subagent and return its output instead."
+            ),
             "parameters": {
                 "type": "object",
                 "required": ["name"],

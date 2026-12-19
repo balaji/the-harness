@@ -44,6 +44,10 @@ def identified_claude_skills(skills_dir: str | Path = ".claude/skills") -> dict[
             if arguments is None:
                 logger.warning("Invalid arguments in skill %s: %r", skill_file, fm.get("arguments"))
                 continue
+            context = _parse_frontmatter_context(fm.get("context"))
+            if context is None:
+                logger.warning("Invalid context in skill %s: %r", skill_file, fm.get("context"))
+                continue
             body = fm.content if isinstance(fm.content, str) else ""
             skills[name] = Skill(
                 name=name,
@@ -51,6 +55,7 @@ def identified_claude_skills(skills_dir: str | Path = ".claude/skills") -> dict[
                 path=skill_file,
                 body=body,
                 arguments=arguments,
+                context=context,
             )
 
     return skills
@@ -67,3 +72,14 @@ def _parse_frontmatter_arguments(raw: object) -> tuple[str, ...] | None:
     except ValueError:
         return None
     return arguments
+
+
+def _parse_frontmatter_context(raw: object) -> str | None:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        return None
+    context = raw.strip()
+    if context not in ("", Skill.FORK_CONTEXT):
+        return None
+    return context

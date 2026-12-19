@@ -1,5 +1,6 @@
 import re
 import shlex
+import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -14,7 +15,10 @@ class Skill:
     path: Path
     body: str
     arguments: tuple[str, ...] = ()
+    context: str = ""
 
+    FORK_CONTEXT = "fork"
+    _VALID_CONTEXTS = ("", FORK_CONTEXT)
     _ARGUMENT_PATTERN = re.compile(
         r"(?<!\\)(?P<prefix>(?:\\\\)*)"
         r"(?:\$ARGUMENTS\[(?P<bracket_idx>\d+)\]|\$ARGUMENTS\b|\$(?P<pos_idx>\d+)\b)"
@@ -22,6 +26,8 @@ class Skill:
 
     def __post_init__(self) -> None:
         validate_argument_names(self.arguments)
+        if self.context not in self._VALID_CONTEXTS:
+            raise ValueError(f"Invalid skill context {self.context!r}; expected 'fork' or empty")
 
     def has_arguments(self) -> bool:
         """Return whether the skill body references any argument placeholders."""
@@ -29,18 +35,34 @@ class Skill:
             return bool(self._named_argument_pattern().search(self.body))
         return bool(self._ARGUMENT_PATTERN.search(self.body))
 
-    def substitute_arguments(self, phrase: str) -> str:
-        """Substitute argument placeholders in the skill body using values from ``phrase``.
+    def is_forked(self) -> bool:
+        """Return whether the skill runs in a separate subagent context."""
+        return self.context == self.FORK_CONTEXT
 
-        If the skill body has no argument placeholders and ``phrase`` is non-empty,
-        the cleaned phrase is appended under an ``ARGUMENTS:`` header.
+    def skill_details(self, phrase: str) -> str:
+        """Return the details of the skill to inject into the conversation.
+
+        Argument placeholders in the skill body are substituted using values from
+        ``phrase``. If the skill body has no argument placeholders and ``phrase`` is
+        non-empty, the cleaned phrase is appended under an ``ARGUMENTS:`` header.
+
+        When the skill's ``context`` is ``fork``, the rendered body is not returned
+        directly. Instead it is run as the sole message of a fresh conversation
+        through the agent loop (a subagent), and the subagent's final output is
+        returned.
 
         Args:
             phrase: Raw argument string passed after the slash command.
 
         Returns:
-            The rendered skill body with argument substitutions applied.
+            The rendered skill body, or the subagent's output for forked skills.
         """
+        rendered = self._render_body(phrase)
+        if self.is_forked():
+            return self._run_subagent(rendered)
+        return rendered
+
+    def _render_body(self, phrase: str) -> str:
         if not self.has_arguments():
             cleaned = phrase.strip()
             if not cleaned:
@@ -74,6 +96,17 @@ class Skill:
             return f"{prefix}{value}"
 
         return self._ARGUMENT_PATTERN.sub(_replace, self.body)
+
+    def _run_subagent(self, rendered: str) -> str:
+        # Imported lazily: the agent loop depends on tools, which depend on skills.
+        from the_harness.app import run_agent, subagent_messages
+
+        print(f"[subagent] {self.name} started", file=sys.stderr)
+        output = run_agent(subagent_messages(rendered))
+        print(f"[subagent] {self.name} finished", file=sys.stderr)
+        if output is None:
+            return f"Error: subagent for skill '{self.name}' did not complete"
+        return output
 
     def _named_argument_pattern(self) -> re.Pattern[str]:
         return self._compile_named_argument_pattern(self.arguments)

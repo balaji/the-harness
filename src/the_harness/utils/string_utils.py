@@ -9,8 +9,10 @@ ARGUMENT_NAME_PATTERN = re.compile(r"^[A-Za-z_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$"
 class StringRequiredException(Exception):
     pass
 
+
 class MandatoryArgMissingException(Exception):
     pass
+
 
 def validate_argument_names(arguments: tuple[str, ...]) -> None:
     """Validate that skill argument names are unique valid identifiers.

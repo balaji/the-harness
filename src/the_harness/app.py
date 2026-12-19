@@ -12,6 +12,7 @@ from openai.types.chat import (
 )
 
 from the_harness.prompt.parser import slash_commands_in_prompt
+from the_harness.skills.skill import Skill
 from the_harness.tools import TOOLS_CATALOG
 from the_harness.tools.bash import exec as bash_tool
 from the_harness.tools.read import exec as read_tool
@@ -31,6 +32,11 @@ API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
 MODEL = os.getenv("OPENROUTER_MODEL", default="anthropic/claude-haiku-4.5")
 REQUEST_TIMEOUT_SECONDS = 120
+SUBAGENT_SYSTEM_PROMPT = (
+    "You are a subagent running a task on behalf of a parent agent. Complete the task "
+    "using the available tools. Your final message is returned verbatim to the parent "
+    "agent as the result, so end with a concise, self-contained answer."
+)
 
 
 def the_loop(args, max_turns: int = 30) -> str | None:
@@ -50,8 +56,34 @@ def the_loop(args, max_turns: int = 30) -> str | None:
     if not API_KEY:
         raise RuntimeError("OPENROUTER_API_KEY is not set")
 
+    content = run_agent(_initialize_messages(args.p), max_turns=max_turns)
+    if content:
+        print(content)
+    return content
+
+
+def run_agent(messages: list[ChatCompletionMessageParam], max_turns: int = 30) -> str | None:
+    """Run the agent loop over ``messages`` until the model stops requesting tools.
+
+    This is used both for the main conversation and for forked skill subagents, each
+    of which owns its own independent ``messages`` list. The list is mutated in place
+    as assistant and tool messages are appended.
+
+    Args:
+        messages: The conversation history to start the loop from.
+        max_turns: Maximum number of model round-trips before giving up.
+
+    Returns:
+        The final assistant message content, or ``None`` if the loop ends due to
+        an API error, missing choices, or reaching ``max_turns``.
+
+    Raises:
+        RuntimeError: If ``OPENROUTER_API_KEY`` is not set.
+    """
+    if not API_KEY:
+        raise RuntimeError("OPENROUTER_API_KEY is not set")
+
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL, timeout=REQUEST_TIMEOUT_SECONDS)
-    messages = _initialize_messages(args.p)
     for _ in range(max_turns):
         try:
             response = client.chat.completions.create(
@@ -70,8 +102,6 @@ def the_loop(args, max_turns: int = 30) -> str | None:
         first_choice = response.choices[0]
         msg = first_choice.message
         if first_choice.finish_reason == "stop" or not msg.tool_calls:
-            if msg.content:
-                print(msg.content)
             return msg.content
 
         messages.append(_to_message_param(msg))
@@ -95,6 +125,24 @@ def the_loop(args, max_turns: int = 30) -> str | None:
 
     print(f"Reached max turns ({max_turns}) without completion.", file=sys.stderr)
     return None
+
+
+def subagent_messages(body: str) -> list[ChatCompletionMessageParam]:
+    """Build the initial, isolated conversation for a forked skill subagent.
+
+    Args:
+        body: The rendered skill body, used as the sole user message.
+
+    Returns:
+        System messages describing the subagent's role and available skills,
+        followed by ``body`` as a user message.
+    """
+    messages: list[ChatCompletionMessageParam] = [
+        {"role": "system", "content": SUBAGENT_SYSTEM_PROMPT}
+    ]
+    messages.extend(_skills_system_messages(identified_claude_skills()))
+    messages.append({"role": "user", "content": body})
+    return messages
 
 
 def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
@@ -143,22 +191,26 @@ def _execute_tool(name: str, raw_arguments: str) -> str:
         return f"{e}"
 
 
+def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMessageParam]:
+    if not skills:
+        return []
+    skills_str = "\n".join([f"- {s.name}: {s.description}" for s in skills.values()])
+    return [
+        {
+            "role": "system",
+            "content": f"You have access to the following skills:\n\n{skills_str}\n\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns.",
+        }
+    ]
+
+
 def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
     user_messages: list[ChatCompletionMessageParam] = []
-    system_messages: list[ChatCompletionMessageParam] = []
     skills = identified_claude_skills()
+    system_messages = _skills_system_messages(skills)
     if skills:
-        skills_str = "\n".join([f"- {s.name}: {s.description}" for s in skills.values()])
-        system_messages.append(
-            {
-                "role": "system",
-                "content": f"You have access to the following skills:\n\n{skills_str}\n\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns.",
-            }
-        )
-
         slash_commands = slash_commands_in_prompt(content, skills)
         skill_details = [
-            skills[cmd].substitute_arguments(args) for cmd, args in slash_commands.items()
+            skills[cmd].skill_details(args) for cmd, args in slash_commands.items()
         ]
         if skill_details:
             user_messages.append({"role": "user", "content": "\n".join(skill_details)})

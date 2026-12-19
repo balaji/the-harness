@@ -15,9 +15,15 @@ from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.tools import TOOLS_CATALOG
 from the_harness.tools.bash import exec as bash_tool
 from the_harness.tools.read import exec as read_tool
+from the_harness.tools.skill import exec as skill_tool
 from the_harness.tools.write import exec as write_tool
 from the_harness.utils.skill_utils import identified_claude_skills
-from the_harness.utils.string_utils import StringRequiredException, require_str, truncate_output
+from the_harness.utils.string_utils import (
+    StringRequiredException,
+    optional_str,
+    require_str,
+    truncate_output,
+)
 
 load_dotenv()
 
@@ -129,6 +135,8 @@ def _execute_tool(name: str, raw_arguments: str) -> str:
                 return write_tool(require_str(args, "file_path"), require_str(args, "content"))
             case "Bash":
                 return bash_tool(require_str(args, "command"))
+            case "Skill":
+                return skill_tool(require_str(args, "name"), optional_str(args, "args"))
             case _:
                 return f"Error: unknown tool '{name}'"
     except StringRequiredException as e:
@@ -144,7 +152,7 @@ def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
         system_messages.append(
             {
                 "role": "system",
-                "content": f"You have access to the following skills:\n\n{skills_str}",
+                "content": f"You have access to the following skills:\n\n{skills_str}\n\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns.",
             }
         )
 

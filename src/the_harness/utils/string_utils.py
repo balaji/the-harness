@@ -9,6 +9,8 @@ ARGUMENT_NAME_PATTERN = re.compile(r"^[A-Za-z_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$"
 class StringRequiredException(Exception):
     pass
 
+class MandatoryArgMissingException(Exception):
+    pass
 
 def validate_argument_names(arguments: tuple[str, ...]) -> None:
     """Validate that skill argument names are unique valid identifiers.
@@ -64,6 +66,13 @@ def preview_from_bytes(raw: bytes) -> str:
     return truncate_output(text)
 
 
+def optional_str(args: dict[str, Any], key: str) -> str | None:
+    value = args.get(key)
+    if value and not isinstance(value, str):
+        raise StringRequiredException(f"Error: {key} must be a string")
+    return value
+
+
 def require_str(args: dict[str, Any], key: str) -> str:
     """Return a string value for ``key`` from ``args`` or raise an exception.
 
@@ -77,7 +86,7 @@ def require_str(args: dict[str, Any], key: str) -> str:
     Raises:
         StringRequiredException: If ``key`` is missing or its value is not a ``str``.
     """
-    value = args.get(key)
-    if not isinstance(value, str):
-        raise StringRequiredException(f"Error: {key} must be a string")
+    value = optional_str(args, key)
+    if not value:
+        raise MandatoryArgMissingException(f"Error: argument {key} is not found")
     return value

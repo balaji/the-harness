@@ -1,0 +1,120 @@
+from pathlib import Path
+
+from the_harness.utils.skill_utils import identified_claude_skills
+
+
+class TestSkills:
+    def test_loads_valid_skills_and_skips_broken_ones(self, tmp_path: Path) -> None:
+        good = tmp_path / "good"
+        good.mkdir()
+        skill_file = good / "SKILL.md"
+        skill_file.write_text(
+            "---\nname: demo\ndescription: does things\n---\nbody\n",
+            encoding="utf-8",
+        )
+        broken = tmp_path / "broken"
+        broken.mkdir()
+        (broken / "SKILL.md").write_text("---\n: :\n---\n", encoding="utf-8")
+        skipped = tmp_path / "nameless"
+        skipped.mkdir()
+        (skipped / "SKILL.md").write_text(
+            "---\nname: 1\ndescription: nope\n---\n",
+            encoding="utf-8",
+        )
+
+        skills = identified_claude_skills(tmp_path)
+
+        assert list(skills) == ["demo"]
+        assert skills["demo"].name == "demo"
+        assert skills["demo"].description == "does things"
+        assert skills["demo"].path == skill_file
+        assert skills["demo"].body == "body"
+
+    def test_keeps_empty_body(self, tmp_path: Path) -> None:
+        skill_dir = tmp_path / "empty"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: empty\ndescription: no steps\n---\n",
+            encoding="utf-8",
+        )
+
+        skills = identified_claude_skills(tmp_path)
+
+        assert skills["empty"].body == ""
+
+    def test_loads_named_arguments_from_frontmatter(self, tmp_path: Path) -> None:
+        inline = tmp_path / "inline"
+        inline.mkdir()
+        (inline / "SKILL.md").write_text(
+            "---\nname: inline\ndescription: inline args\narguments: [name, age]\n---\nhi\n",
+            encoding="utf-8",
+        )
+        block = tmp_path / "block"
+        block.mkdir()
+        (block / "SKILL.md").write_text(
+            "---\n"
+            "name: block\n"
+            "description: block args\n"
+            "arguments:\n"
+            "  - first_name\n"
+            "  - file-path\n"
+            "---\n"
+            "hi\n",
+            encoding="utf-8",
+        )
+        empty_list = tmp_path / "empty_list"
+        empty_list.mkdir()
+        (empty_list / "SKILL.md").write_text(
+            "---\nname: empty_list\ndescription: empty list\narguments: []\n---\nhi\n",
+            encoding="utf-8",
+        )
+        null_args = tmp_path / "null_args"
+        null_args.mkdir()
+        (null_args / "SKILL.md").write_text(
+            "---\nname: null_args\ndescription: null args\narguments:\n---\nhi\n",
+            encoding="utf-8",
+        )
+        omitted = tmp_path / "omitted"
+        omitted.mkdir()
+        (omitted / "SKILL.md").write_text(
+            "---\nname: omitted\ndescription: omitted args\n---\nhi\n",
+            encoding="utf-8",
+        )
+
+        skills = identified_claude_skills(tmp_path)
+
+        assert skills["inline"].arguments == ("name", "age")
+        assert skills["block"].arguments == ("first_name", "file-path")
+        assert skills["empty_list"].arguments == ()
+        assert skills["null_args"].arguments == ()
+        assert skills["omitted"].arguments == ()
+
+    def test_skips_skills_with_invalid_arguments(self, tmp_path: Path) -> None:
+        valid = tmp_path / "valid"
+        valid.mkdir()
+        (valid / "SKILL.md").write_text(
+            "---\nname: valid\ndescription: valid skill\narguments: [name]\n---\nhi $name\n",
+            encoding="utf-8",
+        )
+
+        invalid_specs = {
+            "non_list": "arguments: name",
+            "non_str": "arguments: [name, 123]",
+            "empty_str": 'arguments: [""]',
+            "numeric": 'arguments: ["0"]',
+            "whitespace": 'arguments: ["foo bar"]',
+            "leading_hyphen": 'arguments: ["-a"]',
+            "trailing_hyphen": 'arguments: ["a-"]',
+            "duplicate": "arguments: [name, name]",
+        }
+        for folder, arg_line in invalid_specs.items():
+            skill_dir = tmp_path / folder
+            skill_dir.mkdir()
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {folder}\ndescription: invalid\n{arg_line}\n---\nbody\n",
+                encoding="utf-8",
+            )
+
+        skills = identified_claude_skills(tmp_path)
+
+        assert list(skills) == ["valid"]

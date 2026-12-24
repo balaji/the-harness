@@ -61,28 +61,11 @@ class TestSkillFork:
         assert "- helper: helps" in messages[1]["content"]
         assert messages[2]["content"] == "task"
 
-    def test_subagent_messages_include_skills_prompt(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        skill_dir = tmp_path / "helper"
-        skill_dir.mkdir()
-        (skill_dir / "SKILL.md").write_text(
-            "---\nname: helper\ndescription: helps\n---\nbody\n", encoding="utf-8"
-        )
-        monkeypatch.setattr(app, "identified_claude_skills", lambda: identified_claude_skills(tmp_path))
-
-        messages = app.subagent_messages("task")
-
-        assert [m["role"] for m in messages] == ["system", "system", "user"]
-        assert messages[0]["content"] == app.SUBAGENT_SYSTEM_PROMPT
-        assert "- helper: helps" in messages[1]["content"]
-        assert messages[2]["content"] == "task"
-
     def test_forked_skill_uses_agent_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
         done = ChatCompletionMessage(role="assistant", content="forked done")
         monkeypatch.setattr(app, "API_KEY", "test-key")
         monkeypatch.setattr(app, "identified_claude_skills", dict)
-        monkeypatch.setattr(app, "identified_claude_skills", lambda: {})
+        monkeypatch.setattr(app, "identified_claude_skills", dict)
         with patch.object(app, "OpenAI") as mock_client:
             create = mock_client.return_value.chat.completions.create
             create.return_value = SimpleNamespace(

@@ -11,10 +11,12 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
 )
 
+from the_harness.lsp.lsp_client import LSPClient
 from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.skills.skill import Skill
 from the_harness.tools import TOOLS_CATALOG
 from the_harness.tools.bash import exec as bash_tool
+from the_harness.tools.lsp import exec as lsp_tool
 from the_harness.tools.read import exec as read_tool
 from the_harness.tools.skill import exec as skill_tool
 from the_harness.tools.write import exec as write_tool
@@ -37,6 +39,12 @@ SUBAGENT_SYSTEM_PROMPT = (
     "using the available tools. Your final message is returned verbatim to the parent "
     "agent as the result, so end with a concise, self-contained answer."
 )
+
+try:
+    LSP_CLIENT = LSPClient.from_environment()
+    print("LSP client connected", file=sys.stderr)
+except Exception as e:
+    print(f"Error initializing LSP client: {e}", file=sys.stderr)
 
 
 def the_loop(args, max_turns: int = 30) -> str | None:
@@ -185,6 +193,13 @@ def _execute_tool(name: str, raw_arguments: str) -> str:
                 return bash_tool(require_str(args, "command"))
             case "Skill":
                 return skill_tool(require_str(args, "name"), optional_str(args, "args"))
+            case "LSP":
+                return lsp_tool(
+                    LSP_CLIENT,
+                    require_str(args, "filePath"),
+                    int(args.get("line")),
+                    int(args.get("character")),
+                )
             case _:
                 return f"Error: unknown tool '{name}'"
     except StringRequiredException as e:
@@ -209,9 +224,7 @@ def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
     system_messages = _skills_system_messages(skills)
     if skills:
         slash_commands = slash_commands_in_prompt(content, skills)
-        skill_details = [
-            skills[cmd].skill_details(args) for cmd, args in slash_commands.items()
-        ]
+        skill_details = [skills[cmd].skill_details(args) for cmd, args in slash_commands.items()]
         if skill_details:
             user_messages.append({"role": "user", "content": "\n".join(skill_details)})
 

@@ -70,7 +70,7 @@ def preview_from_bytes(raw: bytes) -> str:
 
 def optional_str(args: dict[str, Any], key: str) -> str | None:
     value = args.get(key)
-    if value and not isinstance(value, str):
+    if value is not None and not isinstance(value, str):
         raise StringRequiredException(f"Error: {key} must be a string")
     return value
 
@@ -86,9 +86,10 @@ def require_str(args: dict[str, Any], key: str) -> str:
         The string value stored under ``key``.
 
     Raises:
-        StringRequiredException: If ``key`` is missing or its value is not a ``str``.
+        StringRequiredException: If ``key`` is present and its value is not a ``str``.
+        MandatoryArgMissingException: If ``key`` is missing or its value is ``None``.
     """
     value = optional_str(args, key)
-    if not value:
+    if value is None:
         raise MandatoryArgMissingException(f"Error: argument {key} is not found")
     return value

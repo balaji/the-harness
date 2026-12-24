@@ -29,7 +29,9 @@ class TestMessages:
 
         assert [message["role"] for message in messages] == ["system", "user", "user"]
         assert messages[0]["content"] == (
-            "You have access to the following skills:\n\n- demo: does things"
+            "You have access to the following skills:\n\n- demo: does things\n\n"
+            "If a skill matches the user's request, call the Skill tool with its name "
+            "and follow the instructions it returns."
         )
         assert messages[1]["content"] == "follow these steps\n\nARGUMENTS: now"
         assert messages[2]["content"] == "/demo /demo now"

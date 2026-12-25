@@ -21,24 +21,35 @@ class TestSkillFork:
             self._skill("body", context="spawn")
 
     def test_inline_skill_returns_body(self) -> None:
-        with patch.object(app, "run_agent") as run_agent:
-            assert self._skill("do $ARGUMENTS").skill_details("it") == "do it"
-        run_agent.assert_not_called()
+        calls: list[str] = []
+        assert (
+            self._skill("do $ARGUMENTS").skill_details("it", subagent_runner=calls.append)
+            == "do it"
+        )
+        assert calls == []
 
-    def test_forked_skill_runs_body_in_fresh_conversation(self) -> None:
-        with patch.object(app, "run_agent", return_value="sub output") as run_agent:
-            result = self._skill("do $ARGUMENTS", context="fork").skill_details("it")
+    def test_forked_skill_runs_body_via_subagent_runner(self) -> None:
+        seen: list[str] = []
+
+        def fake_runner(body: str) -> str:
+            seen.append(body)
+            return "sub output"
+
+        result = self._skill("do $ARGUMENTS", context="fork").skill_details(
+            "it", subagent_runner=fake_runner
+        )
 
         assert result == "sub output"
-        run_agent.assert_called_once()
-        messages = run_agent.call_args.args[0]
-        assert messages[0] == {"role": "system", "content": app.SUBAGENT_SYSTEM_PROMPT}
-        assert [m["role"] for m in messages[1:-1]] == ["system"] * (len(messages) - 2)
-        assert messages[-1] == {"role": "user", "content": "do it"}
+        assert seen == ["do it"]
+
+    def test_forked_skill_reports_missing_subagent_runner(self) -> None:
+        result = self._skill("body", context="fork").skill_details("")
+        assert "not configured" in result
 
     def test_forked_skill_reports_incomplete_subagent(self) -> None:
-        with patch.object(app, "run_agent", return_value=None):
-            result = self._skill("body", context="fork").skill_details("")
+        result = self._skill("body", context="fork").skill_details(
+            "", subagent_runner=lambda _: None
+        )
 
         assert "did not complete" in result
 
@@ -61,22 +72,28 @@ class TestSkillFork:
         assert "- helper: helps" in messages[1]["content"]
         assert messages[2]["content"] == "task"
 
-    def test_forked_skill_uses_agent_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_forked_skill_uses_agent_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        skill_dir = tmp_path / ".claude" / "skills" / "demo"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: demo\ncontext: fork\n---\nsummarize\n",
+            encoding="utf-8",
+        )
         done = ChatCompletionMessage(role="assistant", content="forked done")
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        monkeypatch.setattr(app, "identified_claude_skills", dict)
         with patch.object(app, "OpenAI") as mock_client:
             create = mock_client.return_value.chat.completions.create
             create.return_value = SimpleNamespace(
                 choices=[SimpleNamespace(finish_reason="stop", message=done)]
             )
-            result = self._skill("summarize", context="fork").skill_details("")
+            result = app._execute_tool("Skill", '{"name": "demo"}', workspace_root=tmp_path)
 
         assert result == "forked done"
-        assert create.call_args.kwargs["messages"] == [
-            {"role": "system", "content": app.SUBAGENT_SYSTEM_PROMPT},
-            {"role": "user", "content": "summarize"},
-        ]
+        messages = create.call_args.kwargs["messages"]
+        assert messages[0] == {"role": "system", "content": app.SUBAGENT_SYSTEM_PROMPT}
+        assert messages[-1] == {"role": "user", "content": "summarize"}
 
     def test_loads_context_from_frontmatter(self, tmp_path: Path) -> None:
         specs = {

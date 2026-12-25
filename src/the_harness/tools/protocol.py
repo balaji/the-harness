@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+if TYPE_CHECKING:
+    from the_harness.tools.lsp import LSPTool
+
+RiskTier = Literal["read_only", "write", "execute"]
+SubagentRunner = Callable[[str], str | None]
+
+
+@dataclass
+class ToolContext:
+    """Runtime dependencies passed to every tool execution."""
+
+    workspace_root: Path = field(default_factory=Path.cwd)
+    lsp_tool: LSPTool | None = None
+    subagent_runner: SubagentRunner | None = None
+
+
+class Tool(Protocol):
+    """Unified interface for agent-callable tools."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    risk_tier: RiskTier
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        """Execute the tool with parsed arguments and runtime context."""
+        ...

@@ -1,5 +1,6 @@
-import json as JSON
+import asyncio
 import sys
+from pathlib import Path
 from typing import Any, cast
 
 from openai import APIError, OpenAI
@@ -13,20 +14,14 @@ from the_harness.config import Config, load_config
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.skills.skill import Skill
-from the_harness.tools import TOOLS_CATALOG
-from the_harness.tools.bash import exec as bash_tool
-from the_harness.tools.lsp import LSPTool
-from the_harness.tools.lsp import exec as lsp_tool
-from the_harness.tools.read import exec as read_tool
-from the_harness.tools.skill import exec as skill_tool
-from the_harness.tools.write import exec as write_tool
-from the_harness.utils.skill_utils import identified_claude_skills
-from the_harness.utils.string_utils import (
-    StringRequiredException,
-    optional_str,
-    require_str,
-    truncate_output,
+from the_harness.tools import (
+    ToolContext,
+    ToolRegistry,
+    build_default_registry,
 )
+from the_harness.tools.lsp import LSPTool
+from the_harness.utils.skill_utils import identified_claude_skills
+from the_harness.utils.string_utils import truncate_output
 
 SUBAGENT_SYSTEM_PROMPT = (
     "You are a subagent running a task on behalf of a parent agent. Complete the task "
@@ -36,6 +31,7 @@ SUBAGENT_SYSTEM_PROMPT = (
 
 _LSP_TOOL: LSPTool | None = None
 _LSP_INITIALIZED = False
+_DEFAULT_REGISTRY = build_default_registry()
 
 
 def the_loop(
@@ -43,6 +39,8 @@ def the_loop(
     max_turns: int = 30,
     config: Config | None = None,
     lsp_tool_override: LSPTool | None = None,
+    workspace_root: Path | None = None,
+    registry: ToolRegistry | None = None,
 ) -> str | None:
     """Run the chat completion loop until completion.
 
@@ -51,13 +49,25 @@ def the_loop(
         max_turns: Maximum number of model round-trips.
         config: Optional pre-loaded config; loaded lazily with ``.env`` if omitted.
         lsp_tool_override: Optional pre-constructed ``LSPTool`` instance.
+        workspace_root: Optional root directory for tools and skill discovery.
+        registry: Optional ``ToolRegistry`` override.
     """
     resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
-    content = run_agent(
-        _initialize_messages(args.p),
+    resolved_root = (workspace_root or Path.cwd()).resolve()
+    runner = _make_subagent_runner(
         max_turns=max_turns,
         config=resolved_config,
         lsp_tool_override=lsp_tool_override,
+        workspace_root=resolved_root,
+        registry=registry,
+    )
+    content = run_agent(
+        _initialize_messages(args.p, workspace_root=workspace_root, subagent_runner=runner),
+        max_turns=max_turns,
+        config=resolved_config,
+        lsp_tool_override=lsp_tool_override,
+        workspace_root=resolved_root,
+        registry=registry,
     )
     if content:
         print(content)
@@ -69,6 +79,8 @@ def run_agent(
     max_turns: int = 30,
     config: Config | None = None,
     lsp_tool_override: LSPTool | None = None,
+    workspace_root: Path | None = None,
+    registry: ToolRegistry | None = None,
 ) -> str | None:
     """Run the agent loop over ``messages`` until the model stops requesting tools.
 
@@ -82,6 +94,8 @@ def run_agent(
         config: Optional pre-loaded configuration. When omitted, configuration is
             loaded lazily without side effects.
         lsp_tool_override: Optional pre-constructed ``LSPTool`` instance.
+        workspace_root: Optional root directory for tool execution and skill discovery.
+        registry: Optional ``ToolRegistry`` override.
 
     Returns:
         The final assistant message content, or ``None`` if the loop ends due to
@@ -91,32 +105,77 @@ def run_agent(
         ConfigError: If configuration is invalid or the required API key is missing.
     """
     resolved_config = config or load_config()
+    resolved_root = (workspace_root or Path.cwd()).resolve()
+    active_registry = registry or _DEFAULT_REGISTRY
     api_key = resolved_config.resolve_api_key()
-    active_lsp = lsp_tool_override if lsp_tool_override is not None else _get_lsp_tool()
+    active_lsp = (
+        lsp_tool_override if lsp_tool_override is not None else _get_lsp_tool(resolved_root)
+    )
     client = OpenAI(
         api_key=api_key,
         base_url=resolved_config.base_url,
         timeout=resolved_config.request_timeout_seconds,
     )
-    return _run_turns(client, resolved_config.model, messages, max_turns, active_lsp)
+    runner = _make_subagent_runner(
+        max_turns=max_turns,
+        config=resolved_config,
+        lsp_tool_override=active_lsp,
+        workspace_root=resolved_root,
+        registry=active_registry,
+    )
+    ctx = ToolContext(
+        workspace_root=resolved_root,
+        lsp_tool=active_lsp,
+        subagent_runner=runner,
+    )
+    return _run_turns(client, resolved_config.model, messages, max_turns, active_registry, ctx)
 
 
-def subagent_messages(body: str) -> list[ChatCompletionMessageParam]:
+def subagent_messages(
+    body: str, workspace_root: Path | None = None
+) -> list[ChatCompletionMessageParam]:
     """Build the initial, isolated conversation for a forked skill subagent.
 
     Args:
         body: The rendered skill body, used as the sole user message.
+        workspace_root: Optional root directory for discovering skills.
 
     Returns:
         System messages describing the subagent's role and available skills,
         followed by ``body`` as a user message.
     """
+    skills = (
+        identified_claude_skills()
+        if workspace_root is None
+        else identified_claude_skills(workspace_root=workspace_root)
+    )
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": SUBAGENT_SYSTEM_PROMPT}
     ]
-    messages.extend(_skills_system_messages(identified_claude_skills()))
+    messages.extend(_skills_system_messages(skills))
     messages.append({"role": "user", "content": body})
     return messages
+
+
+def _make_subagent_runner(
+    *,
+    max_turns: int,
+    config: Config | None,
+    lsp_tool_override: LSPTool | None,
+    workspace_root: Path,
+    registry: ToolRegistry | None,
+):
+    def _runner(body: str) -> str | None:
+        return run_agent(
+            subagent_messages(body, workspace_root=workspace_root),
+            max_turns=max_turns,
+            config=config,
+            lsp_tool_override=lsp_tool_override,
+            workspace_root=workspace_root,
+            registry=registry,
+        )
+
+    return _runner
 
 
 def _run_turns(
@@ -124,15 +183,17 @@ def _run_turns(
     model: str,
     messages: list[ChatCompletionMessageParam],
     max_turns: int,
-    active_lsp: LSPTool | None,
+    registry: ToolRegistry,
+    ctx: ToolContext,
 ) -> str | None:
+    tools_catalog = registry.catalog()
     for _ in range(max_turns):
-        _attach_new_diagnostics(messages, active_lsp)
+        _attach_new_diagnostics(messages, ctx.lsp_tool)
         try:
             response = client.chat.completions.create(
                 model=model,
                 messages=messages,
-                tools=TOOLS_CATALOG,
+                tools=tools_catalog,
             )
         except APIError as e:
             print(f"Error calling model: {e}", file=sys.stderr)
@@ -148,7 +209,7 @@ def _run_turns(
             return msg.content
 
         messages.append(_to_message_param(msg))
-        _handle_tool_calls(msg.tool_calls, messages, active_lsp)
+        _handle_tool_calls(msg.tool_calls, messages, registry, ctx)
 
     print(f"Reached max turns ({max_turns}) without completion.", file=sys.stderr)
     return None
@@ -157,7 +218,8 @@ def _run_turns(
 def _handle_tool_calls(
     tool_calls: list[Any],
     messages: list[ChatCompletionMessageParam],
-    active_lsp: LSPTool | None,
+    registry: ToolRegistry,
+    ctx: ToolContext,
 ) -> None:
     for tool_call in tool_calls:
         if tool_call.type == "function":
@@ -165,7 +227,7 @@ def _handle_tool_calls(
             raw_arguments = tool_call.function.arguments
             if isinstance(raw_arguments, str):
                 print(f"[tool] {name} {truncate_output(raw_arguments)}", file=sys.stderr)
-                result = _execute_tool(name, raw_arguments, active_lsp)
+                result = asyncio.run(registry.dispatch(name, raw_arguments, ctx))
             else:
                 print(f"[tool] {name} (invalid arguments)", file=sys.stderr)
                 result = f"Error: arguments for tool '{name}' must be a JSON string"
@@ -177,7 +239,7 @@ def _handle_tool_calls(
         messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
 
 
-def _get_lsp_tool() -> LSPTool | None:
+def _get_lsp_tool(workspace_root: Path | None = None) -> LSPTool | None:
     global _LSP_INITIALIZED, _LSP_TOOL
     if _LSP_INITIALIZED:
         return _LSP_TOOL
@@ -185,7 +247,7 @@ def _get_lsp_tool() -> LSPTool | None:
     try:
         lsp_client = LSPClient.from_environment()
         if lsp_client is not None:
-            _LSP_TOOL = LSPTool(lsp_client)
+            _LSP_TOOL = LSPTool(lsp_client, workspace_root=workspace_root)
             print("LSP client connected", file=sys.stderr)
     except (OSError, RuntimeError, ValueError, KeyError) as e:
         print(f"Error initializing LSP client: {e}", file=sys.stderr)
@@ -234,39 +296,26 @@ def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
     return cast(ChatCompletionMessageParam, param)
 
 
-def _execute_tool(name: str, raw_arguments: str, active_lsp: LSPTool | None = None) -> str:
-    if not isinstance(raw_arguments, str):
-        return f"Error: arguments for tool '{name}' must be a JSON string"
-    try:
-        args = JSON.loads(raw_arguments)
-    except JSON.JSONDecodeError as e:
-        return f"Error: invalid JSON arguments for tool '{name}': {e}"
-    if not isinstance(args, dict):
-        return f"Error: expected JSON object arguments for tool '{name}', got {type(args).__name__}"
-    try:
-        match name:
-            case "Read":
-                return read_tool(require_str(args, "file_path"))
-            case "Write":
-                return write_tool(
-                    active_lsp, require_str(args, "file_path"), require_str(args, "content")
-                )
-            case "Bash":
-                return bash_tool(require_str(args, "command"))
-            case "Skill":
-                return skill_tool(require_str(args, "name"), optional_str(args, "args"))
-            case "LSP":
-                return lsp_tool(
-                    active_lsp,
-                    require_str(args, "operation"),
-                    require_str(args, "filePath"),
-                    int(args.get("line") or 0),
-                    int(args.get("character") or 0),
-                )
-            case _:
-                return f"Error: unknown tool '{name}'"
-    except StringRequiredException as e:
-        return f"{e}"
+def _execute_tool(
+    name: str,
+    raw_arguments: str,
+    active_lsp: LSPTool | None = None,
+    workspace_root: Path | None = None,
+) -> str:
+    resolved_root = (workspace_root or Path.cwd()).resolve()
+    runner = _make_subagent_runner(
+        max_turns=30,
+        config=None,
+        lsp_tool_override=active_lsp,
+        workspace_root=resolved_root,
+        registry=_DEFAULT_REGISTRY,
+    )
+    ctx = ToolContext(
+        workspace_root=resolved_root,
+        lsp_tool=active_lsp,
+        subagent_runner=runner,
+    )
+    return asyncio.run(_DEFAULT_REGISTRY.dispatch(name, raw_arguments, ctx))
 
 
 def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMessageParam]:
@@ -285,14 +334,23 @@ def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMess
     ]
 
 
-def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
-    skills = identified_claude_skills()
+def _initialize_messages(
+    content: str,
+    workspace_root: Path | None = None,
+    subagent_runner: Any = None,
+) -> list[ChatCompletionMessageParam]:
+    skills = (
+        identified_claude_skills()
+        if workspace_root is None
+        else identified_claude_skills(workspace_root=workspace_root)
+    )
     system_messages = _skills_system_messages(skills)
     if skills:
         slash_commands = slash_commands_in_prompt(content, skills)
         if slash_commands:
             skill_details = [
-                skills[cmd].skill_details(args) for cmd, args in slash_commands.items()
+                skills[cmd].skill_details(args, subagent_runner=subagent_runner)
+                for cmd, args in slash_commands.items()
             ]
             return system_messages + [{"role": "user", "content": "\n".join(skill_details)}]
 

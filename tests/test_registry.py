@@ -1,0 +1,184 @@
+import asyncio
+import json
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+
+from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
+from the_harness.tools.lsp import LSPTool
+from the_harness.utils.skill_utils import identified_claude_skills
+
+
+class _EchoTool:
+    name = "Echo"
+    description = "Echo text"
+    risk_tier = "read_only"
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "required": ["text"],
+        "properties": {"text": {"type": "string"}},
+    }
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        return f"{ctx.workspace_root.name}:{args['text']}"
+
+
+class _FakeLSPClient:
+    extension_to_language: ClassVar[dict[str, str]] = {".py": "python"}
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.notifications_sent: list[tuple[str, dict[str, Any]]] = []
+
+    def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self.requests.append((method, params))
+        return {
+            "uri": params["textDocument"]["uri"],
+            "range": {"start": {"line": 0, "character": 0}},
+        }
+
+    def notify(self, method: str, params: dict[str, Any]) -> None:
+        self.notifications_sent.append((method, params))
+
+
+class TestToolRegistry:
+    def test_default_registry_tools_and_risk_tiers(self) -> None:
+        registry = build_default_registry()
+        names = [tool.name for tool in registry]
+        assert names == ["Read", "Write", "Bash", "Skill", "LSP"]
+        assert len(registry) == 5
+        assert "Read" in registry
+        assert "Missing" not in registry
+
+        expected_tiers = {
+            "Read": "read_only",
+            "Write": "write",
+            "Bash": "execute",
+            "Skill": "read_only",
+            "LSP": "read_only",
+        }
+        for name, tier in expected_tiers.items():
+            tool = registry.get(name)
+            assert tool is not None
+            assert tool.risk_tier == tier
+
+        catalog = registry.catalog()
+        assert [entry["function"]["name"] for entry in catalog] == names
+        for entry in catalog:
+            assert entry["type"] == "function"
+            assert entry["function"]["parameters"]["type"] == "object"
+
+    def test_register_duplicate_raises(self) -> None:
+        registry = ToolRegistry([_EchoTool()])
+        with pytest.raises(ValueError, match="already registered"):
+            registry.register(_EchoTool())
+
+    def test_dispatch_valid_and_workspace_relative(self, tmp_path: Path) -> None:
+        registry = build_default_registry()
+        ctx = ToolContext(workspace_root=tmp_path)
+
+        write_res = asyncio.run(
+            registry.dispatch("Write", json.dumps({"file_path": "note.txt", "content": "hi"}), ctx)
+        )
+        assert "Wrote 2 characters" in write_res
+
+        read_res = asyncio.run(
+            registry.dispatch("Read", json.dumps({"file_path": "note.txt"}), ctx)
+        )
+        assert read_res == "hi"
+
+        bash_res = asyncio.run(registry.dispatch("Bash", json.dumps({"command": "pwd"}), ctx))
+        assert Path(bash_res.strip()).resolve() == tmp_path.resolve()
+
+    def test_dispatch_errors(self, tmp_path: Path) -> None:
+        registry = build_default_registry()
+        ctx = ToolContext(workspace_root=tmp_path)
+
+        assert "unknown tool" in asyncio.run(registry.dispatch("Nope", "{}", ctx))
+        assert "invalid JSON" in asyncio.run(registry.dispatch("Read", "{", ctx))
+        assert "JSON object" in asyncio.run(registry.dispatch("Read", "[]", ctx))
+        assert "JSON string" in asyncio.run(registry.dispatch("Read", 123, ctx))  # type: ignore[arg-type]
+        assert "argument file_path is not found" in asyncio.run(
+            registry.dispatch("Read", "{}", ctx)
+        )
+        assert "file_path must be a string" in asyncio.run(
+            registry.dispatch("Read", '{"file_path": 1}', ctx)
+        )
+        assert "operation must be one of" in asyncio.run(
+            registry.dispatch(
+                "LSP",
+                json.dumps(
+                    {
+                        "operation": "invalid",
+                        "filePath": "a.py",
+                        "line": 1,
+                        "character": 1,
+                    }
+                ),
+                ctx,
+            )
+        )
+        assert "line must be a integer" in asyncio.run(
+            registry.dispatch(
+                "LSP",
+                json.dumps(
+                    {
+                        "operation": "goToDefinition",
+                        "filePath": "a.py",
+                        "line": True,
+                        "character": 1,
+                    }
+                ),
+                ctx,
+            )
+        )
+
+    def test_dispatch_forked_skill_uses_mocked_subagent_runner(self, tmp_path: Path) -> None:
+        skill_dir = tmp_path / ".claude" / "skills" / "review"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: review\ndescription: review code\ncontext: fork\n---\nReview $ARGUMENTS\n",
+            encoding="utf-8",
+        )
+        seen: list[str] = []
+
+        def fake_runner(body: str) -> str:
+            seen.append(body)
+            return "mocked review result"
+
+        registry = build_default_registry()
+        ctx = ToolContext(workspace_root=tmp_path, subagent_runner=fake_runner)
+
+        result = asyncio.run(
+            registry.dispatch("Skill", json.dumps({"name": "review", "args": "main.py"}), ctx)
+        )
+        assert result == "mocked review result"
+        assert seen == ["Review main.py"]
+
+    def test_lsp_and_skill_discovery_use_workspace_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        workspace = tmp_path / "workspace"
+        other_dir = tmp_path / "other"
+        workspace.mkdir()
+        other_dir.mkdir()
+        monkeypatch.chdir(other_dir)
+
+        target = workspace / "mod.py"
+        target.write_text("x = 1\n", encoding="utf-8")
+
+        client = _FakeLSPClient()
+        lsp_tool = LSPTool(client, workspace_root=workspace)  # type: ignore[arg-type]
+        result = lsp_tool.goto_definition("mod.py", 1, 1)
+        assert result == "mod.py:1:1"
+        assert client.requests[0][1]["textDocument"]["uri"] == target.as_uri()
+
+        skill_dir = workspace / ".claude" / "skills" / "local"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: local\ndescription: local skill\n---\nbody\n",
+            encoding="utf-8",
+        )
+        skills = identified_claude_skills(workspace_root=workspace)
+        assert list(skills) == ["local"]

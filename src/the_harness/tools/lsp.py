@@ -1,9 +1,58 @@
 import os
 from pathlib import Path
+from typing import Any, ClassVar
 from urllib.parse import unquote, urlparse
 
 from the_harness.lsp.lsp_client import LSPClient
+from the_harness.tools.protocol import RiskTier, ToolContext
 from the_harness.tools.read import exec as read_tool
+from the_harness.utils.string_utils import require_str
+
+
+class LSPDispatchTool:
+    """Tool adapter exposing LSP navigation operations through ``ToolRegistry``."""
+
+    name: str = "LSP"
+    description: str = (
+        "Returns the file, line, and character where a symbol is defined or referenced."
+    )
+    risk_tier: RiskTier = "read_only"
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "properties": {
+            "operation": {"type": "string", "enum": ["goToDefinition", "findReferences"]},
+            "filePath": {
+                "type": "string",
+                "description": (
+                    "Absolute path, or a path relative to the agent's current working directory."
+                ),
+            },
+            "line": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "1-based line number of the symbol.",
+            },
+            "character": {
+                "type": "integer",
+                "minimum": 1,
+                "description": (
+                    "1-based character offset in UTF-16 code units "
+                    "(same as character count for ASCII)."
+                ),
+            },
+        },
+        "required": ["operation", "filePath", "line", "character"],
+    }
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        """Dispatch an LSP operation using ``ctx.lsp_tool``."""
+        return exec(
+            ctx.lsp_tool,
+            require_str(args, "operation"),
+            require_str(args, "filePath"),
+            int(args.get("line") or 0),
+            int(args.get("character") or 0),
+        )
 
 
 def exec(lsp_tool: LSPTool | None, method: str, file_name: str, line: int, character: int) -> str:
@@ -34,8 +83,9 @@ def exec(lsp_tool: LSPTool | None, method: str, file_name: str, line: int, chara
 class LSPTool:
     """Wrapper around ``LSPClient`` tracking open documents and diagnostics."""
 
-    def __init__(self, client: LSPClient | None):
+    def __init__(self, client: LSPClient | None, workspace_root: Path | None = None):
         self.client = client
+        self.workspace_root = (workspace_root or Path.cwd()).resolve()
         self.opened: dict[str, int] = {}
         self._diagnostics_cursor = 0
 
@@ -153,7 +203,7 @@ class LSPTool:
         return self._format_diagnostics(latest_by_uri)
 
     def _file_path(self, file_name: str) -> Path:
-        return (Path.cwd() / Path(file_name).expanduser()).resolve()
+        return (self.workspace_root / Path(file_name).expanduser()).resolve()
 
     def _notify(self, file_path: Path):
         lang = self.client.extension_to_language[file_path.suffix]
@@ -223,4 +273,4 @@ class LSPTool:
         )
 
     def _uri_to_path(self, uri: str) -> str:
-        return os.path.relpath(unquote(urlparse(uri).path))
+        return os.path.relpath(unquote(urlparse(uri).path), start=self.workspace_root)

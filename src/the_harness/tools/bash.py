@@ -1,18 +1,46 @@
 import os
 import signal
 import subprocess
+from pathlib import Path
+from typing import Any, ClassVar
 
-from the_harness.utils.string_utils import truncate_output
+from the_harness.tools.protocol import RiskTier, ToolContext
+from the_harness.utils.string_utils import require_str, truncate_output
 
 DEFAULT_BASH_TIMEOUT = 60
 
 
-def exec(command: str | None, timeout: int = DEFAULT_BASH_TIMEOUT) -> str:
+class BashTool:
+    """Tool that executes shell commands."""
+
+    name: str = "Bash"
+    description: str = "Execute a shell command"
+    risk_tier: RiskTier = "execute"
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "required": ["command"],
+        "properties": {
+            "command": {"type": "string", "description": "The command to execute"},
+        },
+    }
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        """Execute ``command`` with ``ctx.workspace_root`` as the working directory."""
+        command = require_str(args, "command")
+        return exec(command, cwd=ctx.workspace_root)
+
+
+def exec(
+    command: str | None,
+    timeout: int = DEFAULT_BASH_TIMEOUT,
+    cwd: Path | None = None,
+) -> str:
     """Execute a shell command and return its combined stdout/stderr output.
 
     Args:
         command: Shell command string to execute.
         timeout: Maximum execution time in seconds before the process group is killed.
+        cwd: Optional working directory for the command.
 
     Returns:
         The truncated command output, ``"(no output)"`` if empty with exit code 0,
@@ -25,6 +53,7 @@ def exec(command: str | None, timeout: int = DEFAULT_BASH_TIMEOUT) -> str:
         proc = subprocess.Popen(
             command,
             shell=True,
+            cwd=cwd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

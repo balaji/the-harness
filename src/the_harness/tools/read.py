@@ -1,4 +1,32 @@
-from the_harness.utils.string_utils import MAX_READ_BYTES, preview_from_bytes
+from pathlib import Path
+from typing import Any, ClassVar
+
+from the_harness.tools.protocol import RiskTier, ToolContext
+from the_harness.utils.string_utils import MAX_READ_BYTES, preview_from_bytes, require_str
+
+
+class ReadTool:
+    """Tool that reads and returns a bounded UTF-8 file preview."""
+
+    name: str = "Read"
+    description: str = "Read and return the contents of a file"
+    risk_tier: RiskTier = "read_only"
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "properties": {
+            "file_path": {
+                "type": "string",
+                "description": "The path to the file to read",
+            }
+        },
+        "required": ["file_path"],
+    }
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        """Read ``file_path`` resolved relative to ``ctx.workspace_root``."""
+        file_path = require_str(args, "file_path")
+        resolved = str(ctx.workspace_root / Path(file_path).expanduser())
+        return exec(resolved)
 
 
 def exec(file_path: str | None) -> str:

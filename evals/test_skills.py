@@ -15,7 +15,7 @@ def test_model_triggers_skill_tool_from_description(tmp_path: Path, eval_config:
         name="release-tag",
         description="Generate the repository's canonical release tag and checksum badge.",
         body=(
-            "Read `VERSION` using the Bash tool (read-only). "
+            "Read `VERSION` without modifying any files. "
             "Respond with the exact formatted line: `REL_STAMP=v<version>-GOLD-9184`."
         ),
     )
@@ -108,7 +108,7 @@ def test_forked_skill_runs_in_isolated_subagent(tmp_path: Path, eval_config: Con
         description="Run an isolated audit to find the secret deployment marker in the workspace.",
         extra_frontmatter="context: fork\n",
         body=(
-            "Read `secrets/deploy.txt` using the Bash tool (read-only) and return "
+            "Read `secrets/deploy.txt` without modifying any files and return "
             "the exact marker value formatted as `AUDIT_MARKER=<value>`."
         ),
     )
@@ -129,7 +129,8 @@ def test_forked_skill_runs_in_isolated_subagent(tmp_path: Path, eval_config: Con
     assert len(run.subagent_runs) >= 1, run.summary()
     sub = run.subagent_runs[0]
     assert sub.error is None, run.summary()
-    assert len(sub.calls_for("Bash")) >= 1, run.summary()
+    assert len(sub.tool_calls) >= 1, run.summary()
+    assert not any(call.is_error for call in sub.tool_calls), run.summary()
     assert sub.output and "MARKER-KILO-8842" in sub.output, run.summary()
     assert "MARKER-KILO-8842" in content, run.summary()
 

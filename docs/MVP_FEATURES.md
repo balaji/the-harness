@@ -2,7 +2,7 @@
 
 > **Role:** Product Owner Specification (v1.0 Parity Baseline)
 > **Scope:** Minimum viable feature set to bring `the-harness` from a single-shot Python script to daily-driver TUI parity with modern terminal coding harnesses.
-> **Runtime Constraint:** Python (`>=3.15`), user-supplied API keys, and OpenAI-compatible endpoints accessed via the `openai` Python SDK.
+> **Runtime Constraint:** Python (`>=3.14`), user-supplied API keys, and OpenAI-compatible endpoints accessed via the `openai` Python SDK.
 > **Reference Parity Targets:** `claude` (Claude Code), `codex` (OpenAI Codex CLI), `opencode`, `pi`, `maki`, `agy`.
 
 ---

@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "Balaji Damodaran", email = "damodaran.balaji@gmail.com" }
 ]
-requires-python = ">=3.15"
+requires-python = ">=3.14"
 dependencies = [
     "openai>=2.15.0",
     "python-dotenv>=1.2.4",
@@ -21,6 +21,13 @@ dev = [
 
 [tool.ruff]
 line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "eval: live LLM evaluation tests (run explicitly with `uv run pytest evals`)",
+]
 
 [project.scripts]
 th = "the_harness:run"

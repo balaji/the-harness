@@ -23,8 +23,9 @@ Create a well-structured pull request for `the-harness`.
      - Methods ordered: magic, then public, then private.
      - Docstrings added for all public methods.
    - Check formatting: `uv run ruff format --check`
-   - Run the test suite: `uv run pytest`
-   - Ensure tests are added/updated for behavioral changes, and docs/README are updated if user-facing behavior or milestones changed.
+   - Run the unit test suite: `uv run pytest`
+   - Run the live LLM eval suite: `uv run pytest evals -v` (if provider API credentials are unavailable in the environment, note that explicitly in the PR).
+   - Ensure unit tests (`tests/`) and, for new features, tools, or user-facing capabilities, live evals (`evals/`) are added/updated, and docs/README are updated if user-facing behavior or milestones changed.
 
 3. **Draft the PR body**
    Use the following structure:

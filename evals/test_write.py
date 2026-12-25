@@ -22,7 +22,7 @@ def test_write_creates_new_file_with_exact_content(tmp_path: Path, eval_config: 
 
     run = run_eval(
         prompt=(
-            "Use the Write tool to create `hello.toml` with the exact content below "
+            "Create `hello.toml` with the exact content below "
             "(2 lines, ending with a single `\\n` trailing newline). "
             "Do not modify or delete any other files.\n\n"
             f"```toml\n{expected_content}```"
@@ -52,7 +52,7 @@ def test_write_creates_nested_parent_directories(tmp_path: Path, eval_config: Co
 
     run = run_eval(
         prompt=(
-            "Use the Write tool to create `a/b/c/status.cfg` (creating any missing parent "
+            "Create `a/b/c/status.cfg` (creating any missing parent "
             "directories) with the exact content below (2 lines, ending with a single `\\n` "
             "trailing newline). Do not modify or delete any other files.\n\n"
             f"```ini\n{expected_content}```"
@@ -88,9 +88,8 @@ def test_write_reads_and_updates_existing_file(tmp_path: Path, eval_config: Conf
 
     run = run_eval(
         prompt=(
-            "First use the Read tool to read `config.ini`, then use the Write tool to update "
-            "only `port=8000` to `port=9090` while preserving every other line and the trailing "
-            "newline. Do not modify or delete any other files."
+            "Read `config.ini`, then update only `port=8000` to `port=9090` while preserving "
+            "every other line and the trailing newline. Do not modify or delete any other files."
         ),
         workspace_root=tmp_path,
         config=eval_config,

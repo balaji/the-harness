@@ -16,6 +16,7 @@ from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.skills.skill import Skill
 from the_harness.tools import TOOLS_CATALOG
 from the_harness.tools.bash import exec as bash_tool
+from the_harness.tools.lsp import LSPTool
 from the_harness.tools.lsp import exec as lsp_tool
 from the_harness.tools.read import exec as read_tool
 from the_harness.tools.skill import exec as skill_tool
@@ -40,9 +41,12 @@ SUBAGENT_SYSTEM_PROMPT = (
     "agent as the result, so end with a concise, self-contained answer."
 )
 
+LSP_TOOL: LSPTool | None = None
 try:
-    LSP_CLIENT = LSPClient.from_environment()
-    print("LSP client connected", file=sys.stderr)
+    _lsp_client = LSPClient.from_environment()
+    if _lsp_client is not None:
+        LSP_TOOL = LSPTool(_lsp_client)
+        print("LSP client connected", file=sys.stderr)
 except Exception as e:
     print(f"Error initializing LSP client: {e}", file=sys.stderr)
 
@@ -93,6 +97,7 @@ def run_agent(messages: list[ChatCompletionMessageParam], max_turns: int = 30) -
 
     client = OpenAI(api_key=API_KEY, base_url=BASE_URL, timeout=REQUEST_TIMEOUT_SECONDS)
     for _ in range(max_turns):
+        _attach_new_diagnostics(messages)
         try:
             response = client.chat.completions.create(
                 model=MODEL,
@@ -153,6 +158,26 @@ def subagent_messages(body: str) -> list[ChatCompletionMessageParam]:
     return messages
 
 
+def _attach_new_diagnostics(messages: list[ChatCompletionMessageParam]) -> None:
+    if LSP_TOOL is None:
+        return
+
+    latest_tool_message = next(
+        (m for m in reversed(messages) if m.get("role") == "tool"),
+        None,
+    )
+    if latest_tool_message is None:
+        return
+
+    diagnostics = LSP_TOOL.poll_diagnostics()
+    if not diagnostics:
+        return
+
+    content = latest_tool_message.get("content")
+    if isinstance(content, str):
+        cast(dict[str, Any], latest_tool_message)["content"] = f"{content}\n\n{diagnostics}"
+
+
 def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
     param: dict[str, Any] = {
         "role": "assistant",
@@ -188,17 +213,20 @@ def _execute_tool(name: str, raw_arguments: str) -> str:
             case "Read":
                 return read_tool(require_str(args, "file_path"))
             case "Write":
-                return write_tool(require_str(args, "file_path"), require_str(args, "content"))
+                return write_tool(
+                    LSP_TOOL, require_str(args, "file_path"), require_str(args, "content")
+                )
             case "Bash":
                 return bash_tool(require_str(args, "command"))
             case "Skill":
                 return skill_tool(require_str(args, "name"), optional_str(args, "args"))
             case "LSP":
                 return lsp_tool(
-                    LSP_CLIENT,
+                    LSP_TOOL,
+                    require_str(args, "operation"),
                     require_str(args, "filePath"),
-                    int(args.get("line")),
-                    int(args.get("character")),
+                    int(args.get("line") or 0),
+                    int(args.get("character") or 0),
                 )
             case _:
                 return f"Error: unknown tool '{name}'"

@@ -1,7 +1,9 @@
 import os
 
+from the_harness.tools.lsp import LSPTool
 
-def exec(file_path: str | None, contents: str | None) -> str:
+
+def exec(lsp_tool: LSPTool | None, file_path: str | None, contents: str | None) -> str:
     """Write text contents to a file, creating parent directories if needed.
 
     Args:
@@ -23,6 +25,8 @@ def exec(file_path: str | None, contents: str | None) -> str:
             os.makedirs(parent, exist_ok=True)
         with open(file_path, "w", encoding="utf-8") as f:
             written = f.write(contents)
+        if lsp_tool:
+            lsp_tool.notify_document_change(file_path)
         return f"Wrote {written} characters to {file_path}"
     except OSError as e:
         return f"Error writing file {file_path}: {e}"

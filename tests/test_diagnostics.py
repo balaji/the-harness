@@ -1,7 +1,7 @@
 import argparse
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from openai.types.chat import ChatCompletionMessage
@@ -236,12 +236,12 @@ class TestDiagnosticsInAgentLoop:
 
         captured_messages: list[list[dict]] = []
 
-        def fake_create(*, model, messages, tools):
+        async def fake_create(*, model, messages, tools):
             captured_messages.append([dict(m) for m in messages])
             return responses.pop(0)
 
-        with patch.object(app, "OpenAI") as mock_client:
-            mock_client.return_value.chat.completions.create.side_effect = fake_create
+        with patch.object(app, "AsyncOpenAI") as mock_client:
+            mock_client.return_value.chat.completions.create = AsyncMock(side_effect=fake_create)
             result = app.the_loop(
                 argparse.Namespace(p="fix it"), config=config, lsp_tool_override=fake_lsp
             )

@@ -192,3 +192,27 @@ class TestOpenAIProjection:
         ]
         assert "refusal" in msg
         assert msg["refusal"] is None  # type: ignore[typeddict-item]
+
+    def test_preserves_tool_call_provider_extras_on_round_trip(self) -> None:
+        session = Session()
+        session.add_assistant_message(
+            None,
+            tool_calls=(
+                ToolCallRecord(
+                    id="c1",
+                    name="Read",
+                    arguments='{"file_path": "README.md"}',
+                    provider_extras={
+                        "extra_content": {"google": {"thought_signature": "sig-123"}},
+                        "id": "ignored_override",
+                    },
+                ),
+            ),
+        )
+
+        restored = Session.from_dict(session.to_dict())
+        projected = to_openai_messages(restored)
+
+        tc = projected[0]["tool_calls"][0]  # type: ignore[typeddict-item]
+        assert tc["id"] == "c1"
+        assert tc["extra_content"] == {"google": {"thought_signature": "sig-123"}}

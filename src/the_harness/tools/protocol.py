@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from the_harness.tools.lsp import LSPTool
 
 RiskTier = Literal["read_only", "write", "execute"]
-SubagentRunner = Callable[[str], str | None]
+SubagentRunner = Callable[[str], Awaitable[str | None]]
 
 
 @dataclass

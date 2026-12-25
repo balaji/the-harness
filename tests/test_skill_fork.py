@@ -1,6 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from openai.types.chat import ChatCompletionMessage
@@ -83,11 +83,13 @@ class TestSkillFork:
         )
         done = ChatCompletionMessage(role="assistant", content="forked done")
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        with patch.object(app, "OpenAI") as mock_client:
-            create = mock_client.return_value.chat.completions.create
-            create.return_value = SimpleNamespace(
-                choices=[SimpleNamespace(finish_reason="stop", message=done)]
+        with patch.object(app, "AsyncOpenAI") as mock_client:
+            create = AsyncMock(
+                return_value=SimpleNamespace(
+                    choices=[SimpleNamespace(finish_reason="stop", message=done)]
+                )
             )
+            mock_client.return_value.chat.completions.create = create
             result = app._execute_tool("Skill", '{"name": "demo"}', workspace_root=tmp_path)
 
         assert result == "forked done"

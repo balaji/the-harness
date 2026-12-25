@@ -1,6 +1,6 @@
 import argparse
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx2
 import pytest
@@ -24,11 +24,13 @@ class TestLoop:
         request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
         config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
-        with patch.object(app, "OpenAI") as mock_client:
-            mock_client.return_value.chat.completions.create.side_effect = APIError(
-                "boom",
-                request,
-                body=None,
+        with patch.object(app, "AsyncOpenAI") as mock_client:
+            mock_client.return_value.chat.completions.create = AsyncMock(
+                side_effect=APIError(
+                    "boom",
+                    request,
+                    body=None,
+                )
             )
             result = app.the_loop(argparse.Namespace(p="hi"), config=config)
 
@@ -62,8 +64,8 @@ class TestLoop:
         ]
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
         config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
-        with patch.object(app, "OpenAI") as mock_client:
-            mock_client.return_value.chat.completions.create.side_effect = responses
+        with patch.object(app, "AsyncOpenAI") as mock_client:
+            mock_client.return_value.chat.completions.create = AsyncMock(side_effect=responses)
             result = app.the_loop(argparse.Namespace(p="hi"), config=config)
 
         assert result == "done"

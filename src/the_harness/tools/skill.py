@@ -30,5 +30,5 @@ class SkillTool:
         skills = identified_claude_skills(workspace_root=ctx.workspace_root)
         if name in skills:
             arguments = raw_args if raw_args else ""
-            return skills[name].skill_details(arguments, subagent_runner=ctx.subagent_runner)
+            return await skills[name].resolve(arguments, subagent_runner=ctx.subagent_runner)
         return f"Error: skill with {name} not found"

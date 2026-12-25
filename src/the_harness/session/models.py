@@ -66,24 +66,30 @@ class ToolCallRecord:
     name: str
     arguments: str
     type: str = "function"
+    provider_extras: dict[str, Any] = field(default_factory=dict)
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         """Serialize the tool call record to a JSON-compatible dictionary."""
-        return {
+        data: dict[str, Any] = {
             "id": self.id,
             "name": self.name,
             "arguments": self.arguments,
             "type": self.type,
         }
+        if self.provider_extras:
+            data["provider_extras"] = copy.deepcopy(self.provider_extras)
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ToolCallRecord:
         """Deserialize a tool call record from a dictionary."""
+        raw_extras = data.get("provider_extras") or {}
         return cls(
             id=str(data["id"]),
             name=str(data["name"]),
             arguments=str(data["arguments"]),
             type=str(data.get("type", "function")),
+            provider_extras=copy.deepcopy(dict(raw_extras)),
         )
 
 

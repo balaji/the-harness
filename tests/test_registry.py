@@ -143,7 +143,7 @@ class TestToolRegistry:
         )
         seen: list[str] = []
 
-        def fake_runner(body: str) -> str:
+        async def fake_runner(body: str) -> str:
             seen.append(body)
             return "mocked review result"
 

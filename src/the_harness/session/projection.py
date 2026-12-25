@@ -9,6 +9,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from the_harness.session.models import Message, Session, ToolCallRecord
 
 _PROTECTED_ASSISTANT_KEYS: frozenset[str] = frozenset({"role", "content", "tool_calls"})
+_PROTECTED_TOOL_CALL_KEYS: frozenset[str] = frozenset({"id", "type", "function"})
 
 
 def to_openai_messages(
@@ -85,7 +86,7 @@ def _project_assistant_message(msg: Message) -> ChatCompletionMessageParam:
 
 
 def _project_tool_call(tool_call: ToolCallRecord) -> dict[str, Any]:
-    return {
+    projected: dict[str, Any] = {
         "id": tool_call.id,
         "type": tool_call.type,
         "function": {
@@ -93,3 +94,7 @@ def _project_tool_call(tool_call: ToolCallRecord) -> dict[str, Any]:
             "arguments": tool_call.arguments,
         },
     }
+    for key, value in tool_call.provider_extras.items():
+        if key not in _PROTECTED_TOOL_CALL_KEYS:
+            projected[key] = copy.deepcopy(value)
+    return projected

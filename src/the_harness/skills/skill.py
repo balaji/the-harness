@@ -1,7 +1,7 @@
 import re
 import shlex
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -9,6 +9,7 @@ from pathlib import Path
 from the_harness.utils.string_utils import validate_argument_names
 
 SubagentRunner = Callable[[str], str | None]
+AsyncSubagentRunner = Callable[[str], Awaitable[str | None]]
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,22 @@ class Skill:
         if self.is_forked():
             return self._run_subagent(rendered, subagent_runner)
         return rendered
+
+    async def resolve(
+        self,
+        phrase: str,
+        subagent_runner: AsyncSubagentRunner | None = None,
+    ) -> str:
+        """Render the skill body or run a forked skill via an async subagent runner."""
+        rendered = self._render_body(phrase)
+        if not self.is_forked():
+            return rendered
+        if subagent_runner is None:
+            return f"Error: subagent runner is not configured for skill '{self.name}'"
+        output = await subagent_runner(rendered)
+        if output is None:
+            return f"Error: subagent for skill '{self.name}' did not complete"
+        return output
 
     def _render_body(self, phrase: str) -> str:
         if not self.has_arguments():

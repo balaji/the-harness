@@ -247,14 +247,14 @@ def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMess
 
 
 def _initialize_messages(content: str) -> list[ChatCompletionMessageParam]:
-    user_messages: list[ChatCompletionMessageParam] = []
     skills = identified_claude_skills()
     system_messages = _skills_system_messages(skills)
     if skills:
         slash_commands = slash_commands_in_prompt(content, skills)
-        skill_details = [skills[cmd].skill_details(args) for cmd, args in slash_commands.items()]
-        if skill_details:
-            user_messages.append({"role": "user", "content": "\n".join(skill_details)})
+        if slash_commands:
+            skill_details = [
+                skills[cmd].skill_details(args) for cmd, args in slash_commands.items()
+            ]
+            return system_messages + [{"role": "user", "content": "\n".join(skill_details)}]
 
-    user_messages.append({"role": "user", "content": content})
-    return system_messages + user_messages
+    return system_messages + [{"role": "user", "content": content}]

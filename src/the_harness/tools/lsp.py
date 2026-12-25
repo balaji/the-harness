@@ -5,7 +5,7 @@ from urllib.parse import unquote, urlparse
 
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.tools.protocol import RiskTier, ToolContext
-from the_harness.tools.read import exec as read_tool
+from the_harness.tools.read import read_file
 from the_harness.utils.string_utils import require_str
 
 
@@ -46,38 +46,19 @@ class LSPDispatchTool:
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
         """Dispatch an LSP operation using ``ctx.lsp_tool``."""
-        return exec(
-            ctx.lsp_tool,
-            require_str(args, "operation"),
-            require_str(args, "filePath"),
-            int(args.get("line") or 0),
-            int(args.get("character") or 0),
-        )
-
-
-def exec(lsp_tool: LSPTool | None, method: str, file_name: str, line: int, character: int) -> str:
-    """Find the definition of the symbol at a position via the LSP server.
-
-    Args:
-        client: The LSP client, or None if no server is available.
-        file_name: Path to the file, absolute or relative to the agent's
-            working directory.
-        line: 1-based line number.
-        character: 1-based character offset.
-
-    Returns:
-        The definition location(s) as 1-based file:line:character text,
-        or an empty string if no client.
-    """
-    if lsp_tool:
-        match method:
+        if not ctx.lsp_tool:
+            return ""
+        operation = require_str(args, "operation")
+        file_path = require_str(args, "filePath")
+        line = int(args.get("line") or 0)
+        character = int(args.get("character") or 0)
+        match operation:
             case "goToDefinition":
-                return lsp_tool.goto_definition(file_name, line, character)
+                return ctx.lsp_tool.goto_definition(file_path, line, character)
             case "findReferences":
-                return lsp_tool.find_references(file_name, line, character)
+                return ctx.lsp_tool.find_references(file_path, line, character)
             case _:
                 return ""
-    return ""
 
 
 class LSPTool:
@@ -160,7 +141,7 @@ class LSPTool:
             "textDocument/didChange",
             {
                 "textDocument": {"uri": uri, "version": version},
-                "contentChanges": [{"text": read_tool(str(file_path))}],
+                "contentChanges": [{"text": read_file(str(file_path))}],
             },
         )
         self.opened[uri] = version
@@ -217,7 +198,7 @@ class LSPTool:
                     "uri": file_path.as_uri(),
                     "languageId": lang,
                     "version": 1,
-                    "text": read_tool(str(file_path)),
+                    "text": read_file(str(file_path)),
                 }
             },
         )

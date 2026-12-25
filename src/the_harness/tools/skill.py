@@ -1,7 +1,6 @@
-from pathlib import Path
 from typing import Any, ClassVar
 
-from the_harness.tools.protocol import RiskTier, SubagentRunner, ToolContext
+from the_harness.tools.protocol import RiskTier, ToolContext
 from the_harness.utils.skill_utils import identified_claude_skills
 from the_harness.utils.string_utils import optional_str, require_str
 
@@ -28,24 +27,8 @@ class SkillTool:
         """Resolve and execute the named skill relative to ``ctx.workspace_root``."""
         name = require_str(args, "name")
         raw_args = optional_str(args, "args")
-        return exec(
-            name,
-            raw_args,
-            workspace_root=ctx.workspace_root,
-            subagent_runner=ctx.subagent_runner,
-        )
-
-
-def exec(
-    name: str,
-    args: str | None,
-    workspace_root: Path | None = None,
-    subagent_runner: SubagentRunner | None = None,
-) -> str:
-    """Load and render a named skill, delegating forked skills to ``subagent_runner``."""
-    skills = identified_claude_skills(workspace_root=workspace_root)
-    if name in skills:
-        arguments = args if args else ""
-        return skills[name].skill_details(arguments, subagent_runner=subagent_runner)
-
-    return f"Error: skill with {name} not found"
+        skills = identified_claude_skills(workspace_root=ctx.workspace_root)
+        if name in skills:
+            arguments = raw_args if raw_args else ""
+            return skills[name].skill_details(arguments, subagent_runner=ctx.subagent_runner)
+        return f"Error: skill with {name} not found"

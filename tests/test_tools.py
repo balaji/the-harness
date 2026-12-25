@@ -1,23 +1,26 @@
+import asyncio
 import shlex
 import time
 from pathlib import Path
 
-from the_harness.tools.bash import exec as bash_exec
-from the_harness.tools.read import MAX_READ_BYTES
-from the_harness.tools.read import exec as read_exec
-from the_harness.tools.write import exec as write_exec
-from the_harness.utils.string_utils import truncate_output
+from the_harness.tools.bash import BashTool
+from the_harness.tools.protocol import ToolContext
+from the_harness.tools.read import ReadTool
+from the_harness.tools.write import WriteTool
+from the_harness.utils.string_utils import MAX_READ_BYTES, truncate_output
 
 
 class TestTools:
     def test_bash_echo(self) -> None:
-        assert bash_exec("echo hello").strip() == "hello"
+        result = asyncio.run(BashTool().execute({"command": "echo hello"}, ToolContext()))
+        assert result.strip() == "hello"
 
-    def test_bash_rejects_non_string(self) -> None:
-        assert "command argument is required" in bash_exec(None)
+    def test_bash_rejects_empty_command(self) -> None:
+        result = asyncio.run(BashTool().execute({"command": ""}, ToolContext()))
+        assert "command argument is required" in result
 
     def test_bash_replaces_invalid_utf8(self) -> None:
-        result = bash_exec("printf '\\377'")
+        result = asyncio.run(BashTool().execute({"command": "printf '\\377'"}, ToolContext()))
         assert "\ufffd" in result
         assert "Error executing command" not in result
 
@@ -25,7 +28,9 @@ class TestTools:
         marker = tmp_path / "marker"
         command = f"sleep 4 && echo x > {shlex.quote(str(marker))}"
         started = time.monotonic()
-        result = bash_exec(command, timeout=1)
+        result = asyncio.run(
+            BashTool(timeout=1).execute({"command": command}, ToolContext(workspace_root=tmp_path))
+        )
         elapsed = time.monotonic() - started
         assert "timed out after 1s" in result
         assert elapsed < 3
@@ -33,13 +38,17 @@ class TestTools:
         assert not marker.exists()
 
     def test_read_missing_file(self) -> None:
-        result = read_exec("/tmp/the-harness-does-not-exist")
+        result = asyncio.run(
+            ReadTool().execute({"file_path": "/tmp/the-harness-does-not-exist"}, ToolContext())
+        )
         assert result.startswith("Error reading file")
 
     def test_read_caps_large_file(self, tmp_path: Path) -> None:
         path = tmp_path / "big.txt"
         path.write_bytes(b"a" * (MAX_READ_BYTES + 50))
-        result = read_exec(str(path))
+        result = asyncio.run(
+            ReadTool().execute({"file_path": str(path)}, ToolContext(workspace_root=tmp_path))
+        )
         assert result.startswith("a" * 10_000)
         assert f"file truncated after {MAX_READ_BYTES} bytes" in result
         assert "more chars" in result
@@ -47,12 +56,14 @@ class TestTools:
 
     def test_write_creates_parent_and_round_trips(self, tmp_path: Path) -> None:
         path = tmp_path / "nested" / "note.txt"
-        result = write_exec(None, str(path), "hello")
+        ctx = ToolContext(workspace_root=tmp_path)
+        result = asyncio.run(WriteTool().execute({"file_path": str(path), "content": "hello"}, ctx))
         assert "Wrote 5 characters" in result
-        assert read_exec(str(path)) == "hello"
+        assert asyncio.run(ReadTool().execute({"file_path": str(path)}, ctx)) == "hello"
 
-    def test_write_rejects_non_string_content(self) -> None:
-        assert "content argument is required" in write_exec(None, "note.txt", None)
+    def test_write_rejects_empty_file_path(self) -> None:
+        result = asyncio.run(WriteTool().execute({"file_path": "", "content": "hi"}, ToolContext()))
+        assert "file_path argument is required" in result
 
     def test_truncate_keeps_head_and_tail(self) -> None:
         text = "a" * 50 + "MIDDLE" + "b" * 50

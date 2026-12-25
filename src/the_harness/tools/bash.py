@@ -1,3 +1,4 @@
+import asyncio
 import os
 import signal
 import subprocess
@@ -24,66 +25,52 @@ class BashTool:
         },
     }
 
+    def __init__(self, timeout: int = DEFAULT_BASH_TIMEOUT) -> None:
+        self._timeout = timeout
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
         """Execute ``command`` with ``ctx.workspace_root`` as the working directory."""
         command = require_str(args, "command")
-        return exec(command, cwd=ctx.workspace_root)
+        if not command:
+            return "Error: command argument is required"
+        return await asyncio.to_thread(self._run_command, command, ctx.workspace_root)
 
+    def _run_command(self, command: str, cwd: Path) -> str:
+        try:
+            proc = subprocess.Popen(
+                command,
+                shell=True,
+                cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            return f"Error executing command: {e}"
 
-def exec(
-    command: str | None,
-    timeout: int = DEFAULT_BASH_TIMEOUT,
-    cwd: Path | None = None,
-) -> str:
-    """Execute a shell command and return its combined stdout/stderr output.
+        try:
+            stdout, stderr = proc.communicate(timeout=self._timeout)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(proc)
+            return f"Error: command timed out after {self._timeout}s"
+        except (OSError, subprocess.SubprocessError, UnicodeError) as e:
+            _kill_process_group(proc)
+            return f"Error executing command: {e}"
 
-    Args:
-        command: Shell command string to execute.
-        timeout: Maximum execution time in seconds before the process group is killed.
-        cwd: Optional working directory for the command.
-
-    Returns:
-        The truncated command output, ``"(no output)"`` if empty with exit code 0,
-        or an error message describing why execution failed or timed out.
-    """
-    if not isinstance(command, str) or not command:
-        return "Error: command argument is required"
-
-    try:
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            start_new_session=True,
-        )
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        return f"Error executing command: {e}"
-
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_process_group(proc)
-        return f"Error: command timed out after {timeout}s"
-    except (OSError, subprocess.SubprocessError, UnicodeError) as e:
-        _kill_process_group(proc)
-        return f"Error executing command: {e}"
-
-    output = stdout or ""
-    if stderr:
-        output = f"{output}\n{stderr}".strip() if output else stderr
-    output = truncate_output(output)
-    if proc.returncode != 0:
-        return (
-            f"Command exited with code {proc.returncode}: {output}".strip()
-            if output
-            else f"Command exited with code {proc.returncode}"
-        )
-    return output or "(no output)"
+        output = stdout or ""
+        if stderr:
+            output = f"{output}\n{stderr}".strip() if output else stderr
+        output = truncate_output(output)
+        if proc.returncode != 0:
+            return (
+                f"Command exited with code {proc.returncode}: {output}".strip()
+                if output
+                else f"Command exited with code {proc.returncode}"
+            )
+        return output or "(no output)"
 
 
 def _close_pipes(proc: subprocess.Popen[str]) -> None:

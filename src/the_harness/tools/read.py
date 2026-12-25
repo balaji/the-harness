@@ -25,11 +25,13 @@ class ReadTool:
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
         """Read ``file_path`` resolved relative to ``ctx.workspace_root``."""
         file_path = require_str(args, "file_path")
+        if not file_path:
+            return "Error: file_path argument is required"
         resolved = str(ctx.workspace_root / Path(file_path).expanduser())
-        return exec(resolved)
+        return read_file(resolved)
 
 
-def exec(file_path: str | None) -> str:
+def read_file(file_path: str | None) -> str:
     """Read a file and return a UTF-8 preview capped by size and character limits.
 
     Args:

@@ -17,7 +17,7 @@ class TestTools:
         assert "command argument is required" in bash_exec(None)
 
     def test_bash_replaces_invalid_utf8(self) -> None:
-        result = bash_exec("printf '\\xff'")
+        result = bash_exec("printf '\\377'")
         assert "\ufffd" in result
         assert "Error executing command" not in result
 
@@ -47,12 +47,12 @@ class TestTools:
 
     def test_write_creates_parent_and_round_trips(self, tmp_path: Path) -> None:
         path = tmp_path / "nested" / "note.txt"
-        result = write_exec(str(path), "hello")
+        result = write_exec(None, str(path), "hello")
         assert "Wrote 5 characters" in result
         assert read_exec(str(path)) == "hello"
 
     def test_write_rejects_non_string_content(self) -> None:
-        assert "content argument is required" in write_exec("note.txt", None)
+        assert "content argument is required" in write_exec(None, "note.txt", None)
 
     def test_truncate_keeps_head_and_tail(self) -> None:
         text = "a" * 50 + "MIDDLE" + "b" * 50

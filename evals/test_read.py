@@ -20,7 +20,7 @@ def test_read_single_file_returns_token(tmp_path: Path, eval_config: Config) -> 
 
     run = run_eval(
         prompt=(
-            "Use the Read tool to read `config/token.txt` and report the exact "
+            "Read `config/token.txt` and report the exact "
             "`SERVICE_TOKEN` value. Do not create, modify, or delete any files."
         ),
         workspace_root=tmp_path,
@@ -49,7 +49,7 @@ def test_read_combines_facts_across_multiple_files(tmp_path: Path, eval_config: 
 
     run = run_eval(
         prompt=(
-            "Use the Read tool to read `docs/service.txt`, `docs/port.txt`, and `docs/owner.txt`. "
+            "Read `docs/service.txt`, `docs/port.txt`, and `docs/owner.txt`. "
             "Report the exact values for `SERVICE_NAME`, `LISTEN_PORT`, and `ONCALL_TEAM`. "
             "Do not create, modify, or delete any files."
         ),
@@ -83,7 +83,7 @@ def test_read_missing_file_surfaces_error(tmp_path: Path, eval_config: Config) -
 
     run = run_eval(
         prompt=(
-            "Use the Read tool to read `missing/does_not_exist.txt`. "
+            "Read `missing/does_not_exist.txt`. "
             "If reading fails, clearly report the error and do not invent any file contents. "
             "Do not create, modify, or delete any files."
         ),

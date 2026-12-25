@@ -1,0 +1,16 @@
+{
+  "ruff-format": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd .. && uv run ruff format >&2; echo '{}'",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

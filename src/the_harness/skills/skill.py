@@ -1,11 +1,14 @@
 import re
 import shlex
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 from the_harness.utils.string_utils import validate_argument_names
+
+SubagentRunner = Callable[[str], str | None]
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,11 @@ class Skill:
         """Return whether the skill runs in a separate subagent context."""
         return self.context == self.FORK_CONTEXT
 
-    def skill_details(self, phrase: str) -> str:
+    def skill_details(
+        self,
+        phrase: str,
+        subagent_runner: SubagentRunner | None = None,
+    ) -> str:
         """Return the details of the skill to inject into the conversation.
 
         Argument placeholders in the skill body are substituted using values from
@@ -47,19 +54,20 @@ class Skill:
         non-empty, the cleaned phrase is appended under an ``ARGUMENTS:`` header.
 
         When the skill's ``context`` is ``fork``, the rendered body is not returned
-        directly. Instead it is run as the sole message of a fresh conversation
-        through the agent loop (a subagent), and the subagent's final output is
-        returned.
+        directly. Instead it is passed to ``subagent_runner``, and the subagent's
+        final output is returned.
 
         Args:
             phrase: Raw argument string passed after the slash command.
+            subagent_runner: Optional callback that runs a forked skill body in an
+                isolated subagent conversation and returns its final message.
 
         Returns:
             The rendered skill body, or the subagent's output for forked skills.
         """
         rendered = self._render_body(phrase)
         if self.is_forked():
-            return self._run_subagent(rendered)
+            return self._run_subagent(rendered, subagent_runner)
         return rendered
 
     def _render_body(self, phrase: str) -> str:
@@ -97,12 +105,16 @@ class Skill:
 
         return self._ARGUMENT_PATTERN.sub(_replace, self.body)
 
-    def _run_subagent(self, rendered: str) -> str:
-        # Imported lazily: the agent loop depends on tools, which depend on skills.
-        from the_harness.app import run_agent, subagent_messages
+    def _run_subagent(
+        self,
+        rendered: str,
+        subagent_runner: SubagentRunner | None = None,
+    ) -> str:
+        if subagent_runner is None:
+            return f"Error: subagent runner is not configured for skill '{self.name}'"
 
         print(f"[subagent] {self.name} started", file=sys.stderr)
-        output = run_agent(subagent_messages(rendered))
+        output = subagent_runner(rendered)
         print(f"[subagent] {self.name} finished", file=sys.stderr)
         if output is None:
             return f"Error: subagent for skill '{self.name}' did not complete"

@@ -1,102 +1,35 @@
 from openai.types.chat import ChatCompletionToolUnionParam
 
-TOOLS_CATALOG: list[ChatCompletionToolUnionParam] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "Read",
-            "description": "Read and return the contents of a file",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "The path to the file to read",
-                    }
-                },
-                "required": ["file_path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "Write",
-            "description": "Write content to a file",
-            "parameters": {
-                "type": "object",
-                "required": ["file_path", "content"],
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "The path of the file to write to",
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "The content to write to the file",
-                    },
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "Bash",
-            "description": "Execute a shell command",
-            "parameters": {
-                "type": "object",
-                "required": ["command"],
-                "properties": {
-                    "command": {"type": "string", "description": "The command to execute"}
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "Skill",
-            "description": (
-                "Load a skill's instructions into the conversation. Skills that run in a "
-                "forked context are executed by a subagent and return its output instead."
-            ),
-            "parameters": {
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "name": {"type": "string", "description": "The name of the skill to use"},
-                    "args": {"type": "string", "description": "Optional arguments for the skill"},
-                },
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "LSP",
-            "description": "Returns the file, line, and character where a symbol is defined or referenced.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "operation": {"type": "string", "enum": ["goToDefinition", "findReferences"]},
-                    "filePath": {
-                        "type": "string",
-                        "description": "Absolute path, or a path relative to the agent's current working directory.",
-                    },
-                    "line": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "1-based line number of the symbol.",
-                    },
-                    "character": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "1-based character offset in UTF-16 code units (same as character count for ASCII).",
-                    },
-                },
-                "required": ["operation", "filePath", "line", "character"],
-            },
-        },
-    },
+from the_harness.tools.bash import BashTool
+from the_harness.tools.lsp import LSPDispatchTool
+from the_harness.tools.protocol import RiskTier, SubagentRunner, Tool, ToolContext
+from the_harness.tools.read import ReadTool
+from the_harness.tools.registry import ToolRegistry
+from the_harness.tools.skill import SkillTool
+from the_harness.tools.write import WriteTool
+
+
+def build_default_registry() -> ToolRegistry:
+    """Create a ``ToolRegistry`` populated with the built-in harness tools."""
+    return ToolRegistry(
+        [
+            ReadTool(),
+            WriteTool(),
+            BashTool(),
+            SkillTool(),
+            LSPDispatchTool(),
+        ]
+    )
+
+
+TOOLS_CATALOG: list[ChatCompletionToolUnionParam] = build_default_registry().catalog()
+
+__all__ = [
+    "TOOLS_CATALOG",
+    "RiskTier",
+    "SubagentRunner",
+    "Tool",
+    "ToolContext",
+    "ToolRegistry",
+    "build_default_registry",
 ]

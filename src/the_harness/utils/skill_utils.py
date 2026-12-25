@@ -10,17 +10,24 @@ from the_harness.utils.string_utils import validate_argument_names
 logger = logging.getLogger(__name__)
 
 
-def identified_claude_skills(skills_dir: str | Path = ".claude/skills") -> dict[str, Skill]:
+def identified_claude_skills(
+    skills_dir: str | Path = ".claude/skills",
+    workspace_root: Path | None = None,
+) -> dict[str, Skill]:
     """Discover and load valid ``SKILL.md`` definitions from a directory.
 
     Args:
         skills_dir: Root directory containing per-skill subdirectories.
+        workspace_root: Optional base directory used to resolve relative
+            ``skills_dir`` paths instead of ``Path.cwd()``.
 
     Returns:
         A dict mapping skill name to loaded ``Skill`` instances. Entries that fail
         to parse or have invalid metadata are logged and skipped.
     """
     root = Path(skills_dir)
+    if not root.is_absolute() and workspace_root is not None:
+        root = workspace_root / root
     if not root.is_dir():
         return {}
 

@@ -1,60 +1,76 @@
+import asyncio
 import os
 import signal
 import subprocess
+from pathlib import Path
+from typing import Any, ClassVar
 
-from the_harness.utils.string_utils import truncate_output
+from the_harness.tools.protocol import RiskTier, ToolContext
+from the_harness.utils.string_utils import require_str, truncate_output
 
 DEFAULT_BASH_TIMEOUT = 60
 
 
-def exec(command: str | None, timeout: int = DEFAULT_BASH_TIMEOUT) -> str:
-    """Execute a shell command and return its combined stdout/stderr output.
+class BashTool:
+    """Tool that executes shell commands."""
 
-    Args:
-        command: Shell command string to execute.
-        timeout: Maximum execution time in seconds before the process group is killed.
+    name: str = "Bash"
+    description: str = "Execute a shell command"
+    risk_tier: RiskTier = "execute"
+    parameters: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "required": ["command"],
+        "properties": {
+            "command": {"type": "string", "description": "The command to execute"},
+        },
+    }
 
-    Returns:
-        The truncated command output, ``"(no output)"`` if empty with exit code 0,
-        or an error message describing why execution failed or timed out.
-    """
-    if not isinstance(command, str) or not command:
-        return "Error: command argument is required"
+    def __init__(self, timeout: int = DEFAULT_BASH_TIMEOUT) -> None:
+        self._timeout = timeout
 
-    try:
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            start_new_session=True,
-        )
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        return f"Error executing command: {e}"
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        """Execute ``command`` with ``ctx.workspace_root`` as the working directory."""
+        command = require_str(args, "command")
+        if not command:
+            return "Error: command argument is required"
+        return await asyncio.to_thread(self._run_command, command, ctx.workspace_root)
 
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_process_group(proc)
-        return f"Error: command timed out after {timeout}s"
-    except (OSError, subprocess.SubprocessError, UnicodeError) as e:
-        _kill_process_group(proc)
-        return f"Error executing command: {e}"
+    def _run_command(self, command: str, cwd: Path) -> str:
+        try:
+            proc = subprocess.Popen(
+                command,
+                shell=True,
+                cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            return f"Error executing command: {e}"
 
-    output = stdout or ""
-    if stderr:
-        output = f"{output}\n{stderr}".strip() if output else stderr
-    output = truncate_output(output)
-    if proc.returncode != 0:
-        return (
-            f"Command exited with code {proc.returncode}: {output}".strip()
-            if output
-            else f"Command exited with code {proc.returncode}"
-        )
-    return output or "(no output)"
+        try:
+            stdout, stderr = proc.communicate(timeout=self._timeout)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(proc)
+            return f"Error: command timed out after {self._timeout}s"
+        except (OSError, subprocess.SubprocessError, UnicodeError) as e:
+            _kill_process_group(proc)
+            return f"Error executing command: {e}"
+
+        output = stdout or ""
+        if stderr:
+            output = f"{output}\n{stderr}".strip() if output else stderr
+        output = truncate_output(output)
+        if proc.returncode != 0:
+            return (
+                f"Command exited with code {proc.returncode}: {output}".strip()
+                if output
+                else f"Command exited with code {proc.returncode}"
+            )
+        return output or "(no output)"
 
 
 def _close_pipes(proc: subprocess.Popen[str]) -> None:

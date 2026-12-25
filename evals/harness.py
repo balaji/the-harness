@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from openai import AsyncOpenAI
+
+from the_harness.config import Config
+from the_harness.runtime import (
+    AgentEvent,
+    AgentLoop,
+    ToolCallResult,
+    ToolCallStart,
+    TurnComplete,
+    TurnError,
+    TurnStart,
+)
+from the_harness.session import Session, TokenUsage
+from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
+
+DEFAULT_EVAL_MAX_TURNS = 10
+
+
+@dataclass(frozen=True)
+class ToolCallTrace:
+    """Captured start and result details for a single tool invocation."""
+
+    turn: int
+    tool_call_id: str
+    name: str
+    arguments: str
+    parsed_args: dict[str, Any] | None
+    result: str
+    is_error: bool
+
+
+@dataclass(frozen=True)
+class EvalRun:
+    """Outcome, tool trajectory, and token usage from one eval execution."""
+
+    events: tuple[AgentEvent, ...]
+    tool_calls: tuple[ToolCallTrace, ...]
+    final_content: str | None
+    finish_reason: str | None
+    error: TurnError | None
+    usage: TokenUsage
+    turns: int
+
+    def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
+        """Return all captured tool calls matching ``tool_name``."""
+        return [call for call in self.tool_calls if call.name == tool_name]
+
+    def bash_commands(self) -> list[str]:
+        """Return command strings for every ``Bash`` call with valid string input."""
+        commands: list[str] = []
+        for call in self.calls_for("Bash"):
+            command = call.parsed_args.get("command") if call.parsed_args is not None else None
+            if isinstance(command, str):
+                commands.append(command)
+        return commands
+
+    def summary(self) -> str:
+        """Format a concise debug summary for assertion failure messages."""
+        tools = [f"{call.name}({call.arguments})" for call in self.tool_calls]
+        return (
+            f"turns={self.turns} finish_reason={self.finish_reason!r} "
+            f"error={self.error!r} tools={tools} "
+            f"usage=(in={self.usage.input_tokens}, out={self.usage.output_tokens}) "
+            f"final_content={self.final_content!r}"
+        )
+
+
+def snapshot_workspace(root: Path) -> dict[str, bytes | None]:
+    """Snapshot relative POSIX paths to file bytes or ``None`` for directories."""
+    resolved = root.resolve()
+    entries: dict[str, bytes | None] = {}
+    for path in sorted(resolved.rglob("*"), key=lambda item: item.relative_to(resolved).as_posix()):
+        rel = path.relative_to(resolved).as_posix()
+        entries[rel] = None if path.is_dir() else path.read_bytes()
+    return entries
+
+
+def run_eval(
+    *,
+    prompt: str,
+    workspace_root: Path,
+    config: Config,
+    registry: ToolRegistry | None = None,
+    max_turns: int = DEFAULT_EVAL_MAX_TURNS,
+    system_prompt: str | None = None,
+) -> EvalRun:
+    """Execute ``AgentLoop`` synchronously for an eval case and capture its trace."""
+    return asyncio.run(
+        _run_eval_async(
+            prompt=prompt,
+            workspace_root=workspace_root,
+            config=config,
+            registry=registry,
+            max_turns=max_turns,
+            system_prompt=system_prompt,
+        )
+    )
+
+
+async def _run_eval_async(
+    *,
+    prompt: str,
+    workspace_root: Path,
+    config: Config,
+    registry: ToolRegistry | None,
+    max_turns: int,
+    system_prompt: str | None,
+) -> EvalRun:
+    resolved_root = workspace_root.resolve()
+    session = Session(workspace_root=resolved_root)
+    if system_prompt is not None:
+        session.add_system_message(system_prompt)
+    active_registry = registry if registry is not None else build_default_registry()
+    ctx = ToolContext(workspace_root=resolved_root)
+
+    events: list[AgentEvent] = []
+    async with AsyncOpenAI(
+        api_key=config.resolve_api_key(),
+        base_url=config.base_url,
+        timeout=config.request_timeout_seconds,
+    ) as client:
+        loop = AgentLoop(
+            config=config,
+            registry=active_registry,
+            ctx=ctx,
+            client=client,
+            max_turns=max_turns,
+        )
+        async for event in loop.run(session, prompt):
+            events.append(event)
+
+    return _build_eval_run(events, session.usage)
+
+
+def _build_eval_run(events: list[AgentEvent], usage: TokenUsage) -> EvalRun:
+    pending: dict[str, ToolCallStart] = {}
+    tool_calls: list[ToolCallTrace] = []
+    final_content: str | None = None
+    finish_reason: str | None = None
+    error: TurnError | None = None
+    turns = 0
+
+    for event in events:
+        if isinstance(event, TurnStart):
+            turns = max(turns, event.turn)
+        elif isinstance(event, ToolCallStart):
+            pending[event.tool_call_id] = event
+        elif isinstance(event, ToolCallResult):
+            start = pending.pop(event.tool_call_id, None)
+            arguments = start.arguments if start is not None else ""
+            tool_calls.append(
+                ToolCallTrace(
+                    turn=event.turn,
+                    tool_call_id=event.tool_call_id,
+                    name=event.name,
+                    arguments=arguments,
+                    parsed_args=_parse_json_dict(arguments),
+                    result=event.result,
+                    is_error=event.is_error,
+                )
+            )
+        elif isinstance(event, TurnComplete):
+            final_content = event.content
+            finish_reason = event.finish_reason
+        elif isinstance(event, TurnError):
+            error = event
+
+    return EvalRun(
+        events=tuple(events),
+        tool_calls=tuple(tool_calls),
+        final_content=final_content,
+        finish_reason=finish_reason,
+        error=error,
+        usage=usage,
+        turns=turns,
+    )
+
+
+def _parse_json_dict(raw: str) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None

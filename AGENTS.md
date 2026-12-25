@@ -20,3 +20,8 @@
 - Default to no new inline comments. Add one when a future editor needs a verified fact that is hard to infer from the code, such as an external contract, a production limit, or the reason for a required ordering.
 - When a workaround seems necessary, verify the constraint that requires it. If the constraint comes from our own design, consider fixing the design before documenting the workaround.
 - Enforce required behavior with a type, test, or lint rule where practical. When behavior changes, update or remove any comment that describes the old behavior.
+
+## Evaluations
+- Whenever you add a new feature, tool, or user-facing capability to the harness, add corresponding live LLM eval tests under `evals/` (using `evals/harness.py`) alongside unit tests under `tests/`.
+- Keep `evals/` isolated from default offline `uv run pytest` (marked with `pytest.mark.eval` and run explicitly via `uv run pytest evals -v`).
+- Assert both deterministic outcomes (workspace state, exact ground-truth values) and tool trajectories (expected tool calls, no unintended side effects) rather than brittle prose matching.

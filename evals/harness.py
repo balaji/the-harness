@@ -18,8 +18,9 @@ from the_harness.runtime import (
     TurnError,
     TurnStart,
 )
-from the_harness.session import Session, TokenUsage
+from the_harness.session import Message, Session, TokenUsage
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
+from the_harness.tools.lsp import LSPTool
 
 DEFAULT_EVAL_MAX_TURNS = 10
 
@@ -48,6 +49,7 @@ class EvalRun:
     error: TurnError | None
     usage: TokenUsage
     turns: int
+    messages: tuple[Message, ...] = ()
 
     def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
         """Return all captured tool calls matching ``tool_name``."""
@@ -89,6 +91,7 @@ def run_eval(
     workspace_root: Path,
     config: Config,
     registry: ToolRegistry | None = None,
+    lsp_tool: LSPTool | None = None,
     max_turns: int = DEFAULT_EVAL_MAX_TURNS,
     system_prompt: str | None = None,
 ) -> EvalRun:
@@ -99,6 +102,7 @@ def run_eval(
             workspace_root=workspace_root,
             config=config,
             registry=registry,
+            lsp_tool=lsp_tool,
             max_turns=max_turns,
             system_prompt=system_prompt,
         )
@@ -111,6 +115,7 @@ async def _run_eval_async(
     workspace_root: Path,
     config: Config,
     registry: ToolRegistry | None,
+    lsp_tool: LSPTool | None,
     max_turns: int,
     system_prompt: str | None,
 ) -> EvalRun:
@@ -119,7 +124,7 @@ async def _run_eval_async(
     if system_prompt is not None:
         session.add_system_message(system_prompt)
     active_registry = registry if registry is not None else build_default_registry()
-    ctx = ToolContext(workspace_root=resolved_root)
+    ctx = ToolContext(workspace_root=resolved_root, lsp_tool=lsp_tool)
 
     events: list[AgentEvent] = []
     async with AsyncOpenAI(
@@ -137,10 +142,14 @@ async def _run_eval_async(
         async for event in loop.run(session, prompt):
             events.append(event)
 
-    return _build_eval_run(events, session.usage)
+    return _build_eval_run(events, session.usage, tuple(session.messages))
 
 
-def _build_eval_run(events: list[AgentEvent], usage: TokenUsage) -> EvalRun:
+def _build_eval_run(
+    events: list[AgentEvent],
+    usage: TokenUsage,
+    messages: tuple[Message, ...] = (),
+) -> EvalRun:
     pending: dict[str, ToolCallStart] = {}
     tool_calls: list[ToolCallTrace] = []
     final_content: str | None = None
@@ -181,6 +190,7 @@ def _build_eval_run(events: list[AgentEvent], usage: TokenUsage) -> EvalRun:
         error=error,
         usage=usage,
         turns=turns,
+        messages=messages,
     )
 
 

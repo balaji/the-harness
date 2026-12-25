@@ -13,6 +13,13 @@ from openai.types.chat import (
 from the_harness.config import Config, load_config
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.prompt.parser import slash_commands_in_prompt
+from the_harness.session import (
+    Message,
+    MessageRole,
+    Session,
+    ToolCallRecord,
+    to_openai_messages,
+)
 from the_harness.skills.skill import Skill
 from the_harness.tools import (
     ToolContext,
@@ -75,7 +82,7 @@ def the_loop(
 
 
 def run_agent(
-    messages: list[ChatCompletionMessageParam],
+    messages: list[ChatCompletionMessageParam] | Session,
     max_turns: int = 30,
     config: Config | None = None,
     lsp_tool_override: LSPTool | None = None,
@@ -85,11 +92,10 @@ def run_agent(
     """Run the agent loop over ``messages`` until the model stops requesting tools.
 
     This is used both for the main conversation and for forked skill subagents, each
-    of which owns its own independent ``messages`` list. The list is mutated in place
-    as assistant and tool messages are appended.
+    of which owns its own independent conversation state.
 
     Args:
-        messages: The conversation history to start the loop from.
+        messages: Initial ``Session`` or list of OpenAI-compatible message dicts.
         max_turns: Maximum number of model round-trips before giving up.
         config: Optional pre-loaded configuration. When omitted, configuration is
             loaded lazily without side effects.
@@ -107,6 +113,11 @@ def run_agent(
     resolved_config = config or load_config()
     resolved_root = (workspace_root or Path.cwd()).resolve()
     active_registry = registry or _DEFAULT_REGISTRY
+    session = (
+        messages
+        if isinstance(messages, Session)
+        else _session_from_raw_messages(messages, resolved_root)
+    )
     api_key = resolved_config.resolve_api_key()
     active_lsp = (
         lsp_tool_override if lsp_tool_override is not None else _get_lsp_tool(resolved_root)
@@ -128,7 +139,7 @@ def run_agent(
         lsp_tool=active_lsp,
         subagent_runner=runner,
     )
-    return _run_turns(client, resolved_config.model, messages, max_turns, active_registry, ctx)
+    return _run_turns(client, resolved_config.model, session, max_turns, active_registry, ctx)
 
 
 def subagent_messages(
@@ -181,18 +192,18 @@ def _make_subagent_runner(
 def _run_turns(
     client: OpenAI,
     model: str,
-    messages: list[ChatCompletionMessageParam],
+    session: Session,
     max_turns: int,
     registry: ToolRegistry,
     ctx: ToolContext,
 ) -> str | None:
     tools_catalog = registry.catalog()
     for _ in range(max_turns):
-        _attach_new_diagnostics(messages, ctx.lsp_tool)
+        _attach_new_diagnostics(session, ctx.lsp_tool)
         try:
             response = client.chat.completions.create(
                 model=model,
-                messages=messages,
+                messages=to_openai_messages(session),
                 tools=tools_catalog,
             )
         except APIError as e:
@@ -205,11 +216,11 @@ def _run_turns(
 
         first_choice = response.choices[0]
         msg = first_choice.message
+        _record_assistant_message(session, msg)
         if first_choice.finish_reason == "stop" or not msg.tool_calls:
             return msg.content
 
-        messages.append(_to_message_param(msg))
-        _handle_tool_calls(msg.tool_calls, messages, registry, ctx)
+        _handle_tool_calls(msg.tool_calls, session, registry, ctx)
 
     print(f"Reached max turns ({max_turns}) without completion.", file=sys.stderr)
     return None
@@ -217,7 +228,7 @@ def _run_turns(
 
 def _handle_tool_calls(
     tool_calls: list[Any],
-    messages: list[ChatCompletionMessageParam],
+    session: Session,
     registry: ToolRegistry,
     ctx: ToolContext,
 ) -> None:
@@ -236,7 +247,7 @@ def _handle_tool_calls(
             result = f"Error: unsupported tool call type '{tool_call.type}'"
 
         print(result, file=sys.stderr)
-        messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
+        session.add_tool_message(tool_call.id, result)
 
 
 def _get_lsp_tool(workspace_root: Path | None = None) -> LSPTool | None:
@@ -262,38 +273,85 @@ def _cli_overrides(args: Any) -> dict[str, Any]:
     }
 
 
-def _attach_new_diagnostics(
-    messages: list[ChatCompletionMessageParam], active_lsp: LSPTool | None
-) -> None:
+def _attach_new_diagnostics(session: Session, active_lsp: LSPTool | None) -> None:
     if active_lsp is None:
         return
-    latest_tool_message = next((m for m in reversed(messages) if m.get("role") == "tool"), None)
+    latest_tool_message = next((m for m in reversed(session.messages) if m.role == "tool"), None)
     if latest_tool_message is None:
         return
     diagnostics = active_lsp.poll_diagnostics()
     if not diagnostics:
         return
-    content = latest_tool_message.get("content")
-    if isinstance(content, str):
-        cast(dict[str, Any], latest_tool_message)["content"] = f"{content}\n\n{diagnostics}"
+    if isinstance(latest_tool_message.content, str):
+        latest_tool_message.content = f"{latest_tool_message.content}\n\n{diagnostics}"
 
 
-def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
-    param: dict[str, Any] = {
-        "role": "assistant",
-        "content": msg.content,
-    }
-    if msg.tool_calls:
-        param["tool_calls"] = [
-            tc.model_dump(exclude_none=True)
-            for tc in msg.tool_calls
-            if isinstance(tc, ChatCompletionMessageFunctionToolCall)
-        ]
+def _session_from_raw_messages(
+    messages: list[ChatCompletionMessageParam],
+    workspace_root: Path,
+) -> Session:
+    session = Session(workspace_root=workspace_root)
+    for raw in messages:
+        data = cast(dict[str, Any], raw)
+        role = cast(MessageRole, data["role"])
+        raw_calls = data.get("tool_calls") or ()
+        tool_calls = tuple(
+            ToolCallRecord(
+                id=str(tc["id"]),
+                name=str(tc["function"]["name"]),
+                arguments=str(tc["function"]["arguments"]),
+                type=str(tc.get("type", "function")),
+            )
+            for tc in raw_calls
+        )
+        extras = {
+            k: v
+            for k, v in data.items()
+            if k not in {"role", "content", "tool_calls", "tool_call_id"}
+        }
+        reasoning = (
+            extras.get("reasoning_content")
+            if isinstance(extras.get("reasoning_content"), str)
+            else None
+        )
+        session.append_message(
+            Message(
+                role=role,
+                content=data.get("content"),
+                reasoning=reasoning,
+                tool_calls=tool_calls,
+                tool_call_id=data.get("tool_call_id"),
+                provider_extras=extras,
+            )
+        )
+    return session
+
+
+def _record_assistant_message(session: Session, msg: ChatCompletionMessage) -> Message:
+    tool_calls = tuple(
+        ToolCallRecord(
+            id=tc.id,
+            name=tc.function.name,
+            arguments=tc.function.arguments,
+            type=tc.type,
+        )
+        for tc in (msg.tool_calls or ())
+        if isinstance(tc, ChatCompletionMessageFunctionToolCall)
+    )
+    extras = dict(msg.model_extra) if msg.model_extra else {}
     if msg.refusal:
-        param["refusal"] = msg.refusal
-    if msg.model_extra:
-        param.update(msg.model_extra)
-    return cast(ChatCompletionMessageParam, param)
+        extras["refusal"] = msg.refusal
+    reasoning = (
+        extras.get("reasoning_content")
+        if isinstance(extras.get("reasoning_content"), str)
+        else None
+    )
+    return session.add_assistant_message(
+        content=msg.content,
+        tool_calls=tool_calls,
+        reasoning=reasoning,
+        provider_extras=extras,
+    )
 
 
 def _execute_tool(

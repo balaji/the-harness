@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+import copy
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+from uuid import uuid4
+
+MessageRole = Literal["system", "user", "assistant", "tool"]
+
+_VALID_ROLES: frozenset[str] = frozenset({"system", "user", "assistant", "tool"})
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _new_session_id() -> str:
+    return uuid4().hex
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    """Cumulative or per-turn token accounting and estimated cost."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    estimated_cost: float = 0.0
+
+    def __add__(self, other: TokenUsage) -> TokenUsage:
+        return TokenUsage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cached_tokens=self.cached_tokens + other.cached_tokens,
+            estimated_cost=self.estimated_cost + other.estimated_cost,
+        )
+
+    def to_dict(self) -> dict[str, int | float]:
+        """Serialize token usage to a JSON-compatible dictionary."""
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cached_tokens": self.cached_tokens,
+            "estimated_cost": self.estimated_cost,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TokenUsage:
+        """Deserialize token usage from a dictionary."""
+        return cls(
+            input_tokens=int(data.get("input_tokens", 0)),
+            output_tokens=int(data.get("output_tokens", 0)),
+            cached_tokens=int(data.get("cached_tokens", 0)),
+            estimated_cost=float(data.get("estimated_cost", 0.0)),
+        )
+
+
+@dataclass(frozen=True)
+class ToolCallRecord:
+    """Provider-independent representation of a requested tool call."""
+
+    id: str
+    name: str
+    arguments: str
+    type: str = "function"
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialize the tool call record to a JSON-compatible dictionary."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "arguments": self.arguments,
+            "type": self.type,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ToolCallRecord:
+        """Deserialize a tool call record from a dictionary."""
+        return cls(
+            id=str(data["id"]),
+            name=str(data["name"]),
+            arguments=str(data["arguments"]),
+            type=str(data.get("type", "function")),
+        )
+
+
+@dataclass
+class Message:
+    """Single conversation message with metadata and provider extensions."""
+
+    role: MessageRole
+    content: str | None = None
+    reasoning: str | None = None
+    tool_calls: tuple[ToolCallRecord, ...] = ()
+    tool_call_id: str | None = None
+    timestamp: str = field(default_factory=_utc_now_iso)
+    provider_extras: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the message to a JSON-compatible dictionary."""
+        return {
+            "role": self.role,
+            "content": self.content,
+            "reasoning": self.reasoning,
+            "tool_calls": [tc.to_dict() for tc in self.tool_calls],
+            "tool_call_id": self.tool_call_id,
+            "timestamp": self.timestamp,
+            "provider_extras": copy.deepcopy(self.provider_extras),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Message:
+        """Deserialize a message from a dictionary."""
+        role = data.get("role")
+        if role not in _VALID_ROLES:
+            raise ValueError(f"Invalid message role: {role!r}")
+        raw_tool_calls = data.get("tool_calls") or ()
+        raw_extras = data.get("provider_extras") or {}
+        return cls(
+            role=role,
+            content=data.get("content"),
+            reasoning=data.get("reasoning"),
+            tool_calls=tuple(ToolCallRecord.from_dict(tc) for tc in raw_tool_calls),
+            tool_call_id=data.get("tool_call_id"),
+            timestamp=str(data.get("timestamp") or _utc_now_iso()),
+            provider_extras=copy.deepcopy(dict(raw_extras)),
+        )
+
+
+@dataclass
+class Session:
+    """Domain state container for a single agent conversation."""
+
+    id: str = field(default_factory=_new_session_id)
+    workspace_root: Path = field(default_factory=lambda: Path.cwd().resolve())
+    created_at: str = field(default_factory=_utc_now_iso)
+    updated_at: str = field(default_factory=_utc_now_iso)
+    messages: list[Message] = field(default_factory=list)
+    usage: TokenUsage = field(default_factory=TokenUsage)
+
+    def add_system_message(
+        self,
+        content: str,
+        *,
+        timestamp: str | None = None,
+        provider_extras: dict[str, Any] | None = None,
+    ) -> Message:
+        """Append a system message to the session."""
+        return self.append_message(
+            Message(
+                role="system",
+                content=content,
+                timestamp=timestamp or _utc_now_iso(),
+                provider_extras=copy.deepcopy(provider_extras) if provider_extras else {},
+            )
+        )
+
+    def add_user_message(
+        self,
+        content: str,
+        *,
+        timestamp: str | None = None,
+        provider_extras: dict[str, Any] | None = None,
+    ) -> Message:
+        """Append a user message to the session."""
+        return self.append_message(
+            Message(
+                role="user",
+                content=content,
+                timestamp=timestamp or _utc_now_iso(),
+                provider_extras=copy.deepcopy(provider_extras) if provider_extras else {},
+            )
+        )
+
+    def add_assistant_message(
+        self,
+        content: str | None = None,
+        *,
+        tool_calls: Sequence[ToolCallRecord] = (),
+        reasoning: str | None = None,
+        timestamp: str | None = None,
+        provider_extras: dict[str, Any] | None = None,
+    ) -> Message:
+        """Append an assistant message with optional tool calls and reasoning."""
+        return self.append_message(
+            Message(
+                role="assistant",
+                content=content,
+                reasoning=reasoning,
+                tool_calls=tuple(tool_calls),
+                timestamp=timestamp or _utc_now_iso(),
+                provider_extras=copy.deepcopy(provider_extras) if provider_extras else {},
+            )
+        )
+
+    def add_tool_message(
+        self,
+        tool_call_id: str,
+        content: str,
+        *,
+        timestamp: str | None = None,
+        provider_extras: dict[str, Any] | None = None,
+    ) -> Message:
+        """Append a tool result message to the session."""
+        return self.append_message(
+            Message(
+                role="tool",
+                content=content,
+                tool_call_id=tool_call_id,
+                timestamp=timestamp or _utc_now_iso(),
+                provider_extras=copy.deepcopy(provider_extras) if provider_extras else {},
+            )
+        )
+
+    def append_message(self, message: Message) -> Message:
+        """Append an existing message and refresh ``updated_at``."""
+        self.messages.append(message)
+        self.updated_at = message.timestamp
+        return message
+
+    def record_usage(self, usage: TokenUsage) -> None:
+        """Accumulate token usage totals and refresh ``updated_at``."""
+        self.usage = self.usage + usage
+        self.updated_at = _utc_now_iso()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the session to a JSON-compatible dictionary."""
+        return {
+            "id": self.id,
+            "workspace_root": str(self.workspace_root),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "messages": [msg.to_dict() for msg in self.messages],
+            "usage": self.usage.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Session:
+        """Deserialize a session from a dictionary."""
+        return cls(
+            id=str(data["id"]),
+            workspace_root=Path(str(data["workspace_root"])),
+            created_at=str(data["created_at"]),
+            updated_at=str(data["updated_at"]),
+            messages=[Message.from_dict(m) for m in data.get("messages", ())],
+            usage=TokenUsage.from_dict(data.get("usage") or {}),
+        )

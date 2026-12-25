@@ -92,7 +92,9 @@ class TestSkillFork:
 
         assert result == "forked done"
         messages = create.call_args.kwargs["messages"]
-        assert messages[0] == {"role": "system", "content": app.SUBAGENT_SYSTEM_PROMPT}
+        assert [m["role"] for m in messages] == ["system", "user"]
+        assert app.SUBAGENT_SYSTEM_PROMPT in messages[0]["content"]
+        assert "- demo: demo" in messages[0]["content"]
         assert messages[-1] == {"role": "user", "content": "summarize"}
 
     def test_loads_context_from_frontmatter(self, tmp_path: Path) -> None:

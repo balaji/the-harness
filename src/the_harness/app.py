@@ -1,9 +1,7 @@
 import json as JSON
-import os
 import sys
 from typing import Any, cast
 
-from dotenv import load_dotenv
 from openai import APIError, OpenAI
 from openai.types.chat import (
     ChatCompletionMessage,
@@ -11,6 +9,7 @@ from openai.types.chat import (
     ChatCompletionMessageParam,
 )
 
+from the_harness.config import Config, load_config
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.skills.skill import Skill
@@ -29,52 +28,48 @@ from the_harness.utils.string_utils import (
     truncate_output,
 )
 
-load_dotenv()
-
-API_KEY = os.getenv("OPENROUTER_API_KEY")
-BASE_URL = os.getenv("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
-MODEL = os.getenv("OPENROUTER_MODEL", default="anthropic/claude-haiku-4.5")
-REQUEST_TIMEOUT_SECONDS = 120
 SUBAGENT_SYSTEM_PROMPT = (
     "You are a subagent running a task on behalf of a parent agent. Complete the task "
     "using the available tools. Your final message is returned verbatim to the parent "
     "agent as the result, so end with a concise, self-contained answer."
 )
 
-LSP_TOOL: LSPTool | None = None
-try:
-    _lsp_client = LSPClient.from_environment()
-    if _lsp_client is not None:
-        LSP_TOOL = LSPTool(_lsp_client)
-        print("LSP client connected", file=sys.stderr)
-except Exception as e:
-    print(f"Error initializing LSP client: {e}", file=sys.stderr)
+_LSP_TOOL: LSPTool | None = None
+_LSP_INITIALIZED = False
 
 
-def the_loop(args, max_turns: int = 30) -> str | None:
-    """Run the chat completion loop, executing requested tool calls until completion.
+def the_loop(
+    args: Any,
+    max_turns: int = 30,
+    config: Config | None = None,
+    lsp_tool_override: LSPTool | None = None,
+) -> str | None:
+    """Run the chat completion loop until completion.
 
     Args:
-        args: Parsed CLI namespace containing the user prompt in ``args.p``.
-        max_turns: Maximum number of model round-trips before giving up.
-
-    Returns:
-        The final assistant message content, or ``None`` if the loop ends due to
-        an API error, missing choices, or reaching ``max_turns``.
-
-    Raises:
-        RuntimeError: If ``OPENROUTER_API_KEY`` is not set.
+        args: CLI namespace with ``p`` and optional ``provider``, ``model``, ``base_url``.
+        max_turns: Maximum number of model round-trips.
+        config: Optional pre-loaded config; loaded lazily with ``.env`` if omitted.
+        lsp_tool_override: Optional pre-constructed ``LSPTool`` instance.
     """
-    if not API_KEY:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
-
-    content = run_agent(_initialize_messages(args.p), max_turns=max_turns)
+    resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
+    content = run_agent(
+        _initialize_messages(args.p),
+        max_turns=max_turns,
+        config=resolved_config,
+        lsp_tool_override=lsp_tool_override,
+    )
     if content:
         print(content)
     return content
 
 
-def run_agent(messages: list[ChatCompletionMessageParam], max_turns: int = 30) -> str | None:
+def run_agent(
+    messages: list[ChatCompletionMessageParam],
+    max_turns: int = 30,
+    config: Config | None = None,
+    lsp_tool_override: LSPTool | None = None,
+) -> str | None:
     """Run the agent loop over ``messages`` until the model stops requesting tools.
 
     This is used both for the main conversation and for forked skill subagents, each
@@ -84,60 +79,26 @@ def run_agent(messages: list[ChatCompletionMessageParam], max_turns: int = 30) -
     Args:
         messages: The conversation history to start the loop from.
         max_turns: Maximum number of model round-trips before giving up.
+        config: Optional pre-loaded configuration. When omitted, configuration is
+            loaded lazily without side effects.
+        lsp_tool_override: Optional pre-constructed ``LSPTool`` instance.
 
     Returns:
         The final assistant message content, or ``None`` if the loop ends due to
         an API error, missing choices, or reaching ``max_turns``.
 
     Raises:
-        RuntimeError: If ``OPENROUTER_API_KEY`` is not set.
+        ConfigError: If configuration is invalid or the required API key is missing.
     """
-    if not API_KEY:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
-
-    client = OpenAI(api_key=API_KEY, base_url=BASE_URL, timeout=REQUEST_TIMEOUT_SECONDS)
-    for _ in range(max_turns):
-        _attach_new_diagnostics(messages)
-        try:
-            response = client.chat.completions.create(
-                model=MODEL,
-                messages=messages,
-                tools=TOOLS_CATALOG,
-            )
-        except APIError as e:
-            print(f"Error calling model: {e}", file=sys.stderr)
-            return None
-
-        if not response.choices:
-            print("Error: no choices in response", file=sys.stderr)
-            return None
-
-        first_choice = response.choices[0]
-        msg = first_choice.message
-        if first_choice.finish_reason == "stop" or not msg.tool_calls:
-            return msg.content
-
-        messages.append(_to_message_param(msg))
-
-        for tool_call in msg.tool_calls:
-            if tool_call.type == "function":
-                name = tool_call.function.name
-                raw_arguments = tool_call.function.arguments
-                if isinstance(raw_arguments, str):
-                    print(f"[tool] {name} {truncate_output(raw_arguments)}", file=sys.stderr)
-                    result = _execute_tool(name, raw_arguments)
-                else:
-                    print(f"[tool] {name} (invalid arguments)", file=sys.stderr)
-                    result = f"Error: arguments for tool '{name}' must be a JSON string"
-            else:
-                print(f"[tool] unsupported type {tool_call.type}", file=sys.stderr)
-                result = f"Error: unsupported tool call type '{tool_call.type}'"
-
-            print(result, file=sys.stderr)
-            messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
-
-    print(f"Reached max turns ({max_turns}) without completion.", file=sys.stderr)
-    return None
+    resolved_config = config or load_config()
+    api_key = resolved_config.resolve_api_key()
+    active_lsp = lsp_tool_override if lsp_tool_override is not None else _get_lsp_tool()
+    client = OpenAI(
+        api_key=api_key,
+        base_url=resolved_config.base_url,
+        timeout=resolved_config.request_timeout_seconds,
+    )
+    return _run_turns(client, resolved_config.model, messages, max_turns, active_lsp)
 
 
 def subagent_messages(body: str) -> list[ChatCompletionMessageParam]:
@@ -158,21 +119,98 @@ def subagent_messages(body: str) -> list[ChatCompletionMessageParam]:
     return messages
 
 
-def _attach_new_diagnostics(messages: list[ChatCompletionMessageParam]) -> None:
-    if LSP_TOOL is None:
-        return
+def _run_turns(
+    client: OpenAI,
+    model: str,
+    messages: list[ChatCompletionMessageParam],
+    max_turns: int,
+    active_lsp: LSPTool | None,
+) -> str | None:
+    for _ in range(max_turns):
+        _attach_new_diagnostics(messages, active_lsp)
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                tools=TOOLS_CATALOG,
+            )
+        except APIError as e:
+            print(f"Error calling model: {e}", file=sys.stderr)
+            return None
 
-    latest_tool_message = next(
-        (m for m in reversed(messages) if m.get("role") == "tool"),
-        None,
-    )
+        if not response.choices:
+            print("Error: no choices in response", file=sys.stderr)
+            return None
+
+        first_choice = response.choices[0]
+        msg = first_choice.message
+        if first_choice.finish_reason == "stop" or not msg.tool_calls:
+            return msg.content
+
+        messages.append(_to_message_param(msg))
+        _handle_tool_calls(msg.tool_calls, messages, active_lsp)
+
+    print(f"Reached max turns ({max_turns}) without completion.", file=sys.stderr)
+    return None
+
+
+def _handle_tool_calls(
+    tool_calls: list[Any],
+    messages: list[ChatCompletionMessageParam],
+    active_lsp: LSPTool | None,
+) -> None:
+    for tool_call in tool_calls:
+        if tool_call.type == "function":
+            name = tool_call.function.name
+            raw_arguments = tool_call.function.arguments
+            if isinstance(raw_arguments, str):
+                print(f"[tool] {name} {truncate_output(raw_arguments)}", file=sys.stderr)
+                result = _execute_tool(name, raw_arguments, active_lsp)
+            else:
+                print(f"[tool] {name} (invalid arguments)", file=sys.stderr)
+                result = f"Error: arguments for tool '{name}' must be a JSON string"
+        else:
+            print(f"[tool] unsupported type {tool_call.type}", file=sys.stderr)
+            result = f"Error: unsupported tool call type '{tool_call.type}'"
+
+        print(result, file=sys.stderr)
+        messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
+
+
+def _get_lsp_tool() -> LSPTool | None:
+    global _LSP_INITIALIZED, _LSP_TOOL
+    if _LSP_INITIALIZED:
+        return _LSP_TOOL
+    _LSP_INITIALIZED = True
+    try:
+        lsp_client = LSPClient.from_environment()
+        if lsp_client is not None:
+            _LSP_TOOL = LSPTool(lsp_client)
+            print("LSP client connected", file=sys.stderr)
+    except (OSError, RuntimeError, ValueError, KeyError) as e:
+        print(f"Error initializing LSP client: {e}", file=sys.stderr)
+    return _LSP_TOOL
+
+
+def _cli_overrides(args: Any) -> dict[str, Any]:
+    return {
+        "provider": getattr(args, "provider", None),
+        "model": getattr(args, "model", None),
+        "base_url": getattr(args, "base_url", None),
+    }
+
+
+def _attach_new_diagnostics(
+    messages: list[ChatCompletionMessageParam], active_lsp: LSPTool | None
+) -> None:
+    if active_lsp is None:
+        return
+    latest_tool_message = next((m for m in reversed(messages) if m.get("role") == "tool"), None)
     if latest_tool_message is None:
         return
-
-    diagnostics = LSP_TOOL.poll_diagnostics()
+    diagnostics = active_lsp.poll_diagnostics()
     if not diagnostics:
         return
-
     content = latest_tool_message.get("content")
     if isinstance(content, str):
         cast(dict[str, Any], latest_tool_message)["content"] = f"{content}\n\n{diagnostics}"
@@ -196,25 +234,22 @@ def _to_message_param(msg: ChatCompletionMessage) -> ChatCompletionMessageParam:
     return cast(ChatCompletionMessageParam, param)
 
 
-def _execute_tool(name: str, raw_arguments: str) -> str:
+def _execute_tool(name: str, raw_arguments: str, active_lsp: LSPTool | None = None) -> str:
     if not isinstance(raw_arguments, str):
         return f"Error: arguments for tool '{name}' must be a JSON string"
-
     try:
         args = JSON.loads(raw_arguments)
     except JSON.JSONDecodeError as e:
         return f"Error: invalid JSON arguments for tool '{name}': {e}"
-
     if not isinstance(args, dict):
         return f"Error: expected JSON object arguments for tool '{name}', got {type(args).__name__}"
-
     try:
         match name:
             case "Read":
                 return read_tool(require_str(args, "file_path"))
             case "Write":
                 return write_tool(
-                    LSP_TOOL, require_str(args, "file_path"), require_str(args, "content")
+                    active_lsp, require_str(args, "file_path"), require_str(args, "content")
                 )
             case "Bash":
                 return bash_tool(require_str(args, "command"))
@@ -222,7 +257,7 @@ def _execute_tool(name: str, raw_arguments: str) -> str:
                 return skill_tool(require_str(args, "name"), optional_str(args, "args"))
             case "LSP":
                 return lsp_tool(
-                    LSP_TOOL,
+                    active_lsp,
                     require_str(args, "operation"),
                     require_str(args, "filePath"),
                     int(args.get("line") or 0),
@@ -241,7 +276,11 @@ def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMess
     return [
         {
             "role": "system",
-            "content": f"You have access to the following skills:\n\n{skills_str}\n\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns.",
+            "content": (
+                f"You have access to the following skills:\n\n{skills_str}\n\n"
+                "If a skill matches the user's request, call the Skill tool with its name "
+                "and follow the instructions it returns."
+            ),
         }
     ]
 

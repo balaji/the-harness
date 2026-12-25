@@ -12,6 +12,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 
 from the_harness import app
+from the_harness.config import DEFAULT_REQUEST_TIMEOUT_SECONDS, load_config
 
 
 class TestLoop:
@@ -21,19 +22,20 @@ class TestLoop:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
-        monkeypatch.setattr(app, "API_KEY", "test-key")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
         with patch.object(app, "OpenAI") as mock_client:
             mock_client.return_value.chat.completions.create.side_effect = APIError(
                 "boom",
                 request,
                 body=None,
             )
-            result = app.the_loop(argparse.Namespace(p="hi"))
+            result = app.the_loop(argparse.Namespace(p="hi"), config=config)
 
         captured = capsys.readouterr()
         assert result is None
         assert "Error calling model" in captured.err
-        assert mock_client.call_args.kwargs["timeout"] == app.REQUEST_TIMEOUT_SECONDS
+        assert mock_client.call_args.kwargs["timeout"] == DEFAULT_REQUEST_TIMEOUT_SECONDS
 
     def test_tool_calls_are_logged(
         self,
@@ -58,10 +60,11 @@ class TestLoop:
             ),
             SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=done)]),
         ]
-        monkeypatch.setattr(app, "API_KEY", "test-key")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
         with patch.object(app, "OpenAI") as mock_client:
             mock_client.return_value.chat.completions.create.side_effect = responses
-            result = app.the_loop(argparse.Namespace(p="hi"))
+            result = app.the_loop(argparse.Namespace(p="hi"), config=config)
 
         assert result == "done"
         logged = capsys.readouterr().err

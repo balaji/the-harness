@@ -63,8 +63,7 @@ class TestSkillFork:
 
     def test_forked_skill_uses_agent_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
         done = ChatCompletionMessage(role="assistant", content="forked done")
-        monkeypatch.setattr(app, "API_KEY", "test-key")
-        monkeypatch.setattr(app, "identified_claude_skills", dict)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
         monkeypatch.setattr(app, "identified_claude_skills", dict)
         with patch.object(app, "OpenAI") as mock_client:
             create = mock_client.return_value.chat.completions.create

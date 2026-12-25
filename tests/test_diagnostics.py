@@ -11,6 +11,7 @@ from openai.types.chat.chat_completion_message_function_tool_call import (
 )
 
 from the_harness import app
+from the_harness.config import load_config
 from the_harness.tools.lsp import LSPTool
 
 
@@ -191,8 +192,8 @@ class TestDiagnosticsInAgentLoop:
             ]
         )
         fake_lsp = LSPTool(fake_client)
-        monkeypatch.setattr(app, "LSP_TOOL", fake_lsp)
-        monkeypatch.setattr(app, "API_KEY", "test-key")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
 
         write_call = ChatCompletionMessage(
             role="assistant",
@@ -241,7 +242,9 @@ class TestDiagnosticsInAgentLoop:
 
         with patch.object(app, "OpenAI") as mock_client:
             mock_client.return_value.chat.completions.create.side_effect = fake_create
-            result = app.the_loop(argparse.Namespace(p="fix it"))
+            result = app.the_loop(
+                argparse.Namespace(p="fix it"), config=config, lsp_tool_override=fake_lsp
+            )
 
         assert result == "fixed"
         # Turn 1 had no tool message, so diagnostics must not have been polled yet.

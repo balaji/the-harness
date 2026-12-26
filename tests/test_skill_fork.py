@@ -3,7 +3,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from openai.types.chat import ChatCompletionMessage
 
 from the_harness import app
 from the_harness.skills.skill import Skill
@@ -81,14 +80,19 @@ class TestSkillFork:
             "---\nname: demo\ndescription: demo\ncontext: fork\n---\nsummarize\n",
             encoding="utf-8",
         )
-        done = ChatCompletionMessage(role="assistant", content="forked done")
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        with patch.object(app, "AsyncOpenAI") as mock_client:
-            create = AsyncMock(
-                return_value=SimpleNamespace(
-                    choices=[SimpleNamespace(finish_reason="stop", message=done)]
-                )
+
+        async def _stream():
+            delta = SimpleNamespace(
+                content="forked done", tool_calls=None, refusal=None, model_extra=None
             )
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
+                usage=None,
+            )
+
+        with patch.object(app, "AsyncOpenAI") as mock_client:
+            create = AsyncMock(return_value=_stream())
             mock_client.return_value.chat.completions.create = create
             result = app._execute_tool("Skill", '{"name": "demo"}', workspace_root=tmp_path)
 

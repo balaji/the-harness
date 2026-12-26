@@ -82,7 +82,7 @@ class TestSkillFork:
             encoding="utf-8",
         )
         done = ChatCompletionMessage(role="assistant", content="forked done")
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        monkeypatch.setenv("PROVIDER_API_KEY", "test-key")
         with patch.object(app, "AsyncOpenAI") as mock_client:
             create = AsyncMock(
                 return_value=SimpleNamespace(

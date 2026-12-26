@@ -22,8 +22,8 @@ class TestLoop:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
+        monkeypatch.setenv("PROVIDER_API_KEY", "test-key")
+        config = load_config(env={"PROVIDER_API_KEY": "test-key"})
         with patch.object(app, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 side_effect=APIError(
@@ -62,8 +62,8 @@ class TestLoop:
             ),
             SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=done)]),
         ]
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
+        monkeypatch.setenv("PROVIDER_API_KEY", "test-key")
+        config = load_config(env={"PROVIDER_API_KEY": "test-key"})
         with patch.object(app, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(side_effect=responses)
             result = app.the_loop(argparse.Namespace(p="hi"), config=config)

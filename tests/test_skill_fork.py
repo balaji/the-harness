@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from the_harness import app
+from the_harness.skills.loader import identified_claude_skills
 from the_harness.skills.skill import Skill
-from the_harness.utils.skill_utils import identified_claude_skills
 
 
 class TestSkillFork:

@@ -2,7 +2,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-SKIPPED_DIRS: frozenset[str] = frozenset({".git", "node_modules", ".venv", "__pycache__"})
+from the_harness.utils.search import SKIPPED_DIRS
 
 
 @dataclass(frozen=True)

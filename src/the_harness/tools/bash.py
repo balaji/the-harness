@@ -13,7 +13,7 @@ from the_harness.tools.protocol import (
     ToolOutputCallback,
     ToolOutputStream,
 )
-from the_harness.utils.string_utils import (
+from the_harness.utils.text import (
     MAX_OUTPUT_CHARS,
     optional_str,
     require_str,

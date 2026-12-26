@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from the_harness.utils.skill_utils import identified_claude_skills
+from the_harness.skills.loader import identified_claude_skills
 
 
 class TestSkills:

@@ -5,7 +5,7 @@ import frontmatter
 import yaml
 
 from the_harness.skills.skill import Skill
-from the_harness.utils.string_utils import validate_argument_names
+from the_harness.utils.text import validate_argument_names
 
 logger = logging.getLogger(__name__)
 

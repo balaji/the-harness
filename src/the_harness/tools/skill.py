@@ -1,8 +1,8 @@
 from typing import Any, ClassVar
 
+from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools.protocol import RiskTier, ToolContext
-from the_harness.utils.skill_utils import identified_claude_skills
-from the_harness.utils.string_utils import optional_str, require_str
+from the_harness.utils.text import optional_str, require_str
 
 
 class SkillTool:

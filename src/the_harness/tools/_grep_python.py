@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 
 from the_harness.tools._gitignore import walk_files_python
-from the_harness.tools._search_utils import (
+from the_harness.utils.search import (
     MAX_FALLBACK_FILE_BYTES,
     TYPE_EXTENSIONS,
     cap_lines,

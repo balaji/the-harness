@@ -5,7 +5,7 @@ from urllib.parse import unquote, urlparse
 
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.tools.protocol import RiskTier, ToolContext
-from the_harness.utils.string_utils import require_str
+from the_harness.utils.text import require_str
 
 
 class LSPDispatchTool:

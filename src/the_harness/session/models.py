@@ -28,17 +28,17 @@ class TokenUsage:
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
-    estimated_cost: float = 0.0
+    estimated_cost: float | None = None
 
     def __add__(self, other: TokenUsage) -> TokenUsage:
         return TokenUsage(
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
             cached_tokens=self.cached_tokens + other.cached_tokens,
-            estimated_cost=self.estimated_cost + other.estimated_cost,
+            estimated_cost=_combine_costs(self, other),
         )
 
-    def to_dict(self) -> dict[str, int | float]:
+    def to_dict(self) -> dict[str, int | float | None]:
         """Serialize token usage to a JSON-compatible dictionary."""
         return {
             "input_tokens": self.input_tokens,
@@ -50,12 +50,32 @@ class TokenUsage:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TokenUsage:
         """Deserialize token usage from a dictionary."""
+        raw_cost = data.get("estimated_cost")
         return cls(
             input_tokens=int(data.get("input_tokens", 0)),
             output_tokens=int(data.get("output_tokens", 0)),
             cached_tokens=int(data.get("cached_tokens", 0)),
-            estimated_cost=float(data.get("estimated_cost", 0.0)),
+            estimated_cost=None if raw_cost is None else float(raw_cost),
         )
+
+
+def _is_empty_usage(usage: TokenUsage) -> bool:
+    return (
+        usage.input_tokens == 0
+        and usage.output_tokens == 0
+        and usage.cached_tokens == 0
+        and usage.estimated_cost is None
+    )
+
+
+def _combine_costs(left: TokenUsage, right: TokenUsage) -> float | None:
+    if _is_empty_usage(left):
+        return right.estimated_cost
+    if _is_empty_usage(right):
+        return left.estimated_cost
+    if left.estimated_cost is None or right.estimated_cost is None:
+        return None
+    return left.estimated_cost + right.estimated_cost
 
 
 @dataclass(frozen=True)
@@ -146,6 +166,7 @@ class Session:
     updated_at: str = field(default_factory=_utc_now_iso)
     messages: list[Message] = field(default_factory=list)
     usage: TokenUsage = field(default_factory=TokenUsage)
+    turn_usage: list[TokenUsage] = field(default_factory=list)
 
     def add_system_message(
         self,
@@ -228,7 +249,8 @@ class Session:
         return message
 
     def record_usage(self, usage: TokenUsage) -> None:
-        """Accumulate token usage totals and refresh ``updated_at``."""
+        """Record per-turn usage, accumulate totals, and refresh ``updated_at``."""
+        self.turn_usage.append(usage)
         self.usage = self.usage + usage
         self.updated_at = _utc_now_iso()
 
@@ -241,6 +263,7 @@ class Session:
             "updated_at": self.updated_at,
             "messages": [msg.to_dict() for msg in self.messages],
             "usage": self.usage.to_dict(),
+            "turn_usage": [entry.to_dict() for entry in self.turn_usage],
         }
 
     @classmethod
@@ -253,4 +276,5 @@ class Session:
             updated_at=str(data["updated_at"]),
             messages=[Message.from_dict(m) for m in data.get("messages", ())],
             usage=TokenUsage.from_dict(data.get("usage") or {}),
+            turn_usage=[TokenUsage.from_dict(entry) for entry in data.get("turn_usage", ())],
         )

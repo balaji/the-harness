@@ -43,6 +43,52 @@ class TestSessionModels:
             cached_tokens=15,
             estimated_cost=pytest.approx(0.03),
         )
+        assert session.turn_usage == [
+            TokenUsage(input_tokens=100, output_tokens=20, cached_tokens=10, estimated_cost=0.01),
+            TokenUsage(input_tokens=50, output_tokens=30, cached_tokens=5, estimated_cost=0.02),
+        ]
+
+    def test_unpriced_and_mixed_usage_accumulation(self) -> None:
+        session = Session()
+        first = TokenUsage(input_tokens=100, output_tokens=20, cached_tokens=0, estimated_cost=None)
+        session.record_usage(first)
+        assert session.usage == first
+        assert session.turn_usage == [first]
+
+        second = TokenUsage(input_tokens=50, output_tokens=10, cached_tokens=0, estimated_cost=0.01)
+        session.record_usage(second)
+        assert session.usage == TokenUsage(
+            input_tokens=150,
+            output_tokens=30,
+            cached_tokens=0,
+            estimated_cost=None,
+        )
+        assert session.turn_usage == [first, second]
+
+        priced_session = Session()
+        priced_first = TokenUsage(input_tokens=50, output_tokens=10, estimated_cost=0.01)
+        priced_session.record_usage(priced_first)
+        priced_session.record_usage(
+            TokenUsage(input_tokens=25, output_tokens=5, estimated_cost=None)
+        )
+        assert priced_session.usage.estimated_cost is None
+
+    def test_round_trip_with_turn_usage_and_none_cost(self) -> None:
+        session = Session(
+            id="sess-unpriced",
+            workspace_root=Path("/tmp/project"),
+            created_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+        session.record_usage(TokenUsage(input_tokens=10, output_tokens=5, estimated_cost=None))
+        restored = Session.from_dict(json.loads(json.dumps(session.to_dict())))
+        assert restored.usage == session.usage
+        assert restored.turn_usage == session.turn_usage
+        assert restored.usage.estimated_cost is None
+
+        legacy_dict = session.to_dict()
+        legacy_dict.pop("turn_usage")
+        assert Session.from_dict(legacy_dict).turn_usage == []
 
     def test_lossless_json_round_trip(self) -> None:
         session = Session(

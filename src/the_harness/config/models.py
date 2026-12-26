@@ -14,9 +14,9 @@ class ModelSpec:
     id: str
     provider: str
     context_window: int = 128_000
-    input_cost_per_million: float = 0.0
-    output_cost_per_million: float = 0.0
-    cache_read_cost_per_million: float = 0.0
+    input_cost_per_million: float | None = None
+    output_cost_per_million: float | None = None
+    cache_read_cost_per_million: float | None = None
     supports_tools: bool = True
     supports_vision: bool = False
     supports_reasoning: bool = False

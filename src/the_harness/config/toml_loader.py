@@ -125,19 +125,19 @@ def _build_model(
             raw,
             "input_cost_per_million",
             path,
-            existing.input_cost_per_million if existing else 0.0,
+            existing.input_cost_per_million if existing else None,
         ),
         output_cost_per_million=_optional_float(
             raw,
             "output_cost_per_million",
             path,
-            existing.output_cost_per_million if existing else 0.0,
+            existing.output_cost_per_million if existing else None,
         ),
         cache_read_cost_per_million=_optional_float(
             raw,
             "cache_read_cost_per_million",
             path,
-            existing.cache_read_cost_per_million if existing else 0.0,
+            existing.cache_read_cost_per_million if existing else None,
         ),
         supports_tools=_optional_bool(
             raw, "supports_tools", path, existing.supports_tools if existing else True
@@ -178,7 +178,9 @@ def _optional_bool(data: Mapping[str, Any], key: str, path: Path, default: bool)
     return value
 
 
-def _optional_float(data: Mapping[str, Any], key: str, path: Path, default: float) -> float:
+def _optional_float(
+    data: Mapping[str, Any], key: str, path: Path, default: float | None
+) -> float | None:
     if key not in data or data[key] is None:
         return default
     value = data[key]

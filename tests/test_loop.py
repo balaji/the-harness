@@ -1,18 +1,32 @@
 import argparse
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx2
 import pytest
 from openai import APIError
-from openai.types.chat import ChatCompletionMessage
-from openai.types.chat.chat_completion_message_function_tool_call import (
-    ChatCompletionMessageFunctionToolCall,
-    Function,
-)
 
 from the_harness import app
 from the_harness.config import DEFAULT_REQUEST_TIMEOUT_SECONDS, load_config
+
+
+async def _stream(chunks: list[Any]) -> Any:
+    for chunk in chunks:
+        yield chunk
+
+
+def _chunk(
+    *,
+    content: str | None = None,
+    finish_reason: str | None = None,
+    tool_calls: list[Any] | None = None,
+) -> Any:
+    delta = SimpleNamespace(content=content, tool_calls=tool_calls, refusal=None, model_extra=None)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)],
+        usage=None,
+    )
 
 
 class TestLoop:
@@ -43,23 +57,16 @@ class TestLoop:
         mock_api_key: None,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        tool_message = ChatCompletionMessage(
-            role="assistant",
-            content=None,
-            tool_calls=[
-                ChatCompletionMessageFunctionToolCall(
-                    id="call_1",
-                    type="function",
-                    function=Function(name="Bash", arguments='{"command": "echo hi"}'),
-                )
-            ],
+        tool_call = SimpleNamespace(
+            index=0,
+            id="call_1",
+            type="function",
+            function=SimpleNamespace(name="Bash", arguments='{"command": "echo hi"}'),
+            model_extra=None,
         )
-        done = ChatCompletionMessage(role="assistant", content="done")
         responses = [
-            SimpleNamespace(
-                choices=[SimpleNamespace(finish_reason="tool_calls", message=tool_message)]
-            ),
-            SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=done)]),
+            _stream([_chunk(tool_calls=[tool_call], finish_reason="tool_calls")]),
+            _stream([_chunk(content="do"), _chunk(content="ne", finish_reason="stop")]),
         ]
         config = load_config(env={})
         with patch.object(app, "AsyncOpenAI") as mock_client:
@@ -67,6 +74,27 @@ class TestLoop:
             result = app.the_loop(argparse.Namespace(p="hi"), config=config)
 
         assert result == "done"
-        logged = capsys.readouterr().err
-        assert "[tool] Bash" in logged
-        assert "hi" in logged
+        captured = capsys.readouterr()
+        assert captured.out == "done\n"
+        assert "[tool] Bash" in captured.err
+        assert "hi" in captured.err
+
+    def test_streams_text_deltas_incrementally(
+        self,
+        mock_api_key: None,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        chunks = [
+            _chunk(content="one "),
+            _chunk(content="two "),
+            _chunk(content="three", finish_reason="stop"),
+        ]
+        config = load_config(env={})
+        with patch.object(app, "AsyncOpenAI") as mock_client:
+            mock_client.return_value.chat.completions.create = AsyncMock(
+                return_value=_stream(chunks)
+            )
+            result = app.the_loop(argparse.Namespace(p="count"), config=config)
+
+        assert result == "one two three"
+        assert capsys.readouterr().out == "one two three\n"

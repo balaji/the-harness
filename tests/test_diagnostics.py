@@ -4,11 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from openai.types.chat import ChatCompletionMessage
-from openai.types.chat.chat_completion_message_function_tool_call import (
-    ChatCompletionMessageFunctionToolCall,
-    Function,
-)
 
 from the_harness import app
 from the_harness.config import load_config
@@ -195,48 +190,50 @@ class TestDiagnosticsInAgentLoop:
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
         config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
 
-        write_call = ChatCompletionMessage(
-            role="assistant",
-            content=None,
-            tool_calls=[
-                ChatCompletionMessageFunctionToolCall(
-                    id="call_write",
+        def _tool_stream(call_id: str, name: str, arguments: str):
+            async def _gen():
+                tc = SimpleNamespace(
+                    index=0,
+                    id=call_id,
                     type="function",
-                    function=Function(
-                        name="Write",
-                        arguments=(f'{{"file_path": "{written_file}", "content": "x = 1"}}'),
-                    ),
+                    function=SimpleNamespace(name=name, arguments=arguments),
+                    model_extra=None,
                 )
-            ],
-        )
-        read_call = ChatCompletionMessage(
-            role="assistant",
-            content=None,
-            tool_calls=[
-                ChatCompletionMessageFunctionToolCall(
-                    id="call_read",
-                    type="function",
-                    function=Function(
-                        name="Read",
-                        arguments=f'{{"file_path": "{written_file}"}}',
-                    ),
+                delta = SimpleNamespace(
+                    content=None, tool_calls=[tc], refusal=None, model_extra=None
                 )
-            ],
-        )
-        done = ChatCompletionMessage(role="assistant", content="fixed")
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=delta, finish_reason="tool_calls")],
+                    usage=None,
+                )
+
+            return _gen()
+
+        def _text_stream(text: str):
+            async def _gen():
+                delta = SimpleNamespace(
+                    content=text, tool_calls=None, refusal=None, model_extra=None
+                )
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
+                    usage=None,
+                )
+
+            return _gen()
+
         responses = [
-            SimpleNamespace(
-                choices=[SimpleNamespace(finish_reason="tool_calls", message=write_call)]
+            _tool_stream(
+                "call_write",
+                "Write",
+                f'{{"file_path": "{written_file}", "content": "x = 1"}}',
             ),
-            SimpleNamespace(
-                choices=[SimpleNamespace(finish_reason="tool_calls", message=read_call)]
-            ),
-            SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=done)]),
+            _tool_stream("call_read", "Read", f'{{"file_path": "{written_file}"}}'),
+            _text_stream("fixed"),
         ]
 
         captured_messages: list[list[dict]] = []
 
-        async def fake_create(*, model, messages, tools):
+        async def fake_create(*, model, messages, tools, **_kwargs):
             captured_messages.append([dict(m) for m in messages])
             return responses.pop(0)
 

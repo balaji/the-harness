@@ -4,12 +4,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import httpx2
-from openai import APIError
-from openai.types.chat import ChatCompletionMessage
-from openai.types.chat.chat_completion_message_function_tool_call import (
-    ChatCompletionMessageFunctionToolCall,
-    Function,
-)
+from openai import APIError, BadRequestError
 
 from the_harness.config import load_config
 from the_harness.runtime import (
@@ -24,7 +19,7 @@ from the_harness.runtime import (
     TurnStart,
     TurnUsage,
 )
-from the_harness.session import Session, TokenUsage
+from the_harness.session import Session, TokenUsage, to_openai_messages
 from the_harness.tools import ToolContext, ToolRegistry
 
 
@@ -38,7 +33,7 @@ class FakeCompletions:
         item = self._responses.pop(0)
         if isinstance(item, Exception):
             raise item
-        return item
+        return _as_async_stream(item)
 
 
 class FakeAsyncClient:
@@ -61,6 +56,68 @@ class EchoTool:
         return f"echo:{args['text']}"
 
 
+def _as_async_stream(chunks: list[Any]) -> Any:
+    async def _gen() -> Any:
+        for chunk in chunks:
+            yield chunk
+
+    return _gen()
+
+
+def _chunk(
+    *,
+    content: str | None = None,
+    finish_reason: str | None = None,
+    tool_calls: list[Any] | None = None,
+    usage: Any = None,
+    model_extra: dict[str, Any] | None = None,
+    **delta_kwargs: Any,
+) -> Any:
+    delta = SimpleNamespace(
+        content=content,
+        tool_calls=tool_calls,
+        refusal=delta_kwargs.pop("refusal", None),
+        model_extra=model_extra,
+        **delta_kwargs,
+    )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)],
+        usage=usage,
+    )
+
+
+def _usage_chunk(prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> Any:
+    usage = SimpleNamespace(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        prompt_tokens_details=SimpleNamespace(cached_tokens=cached_tokens),
+    )
+    return SimpleNamespace(choices=[], usage=usage)
+
+
+def _tc_delta(
+    index: int,
+    *,
+    id: str | None = None,
+    type: str | None = None,
+    name: str | None = None,
+    arguments: str | None = None,
+    model_extra: dict[str, Any] | None = None,
+) -> Any:
+    func = (
+        SimpleNamespace(name=name, arguments=arguments)
+        if name is not None or arguments is not None
+        else None
+    )
+    return SimpleNamespace(
+        index=index,
+        id=id,
+        type=type,
+        function=func,
+        model_extra=model_extra,
+    )
+
+
 def _collect(loop: AgentLoop, session: Session, user_prompt: str | None = None) -> list[AgentEvent]:
     async def _run() -> list[AgentEvent]:
         return [event async for event in loop.run(session, user_prompt)]
@@ -72,79 +129,96 @@ def _config():
     return load_config(env={"OPENROUTER_API_KEY": "test-key"})
 
 
+def _bad_request(message: str) -> BadRequestError:
+    request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    response = httpx2.Response(400, request=request, json={"error": {"message": message}})
+    return BadRequestError(message, response=response, body={"error": {"message": message}})
+
+
 class TestAgentLoopEvents:
-    def test_single_turn_with_reasoning_and_usage(self) -> None:
-        msg = ChatCompletionMessage(
-            role="assistant",
-            content="Hello!",
-            reasoning_content="thinking",  # type: ignore[call-arg]
+    def test_streams_incremental_text_reasoning_and_usage(self) -> None:
+        client = FakeAsyncClient(
+            [
+                [
+                    _chunk(reasoning_content="step "),
+                    _chunk(reasoning_content="one"),
+                    _chunk(content="Hel"),
+                    _chunk(content="lo!"),
+                    _chunk(finish_reason="stop"),
+                    _usage_chunk(10, 5, cached_tokens=3),
+                ]
+            ]
         )
-        usage = SimpleNamespace(
-            prompt_tokens=10,
-            completion_tokens=5,
-            prompt_tokens_details=SimpleNamespace(cached_tokens=3),
-        )
-        response = SimpleNamespace(
-            choices=[SimpleNamespace(finish_reason="stop", message=msg)],
-            usage=usage,
-        )
-        client = FakeAsyncClient([response])
         session = Session()
         loop = AgentLoop(_config(), ToolRegistry(), ToolContext(), client=client)
 
         events = _collect(loop, session, "hi")
 
+        assert client.completions.calls[0]["stream"] is True
+        assert client.completions.calls[0]["stream_options"] == {"include_usage": True}
         assert [type(e) for e in events] == [
             TurnStart,
-            TurnUsage,
+            ReasoningDelta,
             ReasoningDelta,
             TextDelta,
+            TextDelta,
+            TurnUsage,
             TurnComplete,
         ]
-        assert events[0] == TurnStart(turn=1)
-        assert events[1] == TurnUsage(
+        assert events[1] == ReasoningDelta(turn=1, delta="step ")
+        assert events[2] == ReasoningDelta(turn=1, delta="one")
+        assert events[3] == TextDelta(turn=1, delta="Hel")
+        assert events[4] == TextDelta(turn=1, delta="lo!")
+        assert events[5] == TurnUsage(
             turn=1,
             usage=TokenUsage(input_tokens=10, output_tokens=5, cached_tokens=3),
         )
-        assert events[2] == ReasoningDelta(turn=1, delta="thinking")
-        assert events[3] == TextDelta(turn=1, delta="Hello!")
-        assert events[4] == TurnComplete(turn=1, content="Hello!", finish_reason="stop")
+        assert events[6] == TurnComplete(turn=1, content="Hello!", finish_reason="stop")
         assert session.usage == TokenUsage(input_tokens=10, output_tokens=5, cached_tokens=3)
-        assert [m.role for m in session.messages] == ["user", "assistant"]
+        assert session.messages[-1].reasoning == "step one"
+        projected = to_openai_messages(session)
+        assert projected[-1]["reasoning_content"] == "step one"  # type: ignore[typeddict-item]
 
-    def test_multi_turn_tool_call_sequence(self) -> None:
-        tool_msg = ChatCompletionMessage(
-            role="assistant",
-            content=None,
-            tool_calls=[
-                ChatCompletionMessageFunctionToolCall(
-                    id="call_1",
-                    type="function",
-                    function=Function(name="Echo", arguments='{"text": "ping"}'),
-                )
-            ],
-        )
-        final_msg = ChatCompletionMessage(role="assistant", content="pong")
+    def test_parallel_multi_chunk_tool_call_reassembly(self) -> None:
         client = FakeAsyncClient(
             [
-                SimpleNamespace(
-                    choices=[SimpleNamespace(finish_reason="tool_calls", message=tool_msg)]
-                ),
-                SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=final_msg)]),
+                [
+                    _chunk(
+                        tool_calls=[
+                            _tc_delta(
+                                0,
+                                id="call_",
+                                type="function",
+                                name="Ec",
+                                arguments='{"te',
+                                model_extra={"extra_content": {"google": {"sig": "abc"}}},
+                            )
+                        ]
+                    ),
+                    _chunk(
+                        tool_calls=[
+                            _tc_delta(1, id="call_2", type="function", name="Echo", arguments="{")
+                        ]
+                    ),
+                    _chunk(tool_calls=[_tc_delta(0, id="1", name="ho", arguments='xt": "ping"}')]),
+                    _chunk(tool_calls=[_tc_delta(1, arguments='"text": "pong"}')]),
+                    _chunk(finish_reason="tool_calls"),
+                ],
+                [
+                    _chunk(content="both done"),
+                    _chunk(finish_reason="stop"),
+                ],
             ]
         )
         session = Session()
-        loop = AgentLoop(
-            _config(),
-            ToolRegistry([EchoTool()]),
-            ToolContext(),
-            client=client,
-        )
+        loop = AgentLoop(_config(), ToolRegistry([EchoTool()]), ToolContext(), client=client)
 
-        events = _collect(loop, session, "say ping")
+        events = _collect(loop, session, "say both")
 
         assert [type(e) for e in events] == [
             TurnStart,
+            ToolCallStart,
+            ToolCallResult,
             ToolCallStart,
             ToolCallResult,
             TurnStart,
@@ -152,20 +226,183 @@ class TestAgentLoopEvents:
             TurnComplete,
         ]
         assert events[1] == ToolCallStart(
-            turn=1,
-            tool_call_id="call_1",
-            name="Echo",
-            arguments='{"text": "ping"}',
+            turn=1, tool_call_id="call_1", name="Echo", arguments='{"text": "ping"}'
         )
         assert events[2] == ToolCallResult(
-            turn=1,
-            tool_call_id="call_1",
-            name="Echo",
-            result="echo:ping",
-            is_error=False,
+            turn=1, tool_call_id="call_1", name="Echo", result="echo:ping", is_error=False
         )
-        assert events[5] == TurnComplete(turn=2, content="pong", finish_reason="stop")
-        assert [m.role for m in session.messages] == ["user", "assistant", "tool", "assistant"]
+        assert events[3] == ToolCallStart(
+            turn=1, tool_call_id="call_2", name="Echo", arguments='{"text": "pong"}'
+        )
+        assert events[4] == ToolCallResult(
+            turn=1, tool_call_id="call_2", name="Echo", result="echo:pong", is_error=False
+        )
+        assert session.messages[1].tool_calls[0].provider_extras == {
+            "extra_content": {"google": {"sig": "abc"}}
+        }
+        assert events[-1] == TurnComplete(turn=2, content="both done", finish_reason="stop")
+
+    def test_tool_calls_without_index_and_stop_finish_reason(self) -> None:
+        client = FakeAsyncClient(
+            [
+                [
+                    _chunk(
+                        tool_calls=[
+                            SimpleNamespace(
+                                index=None,
+                                id="call_a",
+                                type="function",
+                                function=SimpleNamespace(name="Echo", arguments='{"text": "a"}'),
+                                model_extra=None,
+                            )
+                        ],
+                        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+                    ),
+                    _chunk(
+                        tool_calls=[
+                            SimpleNamespace(
+                                index=None,
+                                id="call_b",
+                                type="function",
+                                function=SimpleNamespace(name="Echo", arguments='{"text": "b"}'),
+                                model_extra=None,
+                            )
+                        ],
+                        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=9),
+                    ),
+                    _chunk(
+                        finish_reason="stop",
+                        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=11),
+                    ),
+                ],
+                [
+                    _chunk(content="done", finish_reason="stop"),
+                ],
+            ]
+        )
+        session = Session()
+        loop = AgentLoop(_config(), ToolRegistry([EchoTool()]), ToolContext(), client=client)
+
+        events = _collect(loop, session, "two calls")
+
+        usage_events = [e for e in events if isinstance(e, TurnUsage)]
+        assert usage_events == [
+            TurnUsage(turn=1, usage=TokenUsage(input_tokens=10, output_tokens=11))
+        ]
+        tool_starts = [e for e in events if isinstance(e, ToolCallStart)]
+        assert [(e.tool_call_id, e.arguments) for e in tool_starts] == [
+            ("call_a", '{"text": "a"}'),
+            ("call_b", '{"text": "b"}'),
+        ]
+        assert events[-1] == TurnComplete(turn=2, content="done", finish_reason="stop")
+
+    def test_reasoning_normalization_from_model_extra_and_details(self) -> None:
+        client = FakeAsyncClient(
+            [
+                [
+                    _chunk(model_extra={"reasoning": "alpha "}),
+                    _chunk(
+                        model_extra={
+                            "reasoning_details": [
+                                {"type": "reasoning.text", "text": "beta ", "index": 0}
+                            ]
+                        }
+                    ),
+                    _chunk(
+                        model_extra={
+                            "reasoning_details": [
+                                {"type": "reasoning.text", "text": "gamma", "index": 0}
+                            ]
+                        }
+                    ),
+                    _chunk(
+                        model_extra={
+                            "reasoning_details": [
+                                {
+                                    "type": "reasoning.encrypted",
+                                    "data": "opaque-secret",
+                                    "index": 1,
+                                }
+                            ]
+                        }
+                    ),
+                    _chunk(content="ok", finish_reason="stop"),
+                ]
+            ]
+        )
+        session = Session()
+        loop = AgentLoop(_config(), ToolRegistry(), ToolContext(), client=client)
+
+        events = _collect(loop, session, "think")
+
+        reasoning_events = [e for e in events if isinstance(e, ReasoningDelta)]
+        assert [e.delta for e in reasoning_events] == ["alpha ", "beta ", "gamma"]
+        assistant_msg = session.messages[-1]
+        assert assistant_msg.reasoning == "alpha beta gamma"
+        assert assistant_msg.provider_extras["reasoning"] == "alpha "
+        assert assistant_msg.provider_extras["reasoning_details"] == [
+            {"type": "reasoning.text", "text": "beta gamma", "index": 0},
+            {"type": "reasoning.encrypted", "data": "opaque-secret", "index": 1},
+        ]
+        projected = to_openai_messages(session)[-1]
+        assert projected["reasoning_details"] == assistant_msg.provider_extras["reasoning_details"]  # type: ignore[typeddict-item]
+
+    def test_reasoning_field_avoids_duplicate_delta_with_details(self) -> None:
+        client = FakeAsyncClient(
+            [
+                [
+                    _chunk(
+                        model_extra={
+                            "reasoning": "dup ",
+                            "reasoning_details": [
+                                {"type": "reasoning.text", "text": "dup ", "index": 0}
+                            ],
+                        }
+                    ),
+                    _chunk(content="done", finish_reason="stop"),
+                ]
+            ]
+        )
+        session = Session()
+        loop = AgentLoop(_config(), ToolRegistry(), ToolContext(), client=client)
+
+        events = _collect(loop, session, "hi")
+
+        reasoning_events = [e for e in events if isinstance(e, ReasoningDelta)]
+        assert [e.delta for e in reasoning_events] == ["dup "]
+
+    def test_retries_once_without_stream_options_on_http_400(self) -> None:
+        client = FakeAsyncClient(
+            [
+                _bad_request("Unknown parameter: stream_options.include_usage"),
+                [
+                    _chunk(content="fallback ok", finish_reason="stop"),
+                ],
+                [
+                    _chunk(content="second turn", finish_reason="stop"),
+                ],
+            ]
+        )
+        session = Session()
+        loop = AgentLoop(_config(), ToolRegistry(), ToolContext(), client=client)
+
+        events1 = _collect(loop, session, "first")
+        events2 = _collect(loop, session, "second")
+
+        assert events1[-1] == TurnComplete(turn=1, content="fallback ok", finish_reason="stop")
+        assert events2[-1] == TurnComplete(turn=1, content="second turn", finish_reason="stop")
+        assert "stream_options" in client.completions.calls[0]
+        assert "stream_options" not in client.completions.calls[1]
+        assert "stream_options" not in client.completions.calls[2]
+
+    def test_unrelated_http_400_emits_turn_error_without_retry(self) -> None:
+        client = FakeAsyncClient([_bad_request("Invalid model name")])
+        loop = AgentLoop(_config(), ToolRegistry(), ToolContext(), client=client)
+
+        events = _collect(loop, Session(), "hi")
+
+        assert [type(e) for e in events] == [TurnStart, TurnError]
+        assert len(client.completions.calls) == 1
 
     def test_api_error_emits_turn_error(self) -> None:
         request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
@@ -180,7 +417,7 @@ class TestAgentLoopEvents:
         assert events[1].cause == "APIError"
 
     def test_no_choices_emits_turn_error(self) -> None:
-        client = FakeAsyncClient([SimpleNamespace(choices=[])])
+        client = FakeAsyncClient([[SimpleNamespace(choices=[], usage=None)]])
         loop = AgentLoop(_config(), ToolRegistry(), ToolContext(), client=client)
 
         events = _collect(loop, Session(), "hi")
@@ -190,27 +427,23 @@ class TestAgentLoopEvents:
         assert "no choices" in events[1].message
 
     def test_max_turns_emits_turn_error(self) -> None:
-        def _tool_response(call_id: str) -> Any:
-            return SimpleNamespace(
-                choices=[
-                    SimpleNamespace(
-                        finish_reason="tool_calls",
-                        message=ChatCompletionMessage(
-                            role="assistant",
-                            content=None,
-                            tool_calls=[
-                                ChatCompletionMessageFunctionToolCall(
-                                    id=call_id,
-                                    type="function",
-                                    function=Function(name="Echo", arguments='{"text": "loop"}'),
-                                )
-                            ],
-                        ),
-                    )
-                ]
-            )
+        def _tool_stream(call_id: str) -> list[Any]:
+            return [
+                _chunk(
+                    tool_calls=[
+                        _tc_delta(
+                            0,
+                            id=call_id,
+                            type="function",
+                            name="Echo",
+                            arguments='{"text": "loop"}',
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                )
+            ]
 
-        client = FakeAsyncClient([_tool_response("c1"), _tool_response("c2")])
+        client = FakeAsyncClient([_tool_stream("c1"), _tool_stream("c2")])
         loop = AgentLoop(
             _config(),
             ToolRegistry([EchoTool()]),

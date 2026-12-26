@@ -13,6 +13,7 @@ from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
     AgentEvent,
     AgentLoop,
+    TextDelta,
     ToolCallResult,
     ToolCallStart,
     TurnComplete,
@@ -47,7 +48,7 @@ def the_loop(
     """Run the headless CLI agent loop and stream events to stdout/stderr."""
     resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
     resolved_root = (workspace_root or Path.cwd()).resolve()
-    content = asyncio.run(
+    return asyncio.run(
         _run_cli_loop(
             prompt=args.p,
             config=resolved_config,
@@ -57,9 +58,6 @@ def the_loop(
             registry=registry,
         )
     )
-    if content:
-        print(content)
-    return content
 
 
 def run_agent(
@@ -142,7 +140,7 @@ async def _run_cli_loop(
         client=client,
         max_turns=max_turns,
     )
-    return await _consume_events(loop, session)
+    return await _consume_events(loop, session, stream_text=True)
 
 
 async def _run_session_async(
@@ -174,12 +172,29 @@ async def _run_session_async(
         client=client,
         max_turns=max_turns,
     )
-    return await _consume_events(loop, session)
+    return await _consume_events(loop, session, stream_text=True)
 
 
-async def _consume_events(loop: AgentLoop, session: Session) -> str | None:
+async def _consume_events(
+    loop: AgentLoop,
+    session: Session,
+    *,
+    stream_text: bool = False,
+) -> str | None:
     final_content: str | None = None
+    last_text_char: str | None = None
     async for event in loop.run(session):
+        if stream_text and isinstance(event, TextDelta):
+            print(event.delta, end="", flush=True)
+            last_text_char = event.delta[-1] if event.delta else last_text_char
+        elif (
+            stream_text
+            and last_text_char is not None
+            and isinstance(event, (ToolCallStart, TurnComplete))
+        ):
+            if last_text_char != "\n":
+                print(flush=True)
+            last_text_char = None
         _render_cli_event(event)
         if isinstance(event, TurnComplete):
             final_content = event.content

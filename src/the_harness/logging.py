@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import logging
+import sys
+from collections.abc import Iterable
+from typing import TextIO
+
+from the_harness.runtime.errors import redact_secrets
+
+PACKAGE_LOGGER_NAME = "the_harness"
+DEFAULT_LOG_LEVEL = logging.WARNING
+DEFAULT_THIRD_PARTY_LEVEL = logging.WARNING
+DEFAULT_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+DEFAULT_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+NOISY_THIRD_PARTY_LOGGERS: tuple[str, ...] = ("openai", "httpx", "httpx2", "httpcore")
+
+_EXCEPTION_FORMATTER = logging.Formatter()
+
+
+class SecretRedactionFilter(logging.Filter):
+    """Scrub known secrets and common token patterns from log records."""
+
+    def __init__(self, secrets: Iterable[str] = ()) -> None:
+        super().__init__()
+        self._secrets: tuple[str, ...] = tuple(secrets)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Redact secrets from message, exception, and stack info fields."""
+        self._redact_message(record)
+        self._redact_exception(record)
+        self._redact_stack_info(record)
+        return True
+
+    def set_secrets(self, secrets: Iterable[str]) -> None:
+        """Replace the literal secret values scrubbed by this filter."""
+        self._secrets = tuple(secrets)
+
+    def _redact_message(self, record: logging.LogRecord) -> None:
+        try:
+            formatted = record.getMessage()
+        except TypeError, ValueError:
+            record.msg = redact_secrets(str(record.msg), self._secrets)
+            record.args = self._redact_args(record.args)
+            return
+        record.msg = redact_secrets(formatted, self._secrets)
+        record.args = None
+
+    def _redact_args(self, args: object) -> object:
+        if args is None:
+            return None
+        if isinstance(args, dict):
+            return {key: self._redact_arg_value(val) for key, val in args.items()}
+        if isinstance(args, tuple):
+            return tuple(self._redact_arg_value(item) for item in args)
+        return self._redact_arg_value(args)
+
+    def _redact_arg_value(self, value: object) -> object:
+        if isinstance(value, (str, BaseException)):
+            return redact_secrets(str(value), self._secrets)
+        if value is None or isinstance(value, (int, float, bool)):
+            return value
+        return redact_secrets(str(value), self._secrets)
+
+    def _redact_exception(self, record: logging.LogRecord) -> None:
+        if record.exc_text:
+            record.exc_text = redact_secrets(record.exc_text, self._secrets)
+            record.exc_info = None
+            return
+        if (
+            isinstance(record.exc_info, tuple)
+            and len(record.exc_info) == 3
+            and record.exc_info[0] is not None
+        ):
+            formatted = _EXCEPTION_FORMATTER.formatException(record.exc_info)
+            record.exc_text = redact_secrets(formatted, self._secrets)
+            record.exc_info = None
+
+    def _redact_stack_info(self, record: logging.LogRecord) -> None:
+        if isinstance(record.stack_info, str) and record.stack_info:
+            record.stack_info = redact_secrets(record.stack_info, self._secrets)
+
+
+class _HarnessStreamHandler(logging.StreamHandler):
+    def __init__(self, stream: TextIO | None = None) -> None:
+        self._explicit_stream = stream
+        super().__init__(sys.stderr if stream is None else stream)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self._explicit_stream is None:
+            self.stream = sys.stderr
+        super().emit(record)
+
+    def flush(self) -> None:
+        if self._explicit_stream is None:
+            self.stream = sys.stderr
+        super().flush()
+
+    def set_target_stream(self, stream: TextIO | None) -> None:
+        self._explicit_stream = stream
+        self.setStream(sys.stderr if stream is None else stream)
+
+
+def configure_logging(
+    level: int | str = DEFAULT_LOG_LEVEL,
+    *,
+    stream: TextIO | None = None,
+    secrets: Iterable[str] = (),
+    third_party_level: int | str | None = None,
+    fmt: str = DEFAULT_LOG_FORMAT,
+    datefmt: str = DEFAULT_DATE_FORMAT,
+) -> logging.Logger:
+    """Configure the ``the_harness`` logger hierarchy idempotently."""
+    resolved_level = _resolve_level(level)
+    resolved_third_party = (
+        max(resolved_level, DEFAULT_THIRD_PARTY_LEVEL)
+        if third_party_level is None
+        else _resolve_level(third_party_level)
+    )
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    package_logger.setLevel(resolved_level)
+
+    handler = _get_or_create_handler(package_logger, stream)
+    handler.setLevel(logging.NOTSET)
+    handler.setFormatter(logging.Formatter(fmt, datefmt=datefmt))
+    _set_redaction_filter(handler, secrets)
+    _configure_third_party_loggers(resolved_third_party)
+    return package_logger
+
+
+def is_logging_configured() -> bool:
+    """Return whether the managed ``the_harness`` stream handler is attached."""
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    return any(isinstance(handler, _HarnessStreamHandler) for handler in package_logger.handlers)
+
+
+def _resolve_level(level: int | str) -> int:
+    if isinstance(level, int) and not isinstance(level, bool):
+        return level
+    if isinstance(level, str):
+        mapping = logging.getLevelNamesMapping()
+        normalized = level.strip().upper()
+        if normalized in mapping:
+            return mapping[normalized]
+    raise ValueError(f"Invalid log level: {level!r}")
+
+
+def _get_or_create_handler(
+    package_logger: logging.Logger,
+    stream: TextIO | None,
+) -> _HarnessStreamHandler:
+    existing = [h for h in package_logger.handlers if isinstance(h, _HarnessStreamHandler)]
+    if existing:
+        handler = existing[0]
+        handler.set_target_stream(stream)
+        for duplicate in existing[1:]:
+            package_logger.removeHandler(duplicate)
+        return handler
+    handler = _HarnessStreamHandler(stream)
+    package_logger.addHandler(handler)
+    return handler
+
+
+def _set_redaction_filter(handler: logging.Handler, secrets: Iterable[str]) -> None:
+    existing = [f for f in handler.filters if isinstance(f, SecretRedactionFilter)]
+    if existing:
+        redaction_filter = existing[0]
+        redaction_filter.set_secrets(secrets)
+        for duplicate in existing[1:]:
+            handler.removeFilter(duplicate)
+        return
+    handler.addFilter(SecretRedactionFilter(secrets))
+
+
+def _configure_third_party_loggers(level: int) -> None:
+    for name in NOISY_THIRD_PARTY_LOGGERS:
+        logging.getLogger(name).setLevel(level)

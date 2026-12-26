@@ -1,6 +1,6 @@
+import logging
 import re
 import shlex
-import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from the_harness.utils.text import validate_argument_names
 
+logger = logging.getLogger(__name__)
 SubagentRunner = Callable[[str], str | None]
 AsyncSubagentRunner = Callable[[str], Awaitable[str | None]]
 
@@ -82,7 +83,9 @@ class Skill:
             return rendered
         if subagent_runner is None:
             return f"Error: subagent runner is not configured for skill '{self.name}'"
+        logger.info("[subagent] %s started", self.name)
         output = await subagent_runner(rendered)
+        logger.info("[subagent] %s finished", self.name)
         if output is None:
             return f"Error: subagent for skill '{self.name}' did not complete"
         return output
@@ -130,9 +133,9 @@ class Skill:
         if subagent_runner is None:
             return f"Error: subagent runner is not configured for skill '{self.name}'"
 
-        print(f"[subagent] {self.name} started", file=sys.stderr)
+        logger.info("[subagent] %s started", self.name)
         output = subagent_runner(rendered)
-        print(f"[subagent] {self.name} finished", file=sys.stderr)
+        logger.info("[subagent] %s finished", self.name)
         if output is None:
             return f"Error: subagent for skill '{self.name}' did not complete"
         return output

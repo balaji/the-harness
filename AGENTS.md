@@ -23,6 +23,13 @@
 - When a workaround seems necessary, verify the constraint that requires it. If the constraint comes from our own design, consider fixing the design before documenting the workaround.
 - Enforce required behavior with a type, test, or lint rule where practical. When behavior changes, update or remove any comment that describes the old behavior.
 
+## Logging
+- Never use `print()` under `src/` (enforced by Ruff `T201`); use module-level `logging.getLogger(__name__)` for internal operational/lifecycle diagnostics and explicit `sys.stdout`/`sys.stderr` writes strictly for user-facing CLI output rendering.
+- Configure logging through `configure_logging()` in `src/the_harness/logging.py` at entry points; do not call `logging.basicConfig()` or attach handlers at import time.
+- Keep default runtime logging quiet (`WARNING` for `the_harness` and third-party loggers `openai`, `httpx`, `httpx2`, `httpcore`); emit routine lifecycle events (connections, subagents, retries) at `INFO`/`DEBUG` and recoverable operational issues at `WARNING` without duplicating user-facing `TurnError` output.
+- Use lazy `%`-formatting in log calls (e.g. `logger.warning("Failed %s: %s", path, exc)`) instead of f-strings, and never intentionally log secrets or API keys (`SecretRedactionFilter` is defense-in-depth).
+- Preserve `propagate = True` on `the_harness` loggers so `pytest`'s `caplog` works, and restore logger state in tests that call `configure_logging()`.
+
 ## Evaluations
 - Whenever you add a new feature, tool, or user-facing capability to the harness, add corresponding live LLM eval tests under `evals/` (using `evals/harness.py`) alongside unit tests under `tests/`.
 - Keep `evals/` isolated from default offline `uv run pytest` (marked with `pytest.mark.eval` and run explicitly via `uv run pytest evals -v`).

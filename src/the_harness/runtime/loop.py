@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
@@ -25,6 +26,7 @@ from the_harness.tools import ToolContext, ToolRegistry
 from the_harness.tools.lsp import LSPTool
 
 DEFAULT_MAX_TURNS = 30
+logger = logging.getLogger(__name__)
 _STREAM_OPTIONS: dict[str, bool] = {"include_usage": True}
 _RETRYABLE_EXC_TYPES = (OpenAIError, httpx2.HTTPError, TimeoutError, ConnectionError)
 
@@ -138,6 +140,14 @@ class AgentLoop:
                     yield TurnError(turn=turn, message=message, cause=cause)
                     return
                 delay = self._retry_policy.compute_delay(attempt, exc)
+                logger.info(
+                    "Retrying turn %d (attempt %d/%d) after %s in %.2fs",
+                    turn,
+                    attempt + 1,
+                    max_retries,
+                    type(exc).__name__,
+                    delay,
+                )
                 await self._retry_policy.sleep(delay)
 
     async def _open_stream(
@@ -157,6 +167,9 @@ class AgentLoop:
             return await self._client.chat.completions.create(**kwargs)
         except APIError as exc:
             if self._include_usage and _is_stream_options_rejection(exc):
+                logger.debug(
+                    "Provider rejected stream_options.include_usage; retrying without stream_options"
+                )
                 self._include_usage = False
                 kwargs.pop("stream_options", None)
                 return await self._client.chat.completions.create(**kwargs)

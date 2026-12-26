@@ -1,10 +1,11 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from evals.harness import EvalRun, ToolCallTrace, run_eval, snapshot_workspace
 from the_harness.config import Config
-from the_harness.tools import ToolRegistry, build_default_registry
+from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.read import ReadTool
 from the_harness.tools.write import WriteTool
 
@@ -109,6 +110,67 @@ def test_write_reads_and_updates_existing_file(tmp_path: Path, eval_config: Conf
     target = tmp_path / "config.ini"
     assert target.read_text(encoding="utf-8") == expected_content, run.summary()
     _assert_unrelated_unchanged(tmp_path, before, allowed={"config.ini"}, run=run)
+
+
+class _MutatingOnceReadTool(ReadTool):
+    """ReadTool wrapper that simulates an external edit immediately after the first read."""
+
+    def __init__(self, target: Path, updated_content: str) -> None:
+        self._target = target
+        self._updated_content = updated_content
+        self._mutated = False
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        result = await super().execute(args, ctx)
+        if not self._mutated and not result.startswith("Error"):
+            self._mutated = True
+            self._target.write_text(self._updated_content, encoding="utf-8")
+        return result
+
+
+def test_write_stale_read_guard_triggers_reread_and_recovers(
+    tmp_path: Path, eval_config: Config
+) -> None:
+    """Verify Write rejects a stale snapshot, causing Read -> Write retry that preserves edits."""
+    _write_files(
+        tmp_path,
+        {
+            "config.ini": "host=localhost\nport=8000\nmode=dev\n",
+        },
+    )
+    target = tmp_path / "config.ini"
+    external_content = "host=localhost\nport=8000\nmode=staging\n"
+    expected_content = "host=localhost\nport=9090\nmode=staging\n"
+
+    run = run_eval(
+        prompt=(
+            "Read `config.ini`, then use `Write` to update only `port=8000` to `port=9090` "
+            "while preserving every other line and the trailing newline. If `Write` reports "
+            "the file changed on disk, re-read it and apply the `port=9090` update while "
+            "keeping the latest values of all other keys."
+        ),
+        workspace_root=tmp_path,
+        config=eval_config,
+        registry=ToolRegistry([_MutatingOnceReadTool(target, external_content), WriteTool()]),
+    )
+
+    write_calls = run.calls_for("Write")
+    assert len(write_calls) >= 2, run.summary()
+    first_write = write_calls[0]
+    assert first_write.is_error and "modified on disk" in first_write.result, run.summary()
+    final_write = _assert_write_succeeded(run, "config.ini")
+    assert "--- a/config.ini" in final_write.result, final_write.result
+    assert "+++ b/config.ini" in final_write.result, final_write.result
+
+    first_write_idx = run.tool_calls.index(first_write)
+    final_write_idx = run.tool_calls.index(final_write)
+    rereads = [
+        i
+        for i, call in enumerate(run.tool_calls)
+        if call.name == "Read" and first_write_idx < i < final_write_idx
+    ]
+    assert rereads, run.summary()
+    assert target.read_text(encoding="utf-8") == expected_content, run.summary()
 
 
 def _write_files(root: Path, files: dict[str, str]) -> None:

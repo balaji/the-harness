@@ -250,7 +250,7 @@ class TestDiagnosticsInAgentLoop:
 
         # Turn 2 sees Write's original success message plus the diagnostics for pricing.py.
         turn2_tool_msg = captured_messages[1][-1]["content"]
-        assert f"Wrote 5 characters to {written_file}" in turn2_tool_msg
+        assert "Created checkout.py (5 characters, 1 line)" in turn2_tool_msg
         assert (
             "<new-diagnostics>The following new diagnostic issues were detected:\n\n"
             "pricing.py:\n"
@@ -259,4 +259,4 @@ class TestDiagnosticsInAgentLoop:
 
         # Turn 3 has no new diagnostics, so Read's tool result is untouched.
         turn3_tool_msg = captured_messages[2][-1]["content"]
-        assert turn3_tool_msg == "x = 1"
+        assert turn3_tool_msg == "1\tx = 1"

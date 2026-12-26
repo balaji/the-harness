@@ -83,12 +83,12 @@ class TestToolRegistry:
         write_res = asyncio.run(
             registry.dispatch("Write", json.dumps({"file_path": "note.txt", "content": "hi"}), ctx)
         )
-        assert "Wrote 2 characters" in write_res
+        assert write_res == "Created note.txt (2 characters, 1 line)"
 
         read_res = asyncio.run(
             registry.dispatch("Read", json.dumps({"file_path": "note.txt"}), ctx)
         )
-        assert read_res == "hi"
+        assert read_res == "1\thi"
 
         edit_res = asyncio.run(
             registry.dispatch(

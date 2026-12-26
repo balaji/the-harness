@@ -4,6 +4,7 @@ from the_harness.tools.bash import BashTool
 from the_harness.tools.edit import EditTool
 from the_harness.tools.lsp import LSPDispatchTool
 from the_harness.tools.protocol import (
+    FileSnapshot,
     RiskTier,
     SubagentRunner,
     Tool,
@@ -35,6 +36,7 @@ TOOLS_CATALOG: list[ChatCompletionToolUnionParam] = build_default_registry().cat
 
 __all__ = [
     "TOOLS_CATALOG",
+    "FileSnapshot",
     "RiskTier",
     "SubagentRunner",
     "Tool",

@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from the_harness.utils.file_utils import FileSnapshot
+
 if TYPE_CHECKING:
     from the_harness.tools.lsp import LSPTool
 
@@ -22,6 +24,7 @@ class ToolContext:
     lsp_tool: LSPTool | None = None
     subagent_runner: SubagentRunner | None = None
     on_tool_output: ToolOutputCallback | None = None
+    file_snapshots: dict[Path, FileSnapshot] = field(default_factory=dict)
 
 
 class Tool(Protocol):

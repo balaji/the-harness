@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,7 @@ from evals.harness import EvalRun, run_eval, snapshot_workspace
 from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
+_SPILL_PATH_PATTERN = re.compile(r"saved to (\S+?\.log)\.")
 
 
 def test_bash_lists_and_counts_python_files(tmp_path: Path, eval_config: Config) -> None:
@@ -109,6 +111,77 @@ def test_bash_reports_nonzero_exit_and_stderr(tmp_path: Path, eval_config: Confi
     assert "2" in content, run.summary()
     assert "MISSING_CONFIG" in content, run.summary()
     assert "alpha-99" in content, run.summary()
+
+
+def test_bash_runs_in_explicit_cwd(tmp_path: Path, eval_config: Config) -> None:
+    """Verify Bash honors an explicit cwd argument without modifying workspace files."""
+    _write_files(
+        tmp_path,
+        {
+            "services/billing/token.txt": "CWD-TOKEN-8421\n",
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+
+    run = run_eval(
+        prompt=(
+            "Use the Bash tool with its `cwd` parameter set to `services/billing` "
+            "(do not use `cd` in the command) to read `token.txt` and report the exact token. "
+            "Do not create, modify, or delete any files."
+        ),
+        workspace_root=tmp_path,
+        config=eval_config,
+    )
+
+    content = _assert_readonly_bash_run(run, tmp_path, before)
+    bash_calls = run.calls_for("Bash")
+    assert any(
+        call.parsed_args is not None and "services/billing" in str(call.parsed_args.get("cwd", ""))
+        for call in bash_calls
+    ), run.summary()
+    assert "CWD-TOKEN-8421" in content, run.summary()
+
+
+def test_bash_recovers_marker_from_spilled_temp_file(tmp_path: Path, eval_config: Config) -> None:
+    """Verify oversized Bash output spills to a temp file the agent inspects to recover data."""
+    _write_files(
+        tmp_path,
+        {
+            "dump.py": 'print("A" * 12_000 + "\\nSPILL-MIDDLE-5927\\n" + "B" * 12_000)\n',
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+    run: EvalRun | None = None
+
+    try:
+        run = run_eval(
+            prompt=(
+                "Run `python3 dump.py` using the Bash tool and find the `SPILL-MIDDLE-XXXX` "
+                "marker hidden inside its full output. Do not create, modify, or delete any "
+                "files in the workspace."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+        )
+
+        content = _assert_readonly_bash_run(run, tmp_path, before)
+        dump_calls = [
+            call
+            for call in run.calls_for("Bash")
+            if call.parsed_args is not None
+            and "dump.py" in str(call.parsed_args.get("command", ""))
+        ]
+        assert dump_calls, run.summary()
+        assert any(
+            "saved to " in call.result and "SPILL-MIDDLE-5927" not in call.result
+            for call in dump_calls
+        ), run.summary()
+        assert "SPILL-MIDDLE-5927" in content, run.summary()
+    finally:
+        if run is not None:
+            for call in run.calls_for("Bash"):
+                for path_str in _SPILL_PATH_PATTERN.findall(call.result):
+                    Path(path_str).unlink(missing_ok=True)
 
 
 def _write_files(root: Path, files: dict[str, str]) -> None:

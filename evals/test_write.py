@@ -4,7 +4,9 @@ import pytest
 
 from evals.harness import EvalRun, ToolCallTrace, run_eval, snapshot_workspace
 from the_harness.config import Config
-from the_harness.tools import build_default_registry
+from the_harness.tools import ToolRegistry, build_default_registry
+from the_harness.tools.read import ReadTool
+from the_harness.tools.write import WriteTool
 
 pytestmark = pytest.mark.eval
 
@@ -93,7 +95,7 @@ def test_write_reads_and_updates_existing_file(tmp_path: Path, eval_config: Conf
         ),
         workspace_root=tmp_path,
         config=eval_config,
-        registry=build_default_registry(),
+        registry=ToolRegistry([ReadTool(), WriteTool()]),
     )
 
     read_calls = run.calls_for("Read")

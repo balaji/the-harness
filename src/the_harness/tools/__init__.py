@@ -1,6 +1,7 @@
 from openai.types.chat import ChatCompletionToolUnionParam
 
 from the_harness.tools.bash import BashTool
+from the_harness.tools.edit import EditTool
 from the_harness.tools.lsp import LSPDispatchTool
 from the_harness.tools.protocol import RiskTier, SubagentRunner, Tool, ToolContext
 from the_harness.tools.read import ReadTool
@@ -15,6 +16,7 @@ def build_default_registry() -> ToolRegistry:
         [
             ReadTool(),
             WriteTool(),
+            EditTool(),
             BashTool(),
             SkillTool(),
             LSPDispatchTool(),

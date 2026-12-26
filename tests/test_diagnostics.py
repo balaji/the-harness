@@ -240,7 +240,9 @@ class TestDiagnosticsInAgentLoop:
         with patch.object(app, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(side_effect=fake_create)
             result = app.the_loop(
-                argparse.Namespace(p="fix it"), config=config, lsp_tool_override=fake_lsp
+                argparse.Namespace(p="fix it", permission_mode="auto_edit"),
+                config=config,
+                lsp_tool_override=fake_lsp,
             )
 
         assert result == "fixed"

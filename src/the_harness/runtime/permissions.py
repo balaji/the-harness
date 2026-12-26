@@ -1,0 +1,297 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal
+
+from the_harness.runtime.guardrails import (
+    PathInspection,
+    compute_session_scope,
+    inspect_tool_paths,
+)
+from the_harness.tools.protocol import RiskTier, Tool, ToolContext
+
+PermissionAction = Literal["allow", "ask", "deny"]
+ApprovalAction = Literal["allow_once", "allow_session", "deny"]
+
+logger = logging.getLogger(__name__)
+
+
+class PermissionMode(StrEnum):
+    """Execution permission modes controlling automatic tool approval."""
+
+    plan = "plan"
+    ask = "ask"
+    auto_edit = "auto_edit"
+    full_auto = "full_auto"
+
+
+@dataclass(frozen=True)
+class ApprovalDecision:
+    """User or handler decision returned for a gated tool invocation."""
+
+    action: ApprovalAction
+    feedback: str | None = None
+
+    @classmethod
+    def allow_once(cls) -> ApprovalDecision:
+        """Approve this single invocation without caching."""
+        return cls(action="allow_once")
+
+    @classmethod
+    def allow_session(cls) -> ApprovalDecision:
+        """Approve this invocation and cache its scope for the current session."""
+        return cls(action="allow_session")
+
+    @classmethod
+    def deny(cls, feedback: str | None = None) -> ApprovalDecision:
+        """Deny this invocation with optional feedback passed back to the model."""
+        return cls(action="deny", feedback=feedback)
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    """Payload passed to an approval callback before running a gated tool call."""
+
+    tool_call_id: str
+    tool_name: str
+    arguments: str
+    parsed_args: dict[str, Any]
+    risk_tier: RiskTier
+    mode: PermissionMode
+    reason: str
+    is_sensitive: bool = False
+    is_external: bool = False
+    allow_session_allowed: bool = True
+    session_scope: str | None = None
+    target_paths: tuple[Path, ...] = ()
+
+
+ApprovalCallback = Callable[[ApprovalRequest], Awaitable[ApprovalDecision]]
+
+
+@dataclass(frozen=True)
+class PermissionEvaluation:
+    """Policy verdict produced before executing a validated tool call."""
+
+    action: PermissionAction
+    reason: str
+    is_sensitive: bool = False
+    is_external: bool = False
+    allow_session_allowed: bool = True
+    session_scope: str | None = None
+    target_paths: tuple[Path, ...] = ()
+
+
+class PermissionPolicy:
+    """Stateful permission policy enforcing modes, boundaries, and secret guardrails."""
+
+    def __init__(
+        self,
+        mode: PermissionMode | str = PermissionMode.ask,
+        approval_callback: ApprovalCallback | None = None,
+    ) -> None:
+        self._mode = PermissionMode(mode)
+        self._approval_callback = approval_callback
+        self._session_grants: set[str] = set()
+
+    @property
+    def mode(self) -> PermissionMode:
+        """Return the active permission mode."""
+        return self._mode
+
+    @mode.setter
+    def mode(self, value: PermissionMode | str) -> None:
+        """Update the active permission mode."""
+        self._mode = PermissionMode(value)
+
+    @property
+    def approval_callback(self) -> ApprovalCallback | None:
+        """Return the configured async approval callback, if any."""
+        return self._approval_callback
+
+    def evaluate(
+        self,
+        tool: Tool,
+        args: dict[str, Any],
+        ctx: ToolContext,
+    ) -> PermissionEvaluation:
+        """Evaluate whether ``tool`` with ``args`` should allow, ask, or deny."""
+        inspection = inspect_tool_paths(tool.name, args, ctx)
+        is_sensitive = bool(inspection.sensitive_paths)
+        is_external = bool(inspection.external_paths)
+        is_spill_exempt = tool.risk_tier == "read_only" and inspection.all_allowed_read_paths
+        effective_external = is_external and not is_spill_exempt
+        scope = compute_session_scope(tool.name, args, inspection)
+
+        if is_sensitive:
+            return self._evaluate_sensitive(tool, inspection, is_external)
+
+        if self._mode is PermissionMode.plan:
+            return self._evaluate_plan(tool, inspection, effective_external)
+
+        if self._mode is PermissionMode.full_auto:
+            return self._allow("Allowed by full_auto mode", inspection, effective_external, scope)
+
+        if tool.risk_tier == "read_only" and not effective_external:
+            reason = (
+                "Allowed session Bash spill file read"
+                if is_spill_exempt
+                else "Allowed workspace read-only tool"
+            )
+            return self._allow(reason, inspection, False, scope)
+
+        if (
+            self._mode is PermissionMode.auto_edit
+            and tool.risk_tier == "write"
+            and not effective_external
+        ):
+            return self._allow(
+                "Allowed workspace write in auto_edit mode", inspection, False, scope
+            )
+
+        if scope is not None and scope in self._session_grants:
+            return self._allow(
+                f"Allowed by session grant '{scope}'", inspection, effective_external, scope
+            )
+
+        return PermissionEvaluation(
+            action="ask",
+            reason=_ask_reason(tool, effective_external, inspection),
+            is_sensitive=False,
+            is_external=effective_external,
+            allow_session_allowed=scope is not None,
+            session_scope=scope,
+            target_paths=inspection.resolved_paths,
+        )
+
+    def record_session_grant(self, scope: str | None, *, is_sensitive: bool = False) -> bool:
+        """Cache ``scope`` for the session unless disabled or sensitive."""
+        if is_sensitive or not scope:
+            logger.debug(
+                "Skipping session grant (scope=%s, is_sensitive=%s)",
+                scope,
+                is_sensitive,
+            )
+            return False
+        self._session_grants.add(scope)
+        return True
+
+    def has_session_grant(self, scope: str) -> bool:
+        """Return ``True`` if ``scope`` has been granted for this session."""
+        return scope in self._session_grants
+
+    def clear_session_grants(self) -> None:
+        """Clear all session-scoped permission grants."""
+        self._session_grants.clear()
+
+    def _evaluate_sensitive(
+        self,
+        tool: Tool,
+        inspection: PathInspection,
+        is_external: bool,
+    ) -> PermissionEvaluation:
+        target_name = inspection.sensitive_paths[0].name
+        detail = f"Access to sensitive file '{target_name}' is protected"
+        if self._mode is PermissionMode.plan:
+            return PermissionEvaluation(
+                action="deny",
+                reason=format_plan_denial(tool.name, detail),
+                is_sensitive=True,
+                is_external=is_external,
+                allow_session_allowed=False,
+                session_scope=None,
+                target_paths=inspection.resolved_paths,
+            )
+        return PermissionEvaluation(
+            action="ask",
+            reason=f"{detail} and requires explicit per-call approval",
+            is_sensitive=True,
+            is_external=is_external,
+            allow_session_allowed=False,
+            session_scope=None,
+            target_paths=inspection.resolved_paths,
+        )
+
+    def _evaluate_plan(
+        self,
+        tool: Tool,
+        inspection: PathInspection,
+        effective_external: bool,
+    ) -> PermissionEvaluation:
+        if tool.risk_tier == "read_only" and not effective_external:
+            return self._allow(
+                "Allowed workspace read-only tool in plan mode",
+                inspection,
+                False,
+                tool.name,
+            )
+        detail = _plan_block_detail(tool, effective_external)
+        return PermissionEvaluation(
+            action="deny",
+            reason=format_plan_denial(tool.name, detail),
+            is_sensitive=False,
+            is_external=effective_external,
+            allow_session_allowed=False,
+            session_scope=None,
+            target_paths=inspection.resolved_paths,
+        )
+
+    @staticmethod
+    def _allow(
+        reason: str,
+        inspection: PathInspection,
+        is_external: bool,
+        scope: str | None,
+    ) -> PermissionEvaluation:
+        return PermissionEvaluation(
+            action="allow",
+            reason=reason,
+            is_sensitive=False,
+            is_external=is_external,
+            allow_session_allowed=scope is not None,
+            session_scope=scope,
+            target_paths=inspection.resolved_paths,
+        )
+
+
+def format_plan_denial(tool_name: str, detail: str) -> str:
+    """Format a hard-denial message for read-only Plan mode."""
+    return (
+        f"Error: Permission denied — currently in read-only Plan mode. "
+        f"{tool_name} is not allowed: {detail}."
+    )
+
+
+def format_fail_closed_denial(reason: str) -> str:
+    """Format a denial message when approval is required without a handler."""
+    return f"Error: Permission denied — {reason}, and no approval handler is configured."
+
+
+def format_user_denial(feedback: str | None) -> str:
+    """Format a denial message preserving any non-empty user feedback verbatim."""
+    if feedback is not None and feedback.strip():
+        return f"Error: Permission denied by user. Feedback: {feedback}"
+    return "Error: Permission denied by user."
+
+
+def _plan_block_detail(tool: Tool, effective_external: bool) -> str:
+    if effective_external:
+        return "paths outside the workspace root are blocked"
+    if tool.risk_tier == "write":
+        return "modifying files is blocked"
+    return "executing commands is blocked"
+
+
+def _ask_reason(tool: Tool, effective_external: bool, inspection: PathInspection) -> str:
+    if effective_external:
+        target = inspection.external_paths[0]
+        return f"{tool.name} targets path outside workspace root ({target})"
+    if tool.risk_tier == "write":
+        return f"{tool.name} modifies workspace files"
+    if tool.risk_tier == "execute":
+        return f"{tool.name} executes shell commands"
+    return f"{tool.name} requires approval"

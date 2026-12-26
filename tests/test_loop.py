@@ -71,7 +71,9 @@ class TestLoop:
         config = load_config(env={})
         with patch.object(app, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(side_effect=responses)
-            result = app.the_loop(argparse.Namespace(p="hi"), config=config)
+            result = app.the_loop(
+                argparse.Namespace(p="hi", permission_mode="full_auto"), config=config
+            )
 
         assert result == "done"
         captured = capsys.readouterr()

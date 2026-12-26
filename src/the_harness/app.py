@@ -16,6 +16,8 @@ from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
     AgentEvent,
     AgentLoop,
+    PermissionMode,
+    PermissionPolicy,
     TextDelta,
     ToolCallResult,
     ToolCallStart,
@@ -49,12 +51,14 @@ def the_loop(
     lsp_tool_override: LSPTool | None = None,
     workspace_root: Path | None = None,
     registry: ToolRegistry | None = None,
+    permission_policy: PermissionPolicy | None = None,
 ) -> str | None:
     """Run the headless CLI agent loop and stream events to stdout/stderr."""
     if not is_logging_configured():
         configure_logging()
     resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
     resolved_root = (workspace_root or Path.cwd()).resolve()
+    active_policy = _resolve_permission_policy(args, permission_policy)
     return asyncio.run(
         _run_cli_loop(
             prompt=args.p,
@@ -63,6 +67,7 @@ def the_loop(
             lsp_tool_override=lsp_tool_override,
             workspace_root=resolved_root,
             registry=registry,
+            permission_policy=active_policy,
         )
     )
 
@@ -74,11 +79,13 @@ def run_agent(
     lsp_tool_override: LSPTool | None = None,
     workspace_root: Path | None = None,
     registry: ToolRegistry | None = None,
+    permission_policy: PermissionPolicy | None = None,
 ) -> str | None:
     """Run ``AgentLoop`` synchronously over ``messages`` and return final content."""
     resolved_config = config or load_config()
     resolved_root = (workspace_root or Path.cwd()).resolve()
     active_registry = registry or _DEFAULT_REGISTRY
+    active_policy = permission_policy or PermissionPolicy(mode=PermissionMode.ask)
     session = (
         messages
         if isinstance(messages, Session)
@@ -92,6 +99,7 @@ def run_agent(
             lsp_tool_override=lsp_tool_override,
             workspace_root=resolved_root,
             registry=active_registry,
+            permission_policy=active_policy,
         )
     )
 
@@ -139,12 +147,14 @@ async def _run_cli_loop(
     lsp_tool_override: LSPTool | None,
     workspace_root: Path,
     registry: ToolRegistry | None,
+    permission_policy: PermissionPolicy,
 ) -> str | None:
     active_registry = registry or _DEFAULT_REGISTRY
     active_lsp = (
         lsp_tool_override if lsp_tool_override is not None else _get_lsp_tool(workspace_root)
     )
     client = _build_async_client(config)
+    allowed_read_paths: set[Path] = set()
     runner = _make_subagent_runner(
         client=client,
         max_turns=max_turns,
@@ -152,6 +162,8 @@ async def _run_cli_loop(
         lsp_tool=active_lsp,
         workspace_root=workspace_root,
         registry=active_registry,
+        permission_policy=permission_policy,
+        allowed_read_paths=allowed_read_paths,
     )
     raw_messages = await _initialize_messages_async(
         prompt,
@@ -160,13 +172,19 @@ async def _run_cli_loop(
         registry=active_registry,
     )
     session = _session_from_raw_messages(raw_messages, workspace_root)
-    ctx = ToolContext(workspace_root=workspace_root, lsp_tool=active_lsp, subagent_runner=runner)
+    ctx = ToolContext(
+        workspace_root=workspace_root,
+        lsp_tool=active_lsp,
+        subagent_runner=runner,
+        allowed_read_paths=allowed_read_paths,
+    )
     loop = AgentLoop(
         config=config,
         registry=active_registry,
         ctx=ctx,
         client=client,
         max_turns=max_turns,
+        permission_policy=permission_policy,
     )
     return await _consume_events(loop, session, stream_text=True)
 
@@ -179,11 +197,13 @@ async def _run_session_async(
     lsp_tool_override: LSPTool | None,
     workspace_root: Path,
     registry: ToolRegistry,
+    permission_policy: PermissionPolicy,
 ) -> str | None:
     active_lsp = (
         lsp_tool_override if lsp_tool_override is not None else _get_lsp_tool(workspace_root)
     )
     client = _build_async_client(config)
+    allowed_read_paths: set[Path] = set()
     runner = _make_subagent_runner(
         client=client,
         max_turns=max_turns,
@@ -191,14 +211,22 @@ async def _run_session_async(
         lsp_tool=active_lsp,
         workspace_root=workspace_root,
         registry=registry,
+        permission_policy=permission_policy,
+        allowed_read_paths=allowed_read_paths,
     )
-    ctx = ToolContext(workspace_root=workspace_root, lsp_tool=active_lsp, subagent_runner=runner)
+    ctx = ToolContext(
+        workspace_root=workspace_root,
+        lsp_tool=active_lsp,
+        subagent_runner=runner,
+        allowed_read_paths=allowed_read_paths,
+    )
     loop = AgentLoop(
         config=config,
         registry=registry,
         ctx=ctx,
         client=client,
         max_turns=max_turns,
+        permission_policy=permission_policy,
     )
     return await _consume_events(loop, session, stream_text=True)
 
@@ -262,7 +290,16 @@ def _make_subagent_runner(
     lsp_tool: LSPTool | None,
     workspace_root: Path,
     registry: ToolRegistry,
+    permission_policy: PermissionPolicy | None = None,
+    allowed_read_paths: set[Path] | None = None,
 ):
+    shared_policy = (
+        permission_policy
+        if permission_policy is not None
+        else PermissionPolicy(mode=PermissionMode.ask)
+    )
+    shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
+
     async def _runner(body: str) -> str | None:
         sub_session = _session_from_raw_messages(
             subagent_messages(body, workspace_root=workspace_root),
@@ -272,6 +309,7 @@ def _make_subagent_runner(
             workspace_root=workspace_root,
             lsp_tool=lsp_tool,
             subagent_runner=_runner,
+            allowed_read_paths=shared_read_paths,
         )
         sub_loop = AgentLoop(
             config=config,
@@ -279,10 +317,22 @@ def _make_subagent_runner(
             ctx=sub_ctx,
             client=client,
             max_turns=max_turns,
+            permission_policy=shared_policy,
         )
         return await _consume_events(sub_loop, sub_session)
 
     return _runner
+
+
+def _resolve_permission_policy(
+    args: Any,
+    permission_policy: PermissionPolicy | None,
+) -> PermissionPolicy:
+    if permission_policy is not None:
+        return permission_policy
+    raw_mode = getattr(args, "permission_mode", None)
+    mode = PermissionMode(raw_mode) if raw_mode is not None else PermissionMode.ask
+    return PermissionPolicy(mode=mode)
 
 
 def _build_async_client(config: Config) -> AsyncOpenAI:

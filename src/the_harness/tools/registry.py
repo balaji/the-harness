@@ -70,25 +70,38 @@ class ToolRegistry:
             for tool in self._tools.values()
         ]
 
-    async def dispatch(self, name: str, raw_arguments: str, ctx: ToolContext) -> str:
-        """Parse and validate JSON arguments, then execute the named tool."""
+    def prepare_call(
+        self, name: str, raw_arguments: str
+    ) -> tuple[Tool | None, dict[str, Any] | None, str | None]:
+        """Look up a tool, parse JSON arguments, and validate against its schema."""
         tool = self._tools.get(name)
         if tool is None:
-            return f"Error: unknown tool '{name}'"
+            return None, None, f"Error: unknown tool '{name}'"
 
         args, error = _parse_arguments(name, raw_arguments)
         if error is not None:
-            return error
+            return None, None, error
         assert args is not None
 
         validation_error = _validate_arguments(tool.parameters, args)
         if validation_error is not None:
-            return validation_error
+            return None, None, validation_error
+        return tool, args, None
 
+    async def execute_prepared(self, tool: Tool, args: dict[str, Any], ctx: ToolContext) -> str:
+        """Execute a validated tool with parsed arguments and runtime context."""
         try:
             return await tool.execute(args, ctx)
         except (StringRequiredException, MandatoryArgMissingException) as e:
             return f"{e}"
+
+    async def dispatch(self, name: str, raw_arguments: str, ctx: ToolContext) -> str:
+        """Parse and validate JSON arguments, then execute the named tool."""
+        tool, args, error = self.prepare_call(name, raw_arguments)
+        if error is not None:
+            return error
+        assert tool is not None and args is not None
+        return await self.execute_prepared(tool, args, ctx)
 
 
 def _parse_arguments(name: str, raw_arguments: str) -> tuple[dict[str, Any] | None, str | None]:

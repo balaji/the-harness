@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -7,6 +8,7 @@ from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
 from the_harness.config import Config, load_config
+from the_harness.logging import configure_logging, is_logging_configured
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.runtime import (
@@ -33,6 +35,7 @@ SUBAGENT_SYSTEM_PROMPT = (
     "agent as the result, so end with a concise, self-contained answer."
 )
 
+logger = logging.getLogger(__name__)
 _LSP_TOOL: LSPTool | None = None
 _LSP_INITIALIZED = False
 _DEFAULT_REGISTRY = build_default_registry()
@@ -47,6 +50,8 @@ def the_loop(
     registry: ToolRegistry | None = None,
 ) -> str | None:
     """Run the headless CLI agent loop and stream events to stdout/stderr."""
+    if not is_logging_configured():
+        configure_logging()
     resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
     resolved_root = (workspace_root or Path.cwd()).resolve()
     return asyncio.run(
@@ -186,7 +191,7 @@ async def _consume_events(
     last_text_char: str | None = None
     async for event in loop.run(session):
         if stream_text and isinstance(event, TextDelta):
-            print(event.delta, end="", flush=True)
+            _write_stdout(event.delta, flush=True)
             last_text_char = event.delta[-1] if event.delta else last_text_char
         elif (
             stream_text
@@ -194,26 +199,37 @@ async def _consume_events(
             and isinstance(event, (ToolCallStart, TurnComplete, TurnError))
         ):
             if last_text_char != "\n":
-                print(flush=True)
+                _write_stdout("\n", flush=True)
             last_text_char = None
         _render_cli_event(event)
         if isinstance(event, TurnComplete):
             final_content = event.content
     if stream_text and session.turn_usage:
-        print(format_usage_summary(session.usage), file=sys.stderr)
+        _write_stderr_line(format_usage_summary(session.usage))
     return final_content
 
 
 def _render_cli_event(event: AgentEvent) -> None:
     if isinstance(event, ToolCallStart):
         detail = truncate_output(event.arguments) if event.arguments else "(invalid arguments)"
-        print(f"[tool] {event.name} {detail}", file=sys.stderr)
+        _write_stderr_line(f"[tool] {event.name} {detail}")
     elif isinstance(event, ToolCallResult):
-        print(event.result, file=sys.stderr)
+        _write_stderr_line(event.result)
     elif isinstance(event, TurnError):
-        print(event.message, file=sys.stderr)
+        _write_stderr_line(event.message)
     elif isinstance(event, TurnComplete) and event.truncated:
-        print("[truncated: response reached max output length]", file=sys.stderr)
+        _write_stderr_line("[truncated: response reached max output length]")
+
+
+def _write_stdout(text: str, *, flush: bool = False) -> None:
+    sys.stdout.write(text)
+    if flush:
+        sys.stdout.flush()
+
+
+def _write_stderr_line(text: str) -> None:
+    sys.stderr.write(f"{text}\n")
+    sys.stderr.flush()
 
 
 def _make_subagent_runner(
@@ -266,9 +282,9 @@ def _get_lsp_tool(workspace_root: Path | None = None) -> LSPTool | None:
         lsp_client = LSPClient.from_environment()
         if lsp_client is not None:
             _LSP_TOOL = LSPTool(lsp_client, workspace_root=workspace_root)
-            print("LSP client connected", file=sys.stderr)
+            logger.info("LSP client connected")
     except (OSError, RuntimeError, ValueError, KeyError) as e:
-        print(f"Error initializing LSP client: {e}", file=sys.stderr)
+        logger.warning("Error initializing LSP client: %s", e)
     return _LSP_TOOL
 
 

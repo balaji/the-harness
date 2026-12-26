@@ -23,9 +23,10 @@ from the_harness.runtime import (
     TurnError,
     TurnStart,
 )
-from the_harness.session import Session, TokenUsage
+from the_harness.session import Message, Session, TokenUsage
 from the_harness.skills.skill import AsyncSubagentRunner
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
+from the_harness.tools.lsp import LSPTool
 
 DEFAULT_EVAL_MAX_TURNS = 10
 
@@ -73,6 +74,7 @@ class EvalRun:
     turns: int
     subagent_runs: tuple[SubagentTrace, ...] = ()
     initial_user_message: str | None = None
+    messages: tuple[Message, ...] = ()
 
     def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
         """Return all captured tool calls matching ``tool_name``."""
@@ -114,6 +116,7 @@ def run_eval(
     workspace_root: Path,
     config: Config,
     registry: ToolRegistry | None = None,
+    lsp_tool: LSPTool | None = None,
     max_turns: int = DEFAULT_EVAL_MAX_TURNS,
     system_prompt: str | None = None,
     enable_skills: bool = True,
@@ -125,6 +128,7 @@ def run_eval(
             workspace_root=workspace_root,
             config=config,
             registry=registry,
+            lsp_tool=lsp_tool,
             max_turns=max_turns,
             system_prompt=system_prompt,
             enable_skills=enable_skills,
@@ -138,6 +142,7 @@ async def _run_eval_async(
     workspace_root: Path,
     config: Config,
     registry: ToolRegistry | None,
+    lsp_tool: LSPTool | None,
     max_turns: int,
     system_prompt: str | None,
     enable_skills: bool,
@@ -171,14 +176,20 @@ async def _run_eval_async(
             (msg.content for msg in reversed(session.messages) if msg.role == "user"),
             None,
         )
-        ctx = ToolContext(workspace_root=resolved_root, subagent_runner=runner)
+        ctx = ToolContext(workspace_root=resolved_root, lsp_tool=lsp_tool, subagent_runner=runner)
         loop = AgentLoop(
             config=config, registry=active_registry, ctx=ctx, client=client, max_turns=max_turns
         )
         async for event in loop.run(session):
             events.append(event)
 
-    return _build_eval_run(events, session.usage, tuple(subagent_runs), initial_user_message)
+    return _build_eval_run(
+        events,
+        session.usage,
+        tuple(subagent_runs),
+        initial_user_message,
+        tuple(session.messages),
+    )
 
 
 async def _build_session(
@@ -253,6 +264,7 @@ def _build_eval_run(
     usage: TokenUsage,
     subagent_runs: tuple[SubagentTrace, ...] = (),
     initial_user_message: str | None = None,
+    messages: tuple[Message, ...] = (),
 ) -> EvalRun:
     tool_calls, final_content, finish_reason, error, turns = _collect_trace(events)
     return EvalRun(
@@ -265,6 +277,7 @@ def _build_eval_run(
         turns=turns,
         subagent_runs=subagent_runs,
         initial_user_message=initial_user_message,
+        messages=messages,
     )
 
 

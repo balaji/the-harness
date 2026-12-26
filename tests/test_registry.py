@@ -46,14 +46,16 @@ class TestToolRegistry:
     def test_default_registry_tools_and_risk_tiers(self) -> None:
         registry = build_default_registry()
         names = [tool.name for tool in registry]
-        assert names == ["Read", "Write", "Bash", "Skill", "LSP"]
-        assert len(registry) == 5
+        assert names == ["Read", "Write", "Edit", "Bash", "Skill", "LSP"]
+        assert len(registry) == 6
         assert "Read" in registry
+        assert "Edit" in registry
         assert "Missing" not in registry
 
         expected_tiers = {
             "Read": "read_only",
             "Write": "write",
+            "Edit": "write",
             "Bash": "execute",
             "Skill": "read_only",
             "LSP": "read_only",
@@ -87,6 +89,16 @@ class TestToolRegistry:
             registry.dispatch("Read", json.dumps({"file_path": "note.txt"}), ctx)
         )
         assert read_res == "hi"
+
+        edit_res = asyncio.run(
+            registry.dispatch(
+                "Edit",
+                json.dumps({"file_path": "note.txt", "old_string": "hi", "new_string": "hello"}),
+                ctx,
+            )
+        )
+        assert edit_res.startswith("Edited note.txt")
+        assert (tmp_path / "note.txt").read_text(encoding="utf-8") == "hello"
 
         bash_res = asyncio.run(registry.dispatch("Bash", json.dumps({"command": "pwd"}), ctx))
         assert Path(bash_res.strip()).resolve() == tmp_path.resolve()
@@ -128,6 +140,20 @@ class TestToolRegistry:
                         "filePath": "a.py",
                         "line": True,
                         "character": 1,
+                    }
+                ),
+                ctx,
+            )
+        )
+        assert "replace_all must be a boolean" in asyncio.run(
+            registry.dispatch(
+                "Edit",
+                json.dumps(
+                    {
+                        "file_path": "note.txt",
+                        "old_string": "a",
+                        "new_string": "b",
+                        "replace_all": "yes",
                     }
                 ),
                 ctx,

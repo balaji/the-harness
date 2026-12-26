@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from the_harness.utils.string_utils import validate_argument_names
+from the_harness.utils.text import validate_argument_names
 
 SubagentRunner = Callable[[str], str | None]
 AsyncSubagentRunner = Callable[[str], Awaitable[str | None]]

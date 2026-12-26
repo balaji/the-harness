@@ -4,6 +4,8 @@
 - After imports, class-level and file-level variables should be grouped at the top of the file.
 - Then comes the Magic methods, then public methods, then private.
 - Create public methods only when needed, default to private.
+- Keep `src/the_harness/utils/` strictly for domain-agnostic helpers shared across multiple packages; modules there must not import from other `the_harness.*` domain packages, and should be named by topic (e.g. `text.py`) rather than `*_utils.py`.
+- Keep domain-specific helpers inside their owning package with a descriptive module name (e.g. `loader.py`, `args.py`) rather than generic `util.py` / `helpers.py` files.
 
 ## Code Size & Modularity
 - Target files under 300 lines and functions/methods under 40 lines (excluding comments and blank lines).

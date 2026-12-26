@@ -7,7 +7,7 @@ from the_harness.tools.bash import BashTool
 from the_harness.tools.protocol import ToolContext
 from the_harness.tools.read import MAX_LINE_CHARS, ReadTool
 from the_harness.tools.write import WriteTool
-from the_harness.utils.string_utils import MAX_READ_BYTES, truncate_output
+from the_harness.utils.text import MAX_READ_BYTES, truncate_output
 
 
 class TestTools:

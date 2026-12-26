@@ -3,9 +3,9 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from the_harness.tools._gitignore import SKIPPED_DIRS
-from the_harness.utils.string_utils import truncate_output
+from the_harness.utils.text import truncate_output
 
+SKIPPED_DIRS: frozenset[str] = frozenset({".git", "node_modules", ".venv", "__pycache__"})
 DEFAULT_MAX_GLOB_RESULTS = 200
 DEFAULT_MAX_GREP_MATCHES = 200
 RG_TIMEOUT_SECONDS = 30.0

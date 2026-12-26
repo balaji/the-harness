@@ -5,7 +5,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from the_harness.utils.string_utils import truncate_output
+from the_harness.utils.text import truncate_output
 
 DIFF_CONTEXT_LINES = 3
 _HASH_CHUNK_BYTES = 65_536

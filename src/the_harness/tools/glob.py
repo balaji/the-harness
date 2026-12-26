@@ -3,7 +3,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar
 
 from the_harness.tools._gitignore import has_skipped_dir, walk_files_python
-from the_harness.tools._search_utils import (
+from the_harness.tools.protocol import RiskTier, ToolContext
+from the_harness.utils.search import (
     DEFAULT_MAX_GLOB_RESULTS,
     RgResolver,
     cap_lines,
@@ -16,8 +17,7 @@ from the_harness.tools._search_utils import (
     run_rg,
     strip_dot_slash,
 )
-from the_harness.tools.protocol import RiskTier, ToolContext
-from the_harness.utils.string_utils import MAX_OUTPUT_CHARS, optional_str, require_str
+from the_harness.utils.text import MAX_OUTPUT_CHARS, optional_str, require_str
 
 
 class GlobTool:

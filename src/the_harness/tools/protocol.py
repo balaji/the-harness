@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from the_harness.utils.file_utils import FileSnapshot
+from the_harness.utils.files import FileSnapshot
 
 if TYPE_CHECKING:
     from the_harness.tools.lsp import LSPTool

@@ -5,14 +5,14 @@ from typing import Any, ClassVar
 
 from the_harness.tools._grep_python import search_python
 from the_harness.tools._grep_rg import search_with_rg
-from the_harness.tools._search_utils import (
+from the_harness.tools.protocol import RiskTier, ToolContext
+from the_harness.utils.search import (
     DEFAULT_MAX_GREP_MATCHES,
     RgResolver,
     find_rg,
     resolve_search_root,
 )
-from the_harness.tools.protocol import RiskTier, ToolContext
-from the_harness.utils.string_utils import MAX_OUTPUT_CHARS, optional_str, require_str
+from the_harness.utils.text import MAX_OUTPUT_CHARS, optional_str, require_str
 
 _OUTPUT_MODES: frozenset[str] = frozenset({"files_with_matches", "content", "count"})
 

@@ -5,9 +5,9 @@ from typing import Any, ClassVar
 
 import pytest
 
+from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
-from the_harness.utils.skill_utils import identified_claude_skills
 
 
 class _EchoTool:

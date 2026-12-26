@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from the_harness.tools._search_utils import (
+from the_harness.utils.search import (
     cap_lines,
     matches_user_glob,
     rg_cwd_and_target_args,

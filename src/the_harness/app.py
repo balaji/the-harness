@@ -21,11 +21,11 @@ from the_harness.runtime import (
     format_usage_summary,
 )
 from the_harness.session import Message, MessageRole, Session, ToolCallRecord
+from the_harness.skills.loader import identified_claude_skills
 from the_harness.skills.skill import Skill
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
-from the_harness.utils.skill_utils import identified_claude_skills
-from the_harness.utils.string_utils import truncate_output
+from the_harness.utils.text import truncate_output
 
 SUBAGENT_SYSTEM_PROMPT = (
     "You are a subagent running a task on behalf of a parent agent. Complete the task "

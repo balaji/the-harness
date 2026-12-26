@@ -7,7 +7,7 @@ from typing import Any, cast
 from openai.types.chat import ChatCompletionToolUnionParam
 
 from the_harness.tools.protocol import Tool, ToolContext
-from the_harness.utils.string_utils import (
+from the_harness.utils.text import (
     MandatoryArgMissingException,
     StringRequiredException,
 )

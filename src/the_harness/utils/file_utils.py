@@ -2,13 +2,22 @@ import difflib
 import hashlib
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
-from the_harness.tools.protocol import FileSnapshot
 from the_harness.utils.string_utils import truncate_output
 
 DIFF_CONTEXT_LINES = 3
 _HASH_CHUNK_BYTES = 65_536
+
+
+@dataclass(frozen=True)
+class FileSnapshot:
+    """Recorded filesystem metadata and content hash for stale-read detection."""
+
+    mtime_ns: int
+    size: int
+    sha256: str
 
 
 def resolve_tool_path(file_path: str, workspace_root: Path) -> Path:

@@ -3,7 +3,8 @@ import stat
 from pathlib import Path
 from typing import Any, ClassVar
 
-from the_harness.tools.file_utils import (
+from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
+from the_harness.utils.file_utils import (
     atomic_write_text,
     build_unified_diff,
     capture_file_snapshot,
@@ -11,7 +12,6 @@ from the_harness.tools.file_utils import (
     resolve_tool_path,
     sha256_bytes,
 )
-from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
 from the_harness.utils.string_utils import require_str
 
 _MAX_REPORTED_MATCH_LINES = 10

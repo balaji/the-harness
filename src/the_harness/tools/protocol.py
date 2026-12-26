@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from the_harness.utils.file_utils import FileSnapshot
+
 if TYPE_CHECKING:
     from the_harness.tools.lsp import LSPTool
 
@@ -12,15 +14,6 @@ RiskTier = Literal["read_only", "write", "execute"]
 ToolOutputStream = Literal["stdout", "stderr"]
 ToolOutputCallback = Callable[[ToolOutputStream, str], Awaitable[None] | None]
 SubagentRunner = Callable[[str], Awaitable[str | None]]
-
-
-@dataclass(frozen=True)
-class FileSnapshot:
-    """Recorded filesystem metadata and content hash for stale-read detection."""
-
-    mtime_ns: int
-    size: int
-    sha256: str
 
 
 @dataclass

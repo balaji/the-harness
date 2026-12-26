@@ -212,7 +212,7 @@ class TestEditTool:
 
         target = tmp_path / "fail.txt"
         target.write_text("before\n", encoding="utf-8")
-        with patch("the_harness.tools.file_utils.os.replace", side_effect=OSError("disk full")):
+        with patch("the_harness.utils.file_utils.os.replace", side_effect=OSError("disk full")):
             err = asyncio.run(
                 EditTool().execute(
                     {"file_path": "fail.txt", "old_string": "before", "new_string": "after"},

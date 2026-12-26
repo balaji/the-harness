@@ -9,6 +9,8 @@ if TYPE_CHECKING:
     from the_harness.tools.lsp import LSPTool
 
 RiskTier = Literal["read_only", "write", "execute"]
+ToolOutputStream = Literal["stdout", "stderr"]
+ToolOutputCallback = Callable[[ToolOutputStream, str], Awaitable[None] | None]
 SubagentRunner = Callable[[str], Awaitable[str | None]]
 
 
@@ -19,6 +21,7 @@ class ToolContext:
     workspace_root: Path = field(default_factory=Path.cwd)
     lsp_tool: LSPTool | None = None
     subagent_runner: SubagentRunner | None = None
+    on_tool_output: ToolOutputCallback | None = None
 
 
 class Tool(Protocol):

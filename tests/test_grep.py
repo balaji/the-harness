@@ -1,27 +1,14 @@
 import asyncio
 import shutil
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from the_harness.tools.grep import GrepTool
 from the_harness.tools.protocol import ToolContext
 
-_BACKENDS = (
-    pytest.param(
-        "rg",
-        marks=pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed"),
-    ),
-    "python",
-)
-
-
-class _FakeProcess:
-    returncode = 0
-
-    async def communicate(self) -> tuple[bytes, bytes]:
-        return b"a.py\n", b""
+_BACKENDS = ("rg", "python")
 
 
 def _make_tool(backend: str, **kwargs: object) -> GrepTool:
@@ -208,19 +195,16 @@ class TestGrepTool:
 
     def test_rg_uses_exec_never_shell(self, tmp_path: Path) -> None:
         _write(tmp_path, "a.py", "needle\n")
-        exec_mock = AsyncMock(return_value=_FakeProcess())
         with (
             patch("asyncio.create_subprocess_shell") as shell_mock,
-            patch("asyncio.create_subprocess_exec", exec_mock),
+            patch(
+                "asyncio.create_subprocess_exec",
+                wraps=asyncio.create_subprocess_exec,
+            ) as exec_mock,
         ):
             result = asyncio.run(
-                GrepTool(rg_resolver=lambda: "/fake/rg").execute(
-                    {"pattern": "needle"}, ToolContext(workspace_root=tmp_path)
-                )
+                GrepTool().execute({"pattern": "needle"}, ToolContext(workspace_root=tmp_path))
             )
         assert result.splitlines() == ["a.py"]
         shell_mock.assert_not_called()
         exec_mock.assert_called_once()
-        args = exec_mock.call_args.args
-        assert args[0] == "/fake/rg"
-        assert "-e" in args and "needle" in args

@@ -46,16 +46,20 @@ class TestToolRegistry:
     def test_default_registry_tools_and_risk_tiers(self) -> None:
         registry = build_default_registry()
         names = [tool.name for tool in registry]
-        assert names == ["Read", "Write", "Edit", "Bash", "Skill", "LSP"]
-        assert len(registry) == 6
+        assert names == ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "Skill", "LSP"]
+        assert len(registry) == 8
         assert "Read" in registry
         assert "Edit" in registry
+        assert "Glob" in registry
+        assert "Grep" in registry
         assert "Missing" not in registry
 
         expected_tiers = {
             "Read": "read_only",
             "Write": "write",
             "Edit": "write",
+            "Glob": "read_only",
+            "Grep": "read_only",
             "Bash": "execute",
             "Skill": "read_only",
             "LSP": "read_only",
@@ -156,6 +160,28 @@ class TestToolRegistry:
                         "replace_all": "yes",
                     }
                 ),
+                ctx,
+            )
+        )
+        assert "argument pattern is not found" in asyncio.run(registry.dispatch("Glob", "{}", ctx))
+        assert "output_mode must be one of" in asyncio.run(
+            registry.dispatch(
+                "Grep",
+                json.dumps({"pattern": "foo", "output_mode": "invalid"}),
+                ctx,
+            )
+        )
+        assert "context must be a integer" in asyncio.run(
+            registry.dispatch(
+                "Grep",
+                json.dumps({"pattern": "foo", "context": True}),
+                ctx,
+            )
+        )
+        assert "case_insensitive must be a boolean" in asyncio.run(
+            registry.dispatch(
+                "Grep",
+                json.dumps({"pattern": "foo", "case_insensitive": "yes"}),
                 ctx,
             )
         )

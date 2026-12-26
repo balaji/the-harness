@@ -32,12 +32,11 @@ def _chunk(
 class TestLoop:
     def test_api_error_is_reported(
         self,
-        monkeypatch: pytest.MonkeyPatch,
+        mock_api_key: None,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
+        config = load_config(env={})
         with patch.object(app, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 side_effect=APIError(
@@ -55,7 +54,7 @@ class TestLoop:
 
     def test_tool_calls_are_logged(
         self,
-        monkeypatch: pytest.MonkeyPatch,
+        mock_api_key: None,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         tool_call = SimpleNamespace(
@@ -69,8 +68,7 @@ class TestLoop:
             _stream([_chunk(tool_calls=[tool_call], finish_reason="tool_calls")]),
             _stream([_chunk(content="do"), _chunk(content="ne", finish_reason="stop")]),
         ]
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
+        config = load_config(env={})
         with patch.object(app, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(side_effect=responses)
             result = app.the_loop(argparse.Namespace(p="hi"), config=config)
@@ -83,7 +81,7 @@ class TestLoop:
 
     def test_streams_text_deltas_incrementally(
         self,
-        monkeypatch: pytest.MonkeyPatch,
+        mock_api_key: None,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         chunks = [
@@ -91,8 +89,7 @@ class TestLoop:
             _chunk(content="two "),
             _chunk(content="three", finish_reason="stop"),
         ]
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-        config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
+        config = load_config(env={})
         with patch.object(app, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 return_value=_stream(chunks)

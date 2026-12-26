@@ -71,16 +71,13 @@ class TestSkillFork:
         assert "- helper: helps" in messages[1]["content"]
         assert messages[2]["content"] == "task"
 
-    def test_forked_skill_uses_agent_loop(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_forked_skill_uses_agent_loop(self, tmp_path: Path, mock_api_key: None) -> None:
         skill_dir = tmp_path / ".claude" / "skills" / "demo"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text(
             "---\nname: demo\ndescription: demo\ncontext: fork\n---\nsummarize\n",
             encoding="utf-8",
         )
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
         async def _stream():
             delta = SimpleNamespace(

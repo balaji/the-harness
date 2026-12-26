@@ -72,9 +72,7 @@ class TestSkillFork:
         assert "- helper: helps" in messages[1]["content"]
         assert messages[2]["content"] == "task"
 
-    def test_forked_skill_uses_agent_loop(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_forked_skill_uses_agent_loop(self, tmp_path: Path, mock_api_key: None) -> None:
         skill_dir = tmp_path / ".claude" / "skills" / "demo"
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text(
@@ -82,7 +80,6 @@ class TestSkillFork:
             encoding="utf-8",
         )
         done = ChatCompletionMessage(role="assistant", content="forked done")
-        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
         with patch.object(app, "AsyncOpenAI") as mock_client:
             create = AsyncMock(
                 return_value=SimpleNamespace(

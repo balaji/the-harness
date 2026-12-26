@@ -8,6 +8,11 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
+from the_harness.app import (
+    _initialize_messages_async,
+    _session_from_raw_messages,
+    subagent_messages,
+)
 from the_harness.config import Config
 from the_harness.runtime import (
     AgentEvent,
@@ -19,6 +24,7 @@ from the_harness.runtime import (
     TurnStart,
 )
 from the_harness.session import Message, Session, TokenUsage
+from the_harness.skills.skill import AsyncSubagentRunner
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
 
@@ -39,6 +45,23 @@ class ToolCallTrace:
 
 
 @dataclass(frozen=True)
+class SubagentTrace:
+    """Captured prompt, outcome, and tool trajectory for one subagent invocation."""
+
+    body: str
+    output: str | None
+    events: tuple[AgentEvent, ...]
+    tool_calls: tuple[ToolCallTrace, ...]
+    turns: int
+    error: TurnError | None
+    usage: TokenUsage
+
+    def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
+        """Return all captured subagent tool calls matching ``tool_name``."""
+        return [call for call in self.tool_calls if call.name == tool_name]
+
+
+@dataclass(frozen=True)
 class EvalRun:
     """Outcome, tool trajectory, and token usage from one eval execution."""
 
@@ -49,6 +72,8 @@ class EvalRun:
     error: TurnError | None
     usage: TokenUsage
     turns: int
+    subagent_runs: tuple[SubagentTrace, ...] = ()
+    initial_user_message: str | None = None
     messages: tuple[Message, ...] = ()
 
     def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
@@ -69,7 +94,7 @@ class EvalRun:
         tools = [f"{call.name}({call.arguments})" for call in self.tool_calls]
         return (
             f"turns={self.turns} finish_reason={self.finish_reason!r} "
-            f"error={self.error!r} tools={tools} "
+            f"error={self.error!r} tools={tools} subagents={len(self.subagent_runs)} "
             f"usage=(in={self.usage.input_tokens}, out={self.usage.output_tokens}) "
             f"final_content={self.final_content!r}"
         )
@@ -94,6 +119,7 @@ def run_eval(
     lsp_tool: LSPTool | None = None,
     max_turns: int = DEFAULT_EVAL_MAX_TURNS,
     system_prompt: str | None = None,
+    enable_skills: bool = True,
 ) -> EvalRun:
     """Execute ``AgentLoop`` synchronously for an eval case and capture its trace."""
     return asyncio.run(
@@ -105,6 +131,7 @@ def run_eval(
             lsp_tool=lsp_tool,
             max_turns=max_turns,
             system_prompt=system_prompt,
+            enable_skills=enable_skills,
         )
     )
 
@@ -118,38 +145,145 @@ async def _run_eval_async(
     lsp_tool: LSPTool | None,
     max_turns: int,
     system_prompt: str | None,
+    enable_skills: bool,
 ) -> EvalRun:
     resolved_root = workspace_root.resolve()
-    session = Session(workspace_root=resolved_root)
-    if system_prompt is not None:
-        session.add_system_message(system_prompt)
     active_registry = registry if registry is not None else build_default_registry()
-    ctx = ToolContext(workspace_root=resolved_root, lsp_tool=lsp_tool)
-
     events: list[AgentEvent] = []
+    subagent_runs: list[SubagentTrace] = []
+
     async with AsyncOpenAI(
         api_key=config.resolve_api_key(),
         base_url=config.base_url,
         timeout=config.request_timeout_seconds,
     ) as client:
-        loop = AgentLoop(
+        runner = _make_subagent_runner(
+            client=client,
+            max_turns=max_turns,
             config=config,
+            workspace_root=resolved_root,
             registry=active_registry,
-            ctx=ctx,
+            subagent_runs=subagent_runs,
+        )
+        session = await _build_session(
+            prompt=prompt,
+            workspace_root=resolved_root,
+            system_prompt=system_prompt,
+            enable_skills=enable_skills,
+            subagent_runner=runner,
+        )
+        initial_user_message = next(
+            (msg.content for msg in reversed(session.messages) if msg.role == "user"),
+            None,
+        )
+        ctx = ToolContext(workspace_root=resolved_root, lsp_tool=lsp_tool, subagent_runner=runner)
+        loop = AgentLoop(
+            config=config, registry=active_registry, ctx=ctx, client=client, max_turns=max_turns
+        )
+        async for event in loop.run(session):
+            events.append(event)
+
+    return _build_eval_run(
+        events,
+        session.usage,
+        tuple(subagent_runs),
+        initial_user_message,
+        tuple(session.messages),
+    )
+
+
+async def _build_session(
+    *,
+    prompt: str,
+    workspace_root: Path,
+    system_prompt: str | None,
+    enable_skills: bool,
+    subagent_runner: AsyncSubagentRunner,
+) -> Session:
+    if not enable_skills:
+        session = Session(workspace_root=workspace_root)
+        if system_prompt is not None:
+            session.add_system_message(system_prompt)
+        session.add_user_message(prompt)
+        return session
+
+    raw_messages = await _initialize_messages_async(
+        prompt,
+        workspace_root=workspace_root,
+        subagent_runner=subagent_runner,
+    )
+    if system_prompt is not None:
+        raw_messages = [{"role": "system", "content": system_prompt}, *raw_messages]
+    return _session_from_raw_messages(raw_messages, workspace_root)
+
+
+def _make_subagent_runner(
+    *,
+    client: AsyncOpenAI,
+    max_turns: int,
+    config: Config,
+    workspace_root: Path,
+    registry: ToolRegistry,
+    subagent_runs: list[SubagentTrace],
+) -> AsyncSubagentRunner:
+    async def _runner(body: str) -> str | None:
+        sub_session = _session_from_raw_messages(
+            subagent_messages(body, workspace_root=workspace_root),
+            workspace_root,
+        )
+        sub_ctx = ToolContext(workspace_root=workspace_root, subagent_runner=_runner)
+        sub_loop = AgentLoop(
+            config=config,
+            registry=registry,
+            ctx=sub_ctx,
             client=client,
             max_turns=max_turns,
         )
-        async for event in loop.run(session, prompt):
-            events.append(event)
+        sub_events: list[AgentEvent] = []
+        async for event in sub_loop.run(sub_session):
+            sub_events.append(event)
+        tool_calls, final_content, _, error, turns = _collect_trace(sub_events)
+        subagent_runs.append(
+            SubagentTrace(
+                body=body,
+                output=final_content,
+                events=tuple(sub_events),
+                tool_calls=tool_calls,
+                turns=turns,
+                error=error,
+                usage=sub_session.usage,
+            )
+        )
+        return final_content
 
-    return _build_eval_run(events, session.usage, tuple(session.messages))
+    return _runner
 
 
 def _build_eval_run(
     events: list[AgentEvent],
     usage: TokenUsage,
+    subagent_runs: tuple[SubagentTrace, ...] = (),
+    initial_user_message: str | None = None,
     messages: tuple[Message, ...] = (),
 ) -> EvalRun:
+    tool_calls, final_content, finish_reason, error, turns = _collect_trace(events)
+    return EvalRun(
+        events=tuple(events),
+        tool_calls=tool_calls,
+        final_content=final_content,
+        finish_reason=finish_reason,
+        error=error,
+        usage=usage,
+        turns=turns,
+        subagent_runs=subagent_runs,
+        initial_user_message=initial_user_message,
+        messages=messages,
+    )
+
+
+def _collect_trace(
+    events: list[AgentEvent],
+) -> tuple[tuple[ToolCallTrace, ...], str | None, str | None, TurnError | None, int]:
     pending: dict[str, ToolCallStart] = {}
     tool_calls: list[ToolCallTrace] = []
     final_content: str | None = None
@@ -182,16 +316,7 @@ def _build_eval_run(
         elif isinstance(event, TurnError):
             error = event
 
-    return EvalRun(
-        events=tuple(events),
-        tool_calls=tuple(tool_calls),
-        final_content=final_content,
-        finish_reason=finish_reason,
-        error=error,
-        usage=usage,
-        turns=turns,
-        messages=messages,
-    )
+    return tuple(tool_calls), final_content, finish_reason, error, turns
 
 
 def _parse_json_dict(raw: str) -> dict[str, Any] | None:

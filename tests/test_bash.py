@@ -232,7 +232,9 @@ class TestBashOutputAndSchema:
                     {"file_path": str(spill_path)}, ToolContext(workspace_root=tmp_path)
                 )
             )
-            assert read_result.startswith("H" * 100) and "T" * 100 in read_result
+            assert read_result.startswith("1\t" + "H" * 100)
+            assert f"2\t{marker}" in read_result
+            assert "3\t" + "T" * 100 in read_result
         finally:
             if spill_path is not None:
                 spill_path.unlink(missing_ok=True)

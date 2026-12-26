@@ -8,6 +8,8 @@ from unittest.mock import patch
 from the_harness.tools.edit import EditTool
 from the_harness.tools.lsp import LSPTool
 from the_harness.tools.protocol import ToolContext
+from the_harness.tools.read import ReadTool
+from the_harness.tools.write import WriteTool
 
 
 class _FakeLSPClient:
@@ -210,7 +212,7 @@ class TestEditTool:
 
         target = tmp_path / "fail.txt"
         target.write_text("before\n", encoding="utf-8")
-        with patch("the_harness.tools.edit.os.replace", side_effect=OSError("disk full")):
+        with patch("the_harness.tools._file_utils.os.replace", side_effect=OSError("disk full")):
             err = asyncio.run(
                 EditTool().execute(
                     {"file_path": "fail.txt", "old_string": "before", "new_string": "after"},
@@ -299,3 +301,36 @@ class TestEditTool:
         ]
         assert client.notifications_sent[0][1]["textDocument"]["text"] == "value = 2\n"
         assert client.notifications_sent[1][1]["contentChanges"] == [{"text": "value = 3\n"}]
+
+    def test_stale_read_rejection_and_snapshot_update(self, tmp_path: Path) -> None:
+        target = tmp_path / "shared.py"
+        target.write_text("value = 1\n", encoding="utf-8")
+        ctx = ToolContext(workspace_root=tmp_path)
+
+        asyncio.run(ReadTool().execute({"file_path": "shared.py"}, ctx))
+        target.write_text("value = 2\n", encoding="utf-8")
+
+        stale = asyncio.run(
+            EditTool().execute(
+                {"file_path": "shared.py", "old_string": "value = 2", "new_string": "value = 3"},
+                ctx,
+            )
+        )
+        assert stale.startswith("Error:")
+        assert "modified on disk" in stale
+        assert target.read_text(encoding="utf-8") == "value = 2\n"
+
+        asyncio.run(ReadTool().execute({"file_path": "shared.py"}, ctx))
+        edited = asyncio.run(
+            EditTool().execute(
+                {"file_path": "shared.py", "old_string": "value = 2", "new_string": "value = 3"},
+                ctx,
+            )
+        )
+        assert edited.startswith("Edited shared.py\n")
+
+        written = asyncio.run(
+            WriteTool().execute({"file_path": "shared.py", "content": "value = 4\n"}, ctx)
+        )
+        assert written.startswith("Updated shared.py\n")
+        assert target.read_text(encoding="utf-8") == "value = 4\n"

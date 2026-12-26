@@ -26,7 +26,8 @@ class TestDispatch:
             "Write",
             json.dumps({"file_path": str(path), "content": ""}),
         )
-        assert "Wrote 0 characters" in result
+        assert "Created " in result
+        assert "(0 characters, 0 lines)" in result
         assert path.read_text(encoding="utf-8") == ""
 
     def test_unknown_tool(self) -> None:

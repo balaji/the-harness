@@ -5,7 +5,6 @@ from urllib.parse import unquote, urlparse
 
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.tools.protocol import RiskTier, ToolContext
-from the_harness.tools.read import read_file
 from the_harness.utils.string_utils import require_str
 
 
@@ -141,7 +140,7 @@ class LSPTool:
             "textDocument/didChange",
             {
                 "textDocument": {"uri": uri, "version": version},
-                "contentChanges": [{"text": read_file(str(file_path))}],
+                "contentChanges": [{"text": _read_document_text(file_path)}],
             },
         )
         self.opened[uri] = version
@@ -198,7 +197,7 @@ class LSPTool:
                     "uri": file_path.as_uri(),
                     "languageId": lang,
                     "version": 1,
-                    "text": read_file(str(file_path)),
+                    "text": _read_document_text(file_path),
                 }
             },
         )
@@ -255,3 +254,10 @@ class LSPTool:
 
     def _uri_to_path(self, uri: str) -> str:
         return os.path.relpath(unquote(urlparse(uri).path), start=self.workspace_root)
+
+
+def _read_document_text(file_path: Path) -> str:
+    try:
+        return file_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""

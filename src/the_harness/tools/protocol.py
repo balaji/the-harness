@@ -14,6 +14,15 @@ ToolOutputCallback = Callable[[ToolOutputStream, str], Awaitable[None] | None]
 SubagentRunner = Callable[[str], Awaitable[str | None]]
 
 
+@dataclass(frozen=True)
+class FileSnapshot:
+    """Recorded filesystem metadata and content hash for stale-read detection."""
+
+    mtime_ns: int
+    size: int
+    sha256: str
+
+
 @dataclass
 class ToolContext:
     """Runtime dependencies passed to every tool execution."""
@@ -22,6 +31,7 @@ class ToolContext:
     lsp_tool: LSPTool | None = None
     subagent_runner: SubagentRunner | None = None
     on_tool_output: ToolOutputCallback | None = None
+    file_snapshots: dict[Path, FileSnapshot] = field(default_factory=dict)
 
 
 class Tool(Protocol):

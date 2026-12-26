@@ -5,7 +5,7 @@ from pathlib import Path
 
 from the_harness.tools.bash import BashTool
 from the_harness.tools.protocol import ToolContext
-from the_harness.tools.read import ReadTool
+from the_harness.tools.read import MAX_LINE_CHARS, ReadTool
 from the_harness.tools.write import WriteTool
 from the_harness.utils.string_utils import MAX_READ_BYTES, truncate_output
 
@@ -49,17 +49,14 @@ class TestTools:
         result = asyncio.run(
             ReadTool().execute({"file_path": str(path)}, ToolContext(workspace_root=tmp_path))
         )
-        assert result.startswith("a" * 10_000)
-        assert f"file truncated after {MAX_READ_BYTES} bytes" in result
-        assert "more chars" in result
-        assert len(result) < 21_000
+        assert result == f"1\t{'a' * MAX_LINE_CHARS} ... [line truncated]"
 
     def test_write_creates_parent_and_round_trips(self, tmp_path: Path) -> None:
         path = tmp_path / "nested" / "note.txt"
         ctx = ToolContext(workspace_root=tmp_path)
         result = asyncio.run(WriteTool().execute({"file_path": str(path), "content": "hello"}, ctx))
-        assert "Wrote 5 characters" in result
-        assert asyncio.run(ReadTool().execute({"file_path": str(path)}, ctx)) == "hello"
+        assert "Created nested/note.txt (5 characters, 1 line)" in result
+        assert asyncio.run(ReadTool().execute({"file_path": str(path)}, ctx)) == "1\thello"
 
     def test_write_rejects_empty_file_path(self) -> None:
         result = asyncio.run(WriteTool().execute({"file_path": "", "content": "hi"}, ToolContext()))

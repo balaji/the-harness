@@ -1,16 +1,20 @@
 import asyncio
-import difflib
-import os
 import stat
-import tempfile
 from pathlib import Path
 from typing import Any, ClassVar
 
-from the_harness.tools.protocol import RiskTier, ToolContext
-from the_harness.utils.string_utils import require_str, truncate_output
+from the_harness.tools._file_utils import (
+    atomic_write_text,
+    build_unified_diff,
+    capture_file_snapshot,
+    display_path,
+    resolve_tool_path,
+    sha256_bytes,
+)
+from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
+from the_harness.utils.string_utils import require_str
 
 _MAX_REPORTED_MATCH_LINES = 10
-_DIFF_CONTEXT_LINES = 3
 
 
 class EditTool:
@@ -56,23 +60,28 @@ class EditTool:
         file_path = require_str(args, "file_path")
         old_string = require_str(args, "old_string")
         new_string = require_str(args, "new_string")
-        raw_replace_all = args.get("replace_all", False)
-        if raw_replace_all is None:
-            replace_all = False
-        elif isinstance(raw_replace_all, bool):
-            replace_all = raw_replace_all
-        else:
-            return "Error: replace_all must be a boolean"
+        replace_all, bool_error = _parse_replace_all(args)
+        if bool_error is not None:
+            return bool_error
 
         validation_error = _validate_edit_inputs(file_path, old_string, new_string)
         if validation_error is not None:
             return validation_error
 
-        target = (ctx.workspace_root / Path(file_path).expanduser()).resolve()
-        display_path = _display_path(target, ctx.workspace_root)
-        result, changed = await asyncio.to_thread(
-            self._apply_edit, target, display_path, old_string, new_string, replace_all
+        target = resolve_tool_path(file_path, ctx.workspace_root)
+        display = display_path(target, ctx.workspace_root)
+        recorded_snapshot = ctx.file_snapshots.get(target)
+        result, changed, new_snapshot = await asyncio.to_thread(
+            self._apply_edit,
+            target,
+            display,
+            old_string,
+            new_string,
+            replace_all,
+            recorded_snapshot,
         )
+        if new_snapshot is not None:
+            ctx.file_snapshots[target] = new_snapshot
         if changed and ctx.lsp_tool is not None:
             ctx.lsp_tool.notify_document_change(str(target))
         return result
@@ -80,27 +89,28 @@ class EditTool:
     def _apply_edit(
         self,
         target: Path,
-        display_path: str,
+        display: str,
         old_string: str,
         new_string: str,
         replace_all: bool,
-    ) -> tuple[str, bool]:
+        recorded_snapshot: FileSnapshot | None,
+    ) -> tuple[str, bool, FileSnapshot | None]:
         if not target.exists():
-            return f"Error: file not found: {display_path}. Use Write to create new files.", False
+            return f"Error: file not found: {display}. Use Write to create new files.", False, None
         if target.is_dir():
-            return f"Error: path is a directory, not a file: {display_path}", False
+            return f"Error: path is a directory, not a file: {display}", False, None
 
-        content, mode, read_error = _read_file_and_mode(target, display_path)
+        content, mode, read_error = _read_checked_content(target, display, recorded_snapshot)
         if read_error is not None:
-            return read_error, False
+            return read_error, False, None
         assert content is not None and mode is not None
 
         effective_old, effective_new = _resolve_match_strings(content, old_string, new_string)
         count = content.count(effective_old)
         if count == 0:
-            return _format_no_match_error(content, effective_old, display_path), False
+            return _format_no_match_error(content, effective_old, display), False, None
         if count > 1 and not replace_all:
-            return _format_ambiguous_error(content, effective_old, count, display_path), False
+            return _format_ambiguous_error(content, effective_old, count, display), False, None
 
         updated = (
             content.replace(effective_old, effective_new)
@@ -108,11 +118,22 @@ class EditTool:
             else content.replace(effective_old, effective_new, 1)
         )
         try:
-            _atomic_write_text(target, updated, mode)
-        except OSError as e:
-            return f"Error: failed writing file {display_path}: {e}", False
+            atomic_write_text(target, updated, mode)
+            new_snapshot = capture_file_snapshot(target, updated.encode("utf-8"))
+        except OSError as exc:
+            return f"Error: failed writing file {display}: {exc}", False, None
 
-        return _build_unified_diff(content, updated, display_path, count, replace_all), True
+        header = _edit_header(display, count, replace_all)
+        return build_unified_diff(content, updated, display, header), True, new_snapshot
+
+
+def _parse_replace_all(args: dict[str, Any]) -> tuple[bool, str | None]:
+    raw_replace_all = args.get("replace_all", False)
+    if raw_replace_all is None:
+        return False, None
+    if isinstance(raw_replace_all, bool):
+        return raw_replace_all, None
+    return False, "Error: replace_all must be a boolean"
 
 
 def _validate_edit_inputs(file_path: str, old_string: str, new_string: str) -> str | None:
@@ -125,25 +146,31 @@ def _validate_edit_inputs(file_path: str, old_string: str, new_string: str) -> s
     return None
 
 
-def _display_path(target: Path, workspace_root: Path) -> str:
-    try:
-        return target.relative_to(workspace_root.resolve()).as_posix()
-    except ValueError:
-        return str(target)
-
-
-def _read_file_and_mode(
-    target: Path, display_path: str
+def _read_checked_content(
+    target: Path,
+    display: str,
+    recorded_snapshot: FileSnapshot | None,
 ) -> tuple[str | None, int | None, str | None]:
     try:
         mode = stat.S_IMODE(target.stat().st_mode)
-        with open(target, "r", encoding="utf-8", newline="") as f:
-            content = f.read()
-        return content, mode, None
+        raw = target.read_bytes()
+    except OSError as exc:
+        return None, None, f"Error: failed reading file {display}: {exc}"
+
+    if recorded_snapshot is not None and sha256_bytes(raw) != recorded_snapshot.sha256:
+        return (
+            None,
+            None,
+            (
+                f"Error: {display} has been modified on disk since it was last read. "
+                "Read the file again before editing."
+            ),
+        )
+
+    try:
+        return raw.decode("utf-8"), mode, None
     except UnicodeDecodeError:
-        return None, None, f"Error: cannot edit non-UTF-8 or binary file: {display_path}"
-    except OSError as e:
-        return None, None, f"Error: failed reading file {display_path}: {e}"
+        return None, None, f"Error: cannot edit non-UTF-8 or binary file: {display}"
 
 
 def _detect_line_ending(content: str) -> str:
@@ -177,86 +204,34 @@ def _find_match_lines(
     return lines
 
 
-def _format_no_match_error(content: str, old_string: str, display_path: str) -> str:
+def _format_no_match_error(content: str, old_string: str, display: str) -> str:
     stripped = old_string.strip()
     if stripped and stripped in content:
         return (
-            f"Error: old_string was not found in {display_path}, though a match exists with "
+            f"Error: old_string was not found in {display}, though a match exists with "
             "different surrounding whitespace or indentation. Read the file to copy the exact "
             "whitespace."
         )
     return (
-        f"Error: old_string was not found in {display_path}. "
+        f"Error: old_string was not found in {display}. "
         "Read the file to verify the exact text and indentation."
     )
 
 
-def _format_ambiguous_error(content: str, old_string: str, count: int, display_path: str) -> str:
+def _format_ambiguous_error(content: str, old_string: str, count: int, display: str) -> str:
     line_numbers = _find_match_lines(content, old_string)
     lines_text = ", ".join(str(line) for line in line_numbers)
     if count > len(line_numbers):
         lines_text = f"{lines_text}, ..."
     return (
-        f"Error: old_string matched {count} times in {display_path} (lines {lines_text}). "
+        f"Error: old_string matched {count} times in {display} (lines {lines_text}). "
         "Include more surrounding context in old_string to make it unique, or set "
         "replace_all=True."
     )
 
 
-def _atomic_write_text(target: Path, content: str, mode: int) -> None:
-    tmp_path: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="",
-            dir=target.parent,
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp_path = tmp.name
-            tmp.write(content)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, target)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-
-
-def _build_unified_diff(
-    old_text: str,
-    new_text: str,
-    display_path: str,
-    count: int,
-    replace_all: bool,
-) -> str:
-    diff_lines = difflib.unified_diff(
-        old_text.splitlines(keepends=True),
-        new_text.splitlines(keepends=True),
-        fromfile=f"a/{display_path}",
-        tofile=f"b/{display_path}",
-        n=_DIFF_CONTEXT_LINES,
-    )
-    normalized: list[str] = []
-    for line in diff_lines:
-        if line.endswith("\r\n"):
-            normalized.append(line[:-2] + "\n")
-        elif line.endswith("\n"):
-            normalized.append(line)
-        else:
-            normalized.append(f"{line}\n\\ No newline at end of file\n")
-
+def _edit_header(display: str, count: int, replace_all: bool) -> str:
     if replace_all:
         noun = "occurrence" if count == 1 else "occurrences"
-        header = f"Edited {display_path} (replaced {count} {noun})"
-    else:
-        header = f"Edited {display_path}"
-    body = "".join(normalized).rstrip("\n")
-    return truncate_output(f"{header}\n{body}" if body else header)
+        return f"Edited {display} (replaced {count} {noun})"
+    return f"Edited {display}"

@@ -12,5 +12,19 @@
         ]
       }
     ]
+  },
+  "vulture": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd .. && uv run vulture src tests evals --min-confidence 100 >&2; echo '{}'",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
   }
 }

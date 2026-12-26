@@ -14,6 +14,7 @@ from the_harness.app import (
     subagent_messages,
 )
 from the_harness.config import Config
+from the_harness.prompt import build_system_prompt
 from the_harness.runtime import (
     AgentEvent,
     AgentLoop,
@@ -122,6 +123,8 @@ def run_eval(
     max_turns: int = DEFAULT_EVAL_MAX_TURNS,
     system_prompt: str | None = None,
     enable_skills: bool = True,
+    user_config_dir: Path | None = None,
+    include_user_global: bool = False,
 ) -> EvalRun:
     """Execute ``AgentLoop`` synchronously for an eval case and capture its trace."""
     return asyncio.run(
@@ -134,6 +137,8 @@ def run_eval(
             max_turns=max_turns,
             system_prompt=system_prompt,
             enable_skills=enable_skills,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
         )
     )
 
@@ -148,6 +153,8 @@ async def _run_eval_async(
     max_turns: int,
     system_prompt: str | None,
     enable_skills: bool,
+    user_config_dir: Path | None,
+    include_user_global: bool,
 ) -> EvalRun:
     resolved_root = workspace_root.resolve()
     active_registry = registry if registry is not None else build_default_registry()
@@ -171,9 +178,12 @@ async def _run_eval_async(
         session = await _build_session(
             prompt=prompt,
             workspace_root=resolved_root,
+            registry=active_registry,
             system_prompt=system_prompt,
             enable_skills=enable_skills,
             subagent_runner=runner,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
         )
         initial_user_message = next(
             (msg.content for msg in reversed(session.messages) if msg.role == "user"),
@@ -200,14 +210,26 @@ async def _build_session(
     *,
     prompt: str,
     workspace_root: Path,
+    registry: ToolRegistry,
     system_prompt: str | None,
     enable_skills: bool,
     subagent_runner: AsyncSubagentRunner,
+    user_config_dir: Path | None = None,
+    include_user_global: bool = False,
 ) -> Session:
     if not enable_skills:
         session = Session(workspace_root=workspace_root)
-        if system_prompt is not None:
-            session.add_system_message(system_prompt)
+        active_prompt = (
+            system_prompt
+            if system_prompt is not None
+            else build_system_prompt(
+                workspace_root=workspace_root,
+                registry=registry,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+            ).render()
+        )
+        session.add_system_message(active_prompt)
         session.add_user_message(prompt)
         return session
 
@@ -215,9 +237,11 @@ async def _build_session(
         prompt,
         workspace_root=workspace_root,
         subagent_runner=subagent_runner,
+        registry=registry,
+        system_prompt=system_prompt,
+        user_config_dir=user_config_dir,
+        include_user_global=include_user_global,
     )
-    if system_prompt is not None:
-        raw_messages = [{"role": "system", "content": system_prompt}, *raw_messages]
     return _session_from_raw_messages(raw_messages, workspace_root)
 
 

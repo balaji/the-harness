@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from the_harness.prompt.environment import find_git_root
+from the_harness.utils.git import resolve_effective_git_root
 
 INSTRUCTION_FILENAMES: tuple[str, ...] = ("AGENTS.md", "CLAUDE.md")
 DEFAULT_MAX_FILE_CHARS = 16_000
@@ -55,7 +55,7 @@ def load_instructions(
     """Discover and load instruction files in outermost-to-innermost precedence order."""
     _validate_limits(max_file_chars, max_total_chars)
     resolved_workspace = (workspace_root or Path.cwd()).resolve()
-    effective_git_root = _resolve_effective_git_root(
+    effective_git_root = resolve_effective_git_root(
         resolved_workspace, git_root=git_root, resolve_git_root=resolve_git_root
     )
     candidates = _candidate_directories(
@@ -72,19 +72,6 @@ def _validate_limits(max_file_chars: int, max_total_chars: int) -> None:
         raise ValueError(f"max_file_chars must be positive, got {max_file_chars}")
     if max_total_chars <= 0:
         raise ValueError(f"max_total_chars must be positive, got {max_total_chars}")
-
-
-def _resolve_effective_git_root(
-    workspace_root: Path,
-    *,
-    git_root: Path | None,
-    resolve_git_root: bool,
-) -> Path | None:
-    if git_root is not None:
-        return git_root.resolve()
-    if resolve_git_root:
-        return find_git_root(workspace_root)
-    return None
 
 
 def _candidate_directories(

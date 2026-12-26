@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -5,8 +6,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from the_harness import app
+from the_harness.config import load_config
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.skills.skill import Skill
+from the_harness.tools.protocol import ToolContext
 
 
 class TestSkillFork:
@@ -91,7 +94,18 @@ class TestSkillFork:
         with patch.object(app, "AsyncOpenAI") as mock_client:
             create = AsyncMock(return_value=_stream())
             mock_client.return_value.chat.completions.create = create
-            result = app._execute_tool("Skill", '{"name": "demo"}', workspace_root=tmp_path)
+            config = load_config()
+            client = app._build_async_client(config)
+            runner = app._make_subagent_runner(
+                client=client,
+                max_turns=app.DEFAULT_MAX_TURNS,
+                config=config,
+                lsp_tool=None,
+                workspace_root=tmp_path,
+                registry=app._DEFAULT_REGISTRY,
+            )
+            ctx = ToolContext(workspace_root=tmp_path, subagent_runner=runner)
+            result = asyncio.run(app._DEFAULT_REGISTRY.dispatch("Skill", '{"name": "demo"}', ctx))
 
         assert result == "forked done"
         messages = create.call_args.kwargs["messages"]

@@ -359,35 +359,6 @@ def _session_from_raw_messages(
     return session
 
 
-def _execute_tool(
-    name: str,
-    raw_arguments: str,
-    active_lsp: LSPTool | None = None,
-    workspace_root: Path | None = None,
-) -> str:
-    resolved_root = (workspace_root or Path.cwd()).resolve()
-
-    async def _lazy_runner(body: str) -> str | None:
-        config = load_config()
-        client = _build_async_client(config)
-        runner = _make_subagent_runner(
-            client=client,
-            max_turns=DEFAULT_MAX_TURNS,
-            config=config,
-            lsp_tool=active_lsp,
-            workspace_root=resolved_root,
-            registry=_DEFAULT_REGISTRY,
-        )
-        return await runner(body)
-
-    ctx = ToolContext(
-        workspace_root=resolved_root,
-        lsp_tool=active_lsp,
-        subagent_runner=_lazy_runner,
-    )
-    return asyncio.run(_DEFAULT_REGISTRY.dispatch(name, raw_arguments, ctx))
-
-
 def _load_skills(workspace_root: Path | None) -> dict[str, Skill]:
     return (
         identified_claude_skills()
@@ -424,37 +395,6 @@ def _build_system_messages(
         include_user_global=include_user_global,
     )
     return [{"role": "system", "content": assembled.render()}]
-
-
-def _initialize_messages(
-    content: str,
-    workspace_root: Path | None = None,
-    subagent_runner: Any = None,
-    *,
-    registry: ToolRegistry | None = None,
-    system_prompt: str | None = None,
-    user_config_dir: Path | None = None,
-    include_user_global: bool = True,
-) -> list[ChatCompletionMessageParam]:
-    skills = _load_skills(workspace_root)
-    system_messages = _build_system_messages(
-        workspace_root=workspace_root,
-        registry=registry,
-        skills=skills,
-        system_prompt=system_prompt,
-        user_config_dir=user_config_dir,
-        include_user_global=include_user_global,
-    )
-    if skills:
-        slash_commands = slash_commands_in_prompt(content, skills)
-        if slash_commands:
-            skill_details = [
-                skills[cmd].skill_details(args, subagent_runner=subagent_runner)
-                for cmd, args in slash_commands.items()
-            ]
-            return system_messages + [{"role": "user", "content": "\n".join(skill_details)}]
-
-    return system_messages + [{"role": "user", "content": content}]
 
 
 async def _initialize_messages_async(

@@ -121,6 +121,12 @@ class TestToolRegistry:
         assert "file_path must be a string" in asyncio.run(
             registry.dispatch("Read", '{"file_path": 1}', ctx)
         )
+        assert "content must be a string" in asyncio.run(
+            registry.dispatch("Write", '{"file_path": "a", "content": 1}', ctx)
+        )
+        assert "command must be a string" in asyncio.run(
+            registry.dispatch("Bash", '{"command": 1}', ctx)
+        )
         assert "operation must be one of" in asyncio.run(
             registry.dispatch(
                 "LSP",
@@ -185,6 +191,21 @@ class TestToolRegistry:
                 ctx,
             )
         )
+
+    def test_write_allows_empty_content(self, tmp_path: Path) -> None:
+        registry = build_default_registry()
+        ctx = ToolContext(workspace_root=tmp_path)
+        path = tmp_path / "empty.txt"
+        result = asyncio.run(
+            registry.dispatch(
+                "Write",
+                json.dumps({"file_path": str(path), "content": ""}),
+                ctx,
+            )
+        )
+        assert "Created " in result
+        assert "(0 characters, 0 lines)" in result
+        assert path.read_text(encoding="utf-8") == ""
 
     def test_dispatch_forked_skill_uses_mocked_subagent_runner(self, tmp_path: Path) -> None:
         skill_dir = tmp_path / ".claude" / "skills" / "review"

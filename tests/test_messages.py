@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ class TestMessages:
         )
         self._use_skills(monkeypatch, tmp_path)
 
-        messages = app._initialize_messages("/demo /demo now")
+        messages = asyncio.run(app._initialize_messages_async("/demo /demo now"))
 
         assert [message["role"] for message in messages] == ["system", "user"]
         assert "## Core Guidelines" in messages[0]["content"]
@@ -48,7 +49,7 @@ class TestMessages:
         self._use_skills(monkeypatch, tmp_path)
 
         prompt = "please /demo now"
-        messages = app._initialize_messages(prompt)
+        messages = asyncio.run(app._initialize_messages_async(prompt))
 
         assert [message["role"] for message in messages] == ["system", "user"]
         assert messages[1]["content"] == prompt
@@ -64,7 +65,7 @@ class TestMessages:
         )
         self._use_skills(monkeypatch, tmp_path)
 
-        messages = app._initialize_messages("/empty")
+        messages = asyncio.run(app._initialize_messages_async("/empty"))
 
         assert [message["role"] for message in messages] == ["system", "user"]
         assert messages[1]["content"] == ""
@@ -81,7 +82,7 @@ class TestMessages:
         self._use_skills(monkeypatch, tmp_path)
 
         for prompt in ("read /tmp/foo and /missing", "/missing hello"):
-            messages = app._initialize_messages(prompt)
+            messages = asyncio.run(app._initialize_messages_async(prompt))
             assert [message["role"] for message in messages] == ["system", "user"]
             assert messages[1]["content"] == prompt
 
@@ -97,7 +98,9 @@ class TestMessages:
             )
         self._use_skills(monkeypatch, tmp_path)
 
-        messages = app._initialize_messages("/first /second /third shared context")
+        messages = asyncio.run(
+            app._initialize_messages_async("/first /second /third shared context")
+        )
 
         assert messages[1]["content"] == (
             "first: shared context\nsecond: shared context\nthird: shared context"
@@ -115,7 +118,7 @@ class TestMessages:
             )
         self._use_skills(monkeypatch, tmp_path)
 
-        messages = app._initialize_messages("/first some context /second")
+        messages = asyncio.run(app._initialize_messages_async("/first some context /second"))
 
         assert messages[1]["content"] == "first: some context /second"
 
@@ -130,11 +133,11 @@ class TestMessages:
         )
         self._use_skills(monkeypatch, tmp_path)
 
-        messages = app._initialize_messages("/demo /missing hello")
+        messages = asyncio.run(app._initialize_messages_async("/demo /missing hello"))
         assert [message["role"] for message in messages] == ["system", "user"]
         assert messages[1]["content"] == "demo: /missing hello"
 
-        ignored = app._initialize_messages("/missing /demo hello")
+        ignored = asyncio.run(app._initialize_messages_async("/missing /demo hello"))
         assert [message["role"] for message in ignored] == ["system", "user"]
         assert ignored[1]["content"] == "/missing /demo hello"
 
@@ -149,11 +152,11 @@ class TestMessages:
         )
         self._use_skills(monkeypatch, tmp_path)
 
-        with_args = app._initialize_messages("/fix-issue 123")
+        with_args = asyncio.run(app._initialize_messages_async("/fix-issue 123"))
         assert [message["role"] for message in with_args] == ["system", "user"]
         assert with_args[1]["content"] == "Fix the issue carefully.\n\nARGUMENTS: 123"
 
-        without_args = app._initialize_messages("/fix-issue")
+        without_args = asyncio.run(app._initialize_messages_async("/fix-issue"))
         assert [message["role"] for message in without_args] == ["system", "user"]
         assert without_args[1]["content"] == "Fix the issue carefully."
 
@@ -173,7 +176,7 @@ class TestMessages:
         )
         self._use_skills(monkeypatch, tmp_path)
 
-        messages = app._initialize_messages("/greet Alice 30")
+        messages = asyncio.run(app._initialize_messages_async("/greet Alice 30"))
 
         assert [message["role"] for message in messages] == ["system", "user"]
         assert messages[1]["content"] == "Hello Alice, age 30 ($0 / $ARGUMENTS)"
@@ -195,6 +198,6 @@ class TestMessages:
         )
         self._use_skills(monkeypatch, tmp_path)
 
-        messages = app._initialize_messages("/greet /log Alice 30")
+        messages = asyncio.run(app._initialize_messages_async("/greet /log Alice 30"))
 
         assert messages[1]["content"] == "Alice is 30\nlog: Alice 30"

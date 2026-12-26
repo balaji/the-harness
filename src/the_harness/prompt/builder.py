@@ -178,22 +178,24 @@ def _tool_guidance_lines(tool_set: set[str]) -> list[str]:
         lines.append(
             "- Prefer `Read` over shell `cat`/`head`/`tail`; use `offset` and `limit` for large files."
         )
-    if "Edit" in tool_set and "Write" in tool_set:
-        lines.append(
-            "- Prefer `Edit` for targeted changes to existing files (read first) and `Write` for new files or full rewrites."
-        )
-    elif "Edit" in tool_set:
-        lines.append("- Use `Edit` for targeted changes to existing files after reading them.")
-    elif "Write" in tool_set:
-        lines.append("- Use `Write` to create new files or perform full rewrites.")
-    if "Glob" in tool_set and "Grep" in tool_set:
-        lines.append(
-            "- Prefer `Glob` for file matching and `Grep` for content search over shell `find`/`grep`."
-        )
-    elif "Glob" in tool_set:
-        lines.append("- Prefer `Glob` for file matching over shell `find`.")
-    elif "Grep" in tool_set:
-        lines.append("- Prefer `Grep` for content search over shell `grep`.")
+    match ("Edit" in tool_set, "Write" in tool_set):
+        case (True, True):
+            lines.append(
+                "- Prefer `Edit` for targeted changes to existing files (read first) and `Write` for new files or full rewrites."
+            )
+        case (True, False):
+            lines.append("- Use `Edit` for targeted changes to existing files after reading them.")
+        case (False, True):
+            lines.append("- Use `Write` to create new files or perform full rewrites.")
+    match ("Glob" in tool_set, "Grep" in tool_set):
+        case (True, True):
+            lines.append(
+                "- Prefer `Glob` for file matching and `Grep` for content search over shell `find`/`grep`."
+            )
+        case (True, False):
+            lines.append("- Prefer `Glob` for file matching over shell `find`.")
+        case (False, True):
+            lines.append("- Prefer `Grep` for content search over shell `grep`.")
     if "LSP" in tool_set:
         lines.append(
             "- Use `LSP` for definitions, references, hover info, and diagnostics when available."

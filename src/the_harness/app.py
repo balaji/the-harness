@@ -10,6 +10,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from the_harness.config import Config, load_config
 from the_harness.logging import configure_logging, is_logging_configured
 from the_harness.lsp.lsp_client import LSPClient
+from the_harness.prompt import build_system_prompt, format_skills_section
 from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
@@ -95,15 +96,33 @@ def run_agent(
     )
 
 
+def create_session(
+    *,
+    workspace_root: Path | None = None,
+    registry: ToolRegistry | None = None,
+    system_prompt: str | None = None,
+    user_config_dir: Path | None = None,
+    include_user_global: bool = True,
+) -> Session:
+    """Create a session initialized once with the assembled system prompt and skills."""
+    resolved_root = (workspace_root or Path.cwd()).resolve()
+    skills = _load_skills(workspace_root)
+    system_messages = _build_system_messages(
+        workspace_root=resolved_root,
+        registry=registry,
+        skills=skills,
+        system_prompt=system_prompt,
+        user_config_dir=user_config_dir,
+        include_user_global=include_user_global,
+    )
+    return _session_from_raw_messages(system_messages, resolved_root)
+
+
 def subagent_messages(
     body: str, workspace_root: Path | None = None
 ) -> list[ChatCompletionMessageParam]:
     """Build the initial, isolated conversation for a forked skill subagent."""
-    skills = (
-        identified_claude_skills()
-        if workspace_root is None
-        else identified_claude_skills(workspace_root=workspace_root)
-    )
+    skills = _load_skills(workspace_root)
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": SUBAGENT_SYSTEM_PROMPT}
     ]
@@ -135,7 +154,10 @@ async def _run_cli_loop(
         registry=active_registry,
     )
     raw_messages = await _initialize_messages_async(
-        prompt, workspace_root=workspace_root, subagent_runner=runner
+        prompt,
+        workspace_root=workspace_root,
+        subagent_runner=runner,
+        registry=active_registry,
     )
     session = _session_from_raw_messages(raw_messages, workspace_root)
     ctx = ToolContext(workspace_root=workspace_root, lsp_tool=active_lsp, subagent_runner=runner)
@@ -366,33 +388,63 @@ def _execute_tool(
     return asyncio.run(_DEFAULT_REGISTRY.dispatch(name, raw_arguments, ctx))
 
 
+def _load_skills(workspace_root: Path | None) -> dict[str, Skill]:
+    return (
+        identified_claude_skills()
+        if workspace_root is None
+        else identified_claude_skills(workspace_root=workspace_root)
+    )
+
+
 def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMessageParam]:
-    if not skills:
+    section = format_skills_section(skills)
+    if not section:
         return []
-    skills_str = "\n".join([f"- {s.name}: {s.description}" for s in skills.values()])
-    return [
-        {
-            "role": "system",
-            "content": (
-                f"You have access to the following skills:\n\n{skills_str}\n\n"
-                "If a skill matches the user's request, call the Skill tool with its name "
-                "and follow the instructions it returns."
-            ),
-        }
-    ]
+    return [{"role": "system", "content": section}]
+
+
+def _build_system_messages(
+    *,
+    workspace_root: Path | None,
+    registry: ToolRegistry | None,
+    skills: dict[str, Skill],
+    system_prompt: str | None,
+    user_config_dir: Path | None,
+    include_user_global: bool,
+) -> list[ChatCompletionMessageParam]:
+    if system_prompt is not None:
+        return [{"role": "system", "content": system_prompt}, *_skills_system_messages(skills)]
+    resolved_root = (workspace_root or Path.cwd()).resolve()
+    active_registry = registry if registry is not None else _DEFAULT_REGISTRY
+    assembled = build_system_prompt(
+        workspace_root=resolved_root,
+        registry=active_registry,
+        skills=skills,
+        user_config_dir=user_config_dir,
+        include_user_global=include_user_global,
+    )
+    return [{"role": "system", "content": assembled.render()}]
 
 
 def _initialize_messages(
     content: str,
     workspace_root: Path | None = None,
     subagent_runner: Any = None,
+    *,
+    registry: ToolRegistry | None = None,
+    system_prompt: str | None = None,
+    user_config_dir: Path | None = None,
+    include_user_global: bool = True,
 ) -> list[ChatCompletionMessageParam]:
-    skills = (
-        identified_claude_skills()
-        if workspace_root is None
-        else identified_claude_skills(workspace_root=workspace_root)
+    skills = _load_skills(workspace_root)
+    system_messages = _build_system_messages(
+        workspace_root=workspace_root,
+        registry=registry,
+        skills=skills,
+        system_prompt=system_prompt,
+        user_config_dir=user_config_dir,
+        include_user_global=include_user_global,
     )
-    system_messages = _skills_system_messages(skills)
     if skills:
         slash_commands = slash_commands_in_prompt(content, skills)
         if slash_commands:
@@ -409,13 +461,21 @@ async def _initialize_messages_async(
     content: str,
     workspace_root: Path | None = None,
     subagent_runner: Any = None,
+    *,
+    registry: ToolRegistry | None = None,
+    system_prompt: str | None = None,
+    user_config_dir: Path | None = None,
+    include_user_global: bool = True,
 ) -> list[ChatCompletionMessageParam]:
-    skills = (
-        identified_claude_skills()
-        if workspace_root is None
-        else identified_claude_skills(workspace_root=workspace_root)
+    skills = _load_skills(workspace_root)
+    system_messages = _build_system_messages(
+        workspace_root=workspace_root,
+        registry=registry,
+        skills=skills,
+        system_prompt=system_prompt,
+        user_config_dir=user_config_dir,
+        include_user_global=include_user_global,
     )
-    system_messages = _skills_system_messages(skills)
     if skills:
         slash_commands = slash_commands_in_prompt(content, skills)
         if slash_commands:

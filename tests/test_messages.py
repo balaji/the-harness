@@ -28,11 +28,12 @@ class TestMessages:
         messages = app._initialize_messages("/demo /demo now")
 
         assert [message["role"] for message in messages] == ["system", "user"]
-        assert messages[0]["content"] == (
+        assert "## Core Guidelines" in messages[0]["content"]
+        assert (
             "You have access to the following skills:\n\n- demo: does things\n\n"
             "If a skill matches the user's request, call the Skill tool with its name "
             "and follow the instructions it returns."
-        )
+        ) in messages[0]["content"]
         assert messages[1]["content"] == "follow these steps\n\nARGUMENTS: now"
 
     def test_non_leading_slash_command_is_ignored(

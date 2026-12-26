@@ -117,7 +117,7 @@ class TestWriteTool:
         failing = tmp_path / "fail.txt"
         failing.write_text("old\n", encoding="utf-8")
         _exec(ReadTool(), {"file_path": "fail.txt"}, ctx)
-        with patch("the_harness.tools._file_utils.os.replace", side_effect=OSError("disk full")):
+        with patch("the_harness.tools.file_utils.os.replace", side_effect=OSError("disk full")):
             err = _exec(WriteTool(), {"file_path": "fail.txt", "content": "new\n"}, ctx)
         assert err.startswith("Error: failed writing file fail.txt:")
         assert failing.read_text(encoding="utf-8") == "old\n"

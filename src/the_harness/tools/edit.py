@@ -3,7 +3,7 @@ import stat
 from pathlib import Path
 from typing import Any, ClassVar
 
-from the_harness.tools._file_utils import (
+from the_harness.tools.file_utils import (
     atomic_write_text,
     build_unified_diff,
     capture_file_snapshot,

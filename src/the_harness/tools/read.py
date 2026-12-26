@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import Any, BinaryIO, ClassVar
 
-from the_harness.tools._file_utils import display_path, resolve_tool_path
+from the_harness.tools.file_utils import display_path, resolve_tool_path
 from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
 from the_harness.utils.string_utils import MAX_OUTPUT_CHARS, require_str, truncate_output
 

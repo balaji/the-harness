@@ -8,7 +8,13 @@ import pytest
 from the_harness.tools.glob import GlobTool
 from the_harness.tools.protocol import ToolContext
 
-_BACKENDS = ("rg", "python")
+_BACKENDS = (
+    pytest.param(
+        "rg",
+        marks=pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed"),
+    ),
+    "python",
+)
 
 
 def _make_tool(backend: str, **kwargs: object) -> GlobTool:

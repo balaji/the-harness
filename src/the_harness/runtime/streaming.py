@@ -40,9 +40,9 @@ class _ToolCallBuffer:
         if isinstance(extras, dict) and extras:
             _merge_extras(self.provider_extras, extras)
 
-    def to_record(self) -> ToolCallRecord:
+    def to_record(self, fallback_id: str = "") -> ToolCallRecord:
         return ToolCallRecord(
-            id=self.id,
+            id=self.id or fallback_id,
             name=self.name,
             arguments=self.arguments,
             type=self.type,
@@ -83,6 +83,11 @@ class StreamAccumulator:
         return self._saw_choice
 
     @property
+    def has_emitted_output(self) -> bool:
+        """Whether any assistant text or reasoning deltas have already been emitted."""
+        return bool(self._content_parts or self._reasoning_parts)
+
+    @property
     def content(self) -> str | None:
         """Concatenated assistant text content, or ``None`` if empty."""
         return "".join(self._content_parts) if self._content_parts else None
@@ -90,13 +95,16 @@ class StreamAccumulator:
     @property
     def tool_calls(self) -> tuple[ToolCallRecord, ...]:
         """Reassembled tool call records ordered by stream index."""
-        return tuple(buf.to_record() for _, buf in sorted(self._tool_calls.items()))
+        return tuple(
+            buf.to_record(fallback_id=f"call_{self._turn}_{idx}")
+            for idx, buf in sorted(self._tool_calls.items())
+        )
 
     def add_chunk(self, chunk: Any) -> list[ReasoningDelta | TextDelta]:
         """Process one streamed completion chunk and return emitted delta events."""
         events: list[ReasoningDelta | TextDelta] = []
         choices = getattr(chunk, "choices", None) or ()
-        if choices:
+        if choices and choices[0] is not None:
             self._saw_choice = True
             self._process_choice(choices[0], events)
 
@@ -280,9 +288,12 @@ def _extract_usage(chunk: Any) -> TokenUsage | None:
     prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
     completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
     details = getattr(usage, "prompt_tokens_details", None)
-    cached_tokens = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+    raw_cached = (
+        details.get("cached_tokens", 0)
+        if isinstance(details, dict)
+        else getattr(details, "cached_tokens", 0)
+    )
+    cached_tokens = int(raw_cached or getattr(usage, "cache_read_input_tokens", 0) or 0)
     return TokenUsage(
-        input_tokens=prompt_tokens,
-        output_tokens=completion_tokens,
-        cached_tokens=cached_tokens,
+        input_tokens=prompt_tokens, output_tokens=completion_tokens, cached_tokens=cached_tokens
     )

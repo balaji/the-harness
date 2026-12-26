@@ -10,12 +10,15 @@ from the_harness.runtime.events import (
     TurnUsage,
 )
 from the_harness.runtime.loop import DEFAULT_MAX_TURNS, AgentLoop
+from the_harness.runtime.pricing import format_usage_summary
+from the_harness.runtime.retry import RetryPolicy
 
 __all__ = [
     "DEFAULT_MAX_TURNS",
     "AgentEvent",
     "AgentLoop",
     "ReasoningDelta",
+    "RetryPolicy",
     "TextDelta",
     "ToolCallResult",
     "ToolCallStart",
@@ -23,4 +26,5 @@ __all__ = [
     "TurnError",
     "TurnStart",
     "TurnUsage",
+    "format_usage_summary",
 ]

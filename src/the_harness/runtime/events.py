@@ -55,6 +55,7 @@ class TurnUsage:
 
     turn: int
     usage: TokenUsage
+    cumulative: TokenUsage | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,7 @@ class TurnComplete:
     turn: int
     content: str | None
     finish_reason: str | None = None
+    truncated: bool = False
 
 
 AgentEvent = (

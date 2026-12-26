@@ -1,0 +1,57 @@
+from pathlib import Path
+
+import pytest
+
+from evals.harness import run_eval
+from the_harness.config import Config, ConfigError
+
+pytestmark = pytest.mark.eval
+
+
+def test_single_turn_records_usage_and_cost(tmp_path: Path, eval_config: Config) -> None:
+    """Verify a live turn records per-turn and cumulative TokenUsage and cost when priced."""
+    run = run_eval(
+        prompt="Reply with the exact word hello and nothing else.",
+        workspace_root=tmp_path,
+        config=eval_config,
+    )
+
+    assert run.error is None, run.summary()
+    assert run.final_content, run.summary()
+    assert len(run.turn_usage) == run.turns, run.summary()
+    assert run.usage.input_tokens > 0, run.summary()
+    assert run.usage.output_tokens > 0, run.summary()
+    assert sum(u.input_tokens for u in run.turn_usage) == run.usage.input_tokens
+    assert sum(u.output_tokens for u in run.turn_usage) == run.usage.output_tokens
+
+    try:
+        spec = eval_config.active_model_spec()
+    except ConfigError:
+        spec = None
+    if (
+        spec is not None
+        and spec.input_cost_per_million is not None
+        and spec.output_cost_per_million is not None
+    ):
+        assert run.usage.estimated_cost is not None, run.summary()
+        assert run.usage.estimated_cost >= 0.0, run.summary()
+
+
+def test_multi_turn_tool_use_accumulates_usage(tmp_path: Path, eval_config: Config) -> None:
+    """Verify multi-turn tool execution records per-turn usage that sums to cumulative totals."""
+    target = tmp_path / "code.txt"
+    target.write_text("ALPHA-7391\n", encoding="utf-8")
+
+    run = run_eval(
+        prompt="Read `code.txt` and report the exact token inside it. Do not modify any files.",
+        workspace_root=tmp_path,
+        config=eval_config,
+    )
+
+    assert run.error is None, run.summary()
+    assert run.final_content and "ALPHA-7391" in run.final_content, run.summary()
+    assert run.turns >= 2, run.summary()
+    assert len(run.turn_usage) == run.turns, run.summary()
+    assert sum(u.input_tokens for u in run.turn_usage) == run.usage.input_tokens
+    assert sum(u.output_tokens for u in run.turn_usage) == run.usage.output_tokens
+    assert sum(u.cached_tokens for u in run.turn_usage) == run.usage.cached_tokens

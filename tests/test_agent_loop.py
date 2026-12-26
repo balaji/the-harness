@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import httpx2
+import pytest
 from openai import APIError, BadRequestError
 
 from the_harness.config import load_config
@@ -126,7 +127,11 @@ def _collect(loop: AgentLoop, session: Session, user_prompt: str | None = None) 
 
 
 def _config():
-    return load_config(env={"OPENROUTER_API_KEY": "test-key"})
+    return load_config(
+        env={"OPENROUTER_API_KEY": "test-key"},
+        user_config_path=Path("/nonexistent/user.toml"),
+        project_config_path=Path("/nonexistent/project.toml"),
+    )
 
 
 def _bad_request(message: str) -> BadRequestError:
@@ -169,12 +174,22 @@ class TestAgentLoopEvents:
         assert events[2] == ReasoningDelta(turn=1, delta="one")
         assert events[3] == TextDelta(turn=1, delta="Hel")
         assert events[4] == TextDelta(turn=1, delta="lo!")
+        # openrouter:anthropic/claude-haiku-4.5: in=1.0, out=5.0, cache=0.1 per 1M tokens.
+        expected_cost = (7 * 1.0 + 3 * 0.1 + 5 * 5.0) / 1_000_000
+        expected_usage = TokenUsage(
+            input_tokens=10,
+            output_tokens=5,
+            cached_tokens=3,
+            estimated_cost=pytest.approx(expected_cost),
+        )
         assert events[5] == TurnUsage(
             turn=1,
-            usage=TokenUsage(input_tokens=10, output_tokens=5, cached_tokens=3),
+            usage=expected_usage,
+            cumulative=expected_usage,
         )
         assert events[6] == TurnComplete(turn=1, content="Hello!", finish_reason="stop")
-        assert session.usage == TokenUsage(input_tokens=10, output_tokens=5, cached_tokens=3)
+        assert session.usage == expected_usage
+        assert session.turn_usage == [expected_usage]
         assert session.messages[-1].reasoning == "step one"
         projected = to_openai_messages(session)
         assert projected[-1]["reasoning_content"] == "step one"  # type: ignore[typeddict-item]
@@ -285,10 +300,14 @@ class TestAgentLoopEvents:
 
         events = _collect(loop, session, "two calls")
 
+        expected_cost = (10 * 1.0 + 11 * 5.0) / 1_000_000
+        expected_usage = TokenUsage(
+            input_tokens=10,
+            output_tokens=11,
+            estimated_cost=pytest.approx(expected_cost),
+        )
         usage_events = [e for e in events if isinstance(e, TurnUsage)]
-        assert usage_events == [
-            TurnUsage(turn=1, usage=TokenUsage(input_tokens=10, output_tokens=11))
-        ]
+        assert usage_events == [TurnUsage(turn=1, usage=expected_usage, cumulative=expected_usage)]
         tool_starts = [e for e in events if isinstance(e, ToolCallStart)]
         assert [(e.tool_call_id, e.arguments) for e in tool_starts] == [
             ("call_a", '{"text": "a"}'),

@@ -75,6 +75,8 @@ class EvalRun:
     subagent_runs: tuple[SubagentTrace, ...] = ()
     initial_user_message: str | None = None
     messages: tuple[Message, ...] = ()
+    truncated: bool = False
+    turn_usage: tuple[TokenUsage, ...] = ()
 
     def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
         """Return all captured tool calls matching ``tool_name``."""
@@ -156,6 +158,7 @@ async def _run_eval_async(
         api_key=config.resolve_api_key(),
         base_url=config.base_url,
         timeout=config.request_timeout_seconds,
+        max_retries=0,
     ) as client:
         runner = _make_subagent_runner(
             client=client,
@@ -189,6 +192,7 @@ async def _run_eval_async(
         tuple(subagent_runs),
         initial_user_message,
         tuple(session.messages),
+        tuple(session.turn_usage),
     )
 
 
@@ -242,7 +246,7 @@ def _make_subagent_runner(
         sub_events: list[AgentEvent] = []
         async for event in sub_loop.run(sub_session):
             sub_events.append(event)
-        tool_calls, final_content, _, error, turns = _collect_trace(sub_events)
+        tool_calls, final_content, _, _, error, turns = _collect_trace(sub_events)
         subagent_runs.append(
             SubagentTrace(
                 body=body,
@@ -265,8 +269,9 @@ def _build_eval_run(
     subagent_runs: tuple[SubagentTrace, ...] = (),
     initial_user_message: str | None = None,
     messages: tuple[Message, ...] = (),
+    turn_usage: tuple[TokenUsage, ...] = (),
 ) -> EvalRun:
-    tool_calls, final_content, finish_reason, error, turns = _collect_trace(events)
+    tool_calls, final_content, finish_reason, truncated, error, turns = _collect_trace(events)
     return EvalRun(
         events=tuple(events),
         tool_calls=tool_calls,
@@ -278,16 +283,19 @@ def _build_eval_run(
         subagent_runs=subagent_runs,
         initial_user_message=initial_user_message,
         messages=messages,
+        truncated=truncated,
+        turn_usage=turn_usage,
     )
 
 
 def _collect_trace(
     events: list[AgentEvent],
-) -> tuple[tuple[ToolCallTrace, ...], str | None, str | None, TurnError | None, int]:
+) -> tuple[tuple[ToolCallTrace, ...], str | None, str | None, bool, TurnError | None, int]:
     pending: dict[str, ToolCallStart] = {}
     tool_calls: list[ToolCallTrace] = []
     final_content: str | None = None
     finish_reason: str | None = None
+    truncated = False
     error: TurnError | None = None
     turns = 0
 
@@ -313,10 +321,11 @@ def _collect_trace(
         elif isinstance(event, TurnComplete):
             final_content = event.content
             finish_reason = event.finish_reason
+            truncated = event.truncated
         elif isinstance(event, TurnError):
             error = event
 
-    return tuple(tool_calls), final_content, finish_reason, error, turns
+    return tuple(tool_calls), final_content, finish_reason, truncated, error, turns
 
 
 def _parse_json_dict(raw: str) -> dict[str, Any] | None:

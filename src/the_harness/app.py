@@ -18,6 +18,7 @@ from the_harness.runtime import (
     ToolCallStart,
     TurnComplete,
     TurnError,
+    format_usage_summary,
 )
 from the_harness.session import Message, MessageRole, Session, ToolCallRecord
 from the_harness.skills.skill import Skill
@@ -190,7 +191,7 @@ async def _consume_events(
         elif (
             stream_text
             and last_text_char is not None
-            and isinstance(event, (ToolCallStart, TurnComplete))
+            and isinstance(event, (ToolCallStart, TurnComplete, TurnError))
         ):
             if last_text_char != "\n":
                 print(flush=True)
@@ -198,6 +199,8 @@ async def _consume_events(
         _render_cli_event(event)
         if isinstance(event, TurnComplete):
             final_content = event.content
+    if stream_text and session.turn_usage:
+        print(format_usage_summary(session.usage), file=sys.stderr)
     return final_content
 
 
@@ -209,6 +212,8 @@ def _render_cli_event(event: AgentEvent) -> None:
         print(event.result, file=sys.stderr)
     elif isinstance(event, TurnError):
         print(event.message, file=sys.stderr)
+    elif isinstance(event, TurnComplete) and event.truncated:
+        print("[truncated: response reached max output length]", file=sys.stderr)
 
 
 def _make_subagent_runner(
@@ -248,6 +253,7 @@ def _build_async_client(config: Config) -> AsyncOpenAI:
         api_key=api_key,
         base_url=config.base_url,
         timeout=config.request_timeout_seconds,
+        max_retries=0,
     )
 
 

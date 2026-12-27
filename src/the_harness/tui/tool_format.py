@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 from typing import Any
 
 TARGET_MAX_CHARS = 80
@@ -10,6 +11,9 @@ PREVIEW_LINES = 4
 DIFF_COLLAPSE_LINE_THRESHOLD = 16
 DIFF_PREVIEW_LINES = 8
 MAX_DISPLAY_CHARS = 12_000
+LIVE_OUTPUT_MAX_CHARS = 8_000
+LIVE_OUTPUT_TAIL_LINES = 8
+LIVE_OUTPUT_TAIL_CHARS = 1_200
 INVALID_ARGS_LABEL = "(invalid arguments)"
 
 _FALLBACK_TARGET_KEYS: tuple[str, ...] = (
@@ -22,6 +26,70 @@ _FALLBACK_TARGET_KEYS: tuple[str, ...] = (
     "query",
     "url",
 )
+
+
+class LiveOutputBuffer:
+    """Bounded rolling text buffer that formats a trailing live output preview."""
+
+    def __init__(self, max_chars: int = LIVE_OUTPUT_MAX_CHARS) -> None:
+        self._max_chars = max_chars
+        self._chunks: deque[str] = deque()
+        self._size = 0
+        self._truncated = False
+
+    @property
+    def has_output(self) -> bool:
+        """Return whether any output has been appended."""
+        return bool(self._chunks)
+
+    @property
+    def truncated(self) -> bool:
+        """Return whether earlier output was discarded to stay within ``max_chars``."""
+        return self._truncated
+
+    def append(self, chunk: str) -> None:
+        """Append ``chunk`` and drop oldest text whenever total length exceeds ``max_chars``."""
+        if not chunk:
+            return
+        self._chunks.append(chunk)
+        self._size += len(chunk)
+        while self._size > self._max_chars and self._chunks:
+            overflow = self._size - self._max_chars
+            head = self._chunks[0]
+            if len(head) <= overflow:
+                self._chunks.popleft()
+                self._size -= len(head)
+            else:
+                self._chunks[0] = head[overflow:]
+                self._size -= overflow
+            self._truncated = True
+
+    def clear(self) -> None:
+        """Discard all buffered output and reset truncation state."""
+        self._chunks.clear()
+        self._size = 0
+        self._truncated = False
+
+    def tail_preview(
+        self,
+        *,
+        max_lines: int = LIVE_OUTPUT_TAIL_LINES,
+        max_chars: int = LIVE_OUTPUT_TAIL_CHARS,
+    ) -> str:
+        """Return the bounded trailing preview with an ellipsis prefix when truncated."""
+        text = "".join(self._chunks)
+        if not text:
+            return ""
+        lines = text.splitlines()
+        omitted = self._truncated or len(lines) > max_lines
+        visible = lines[-max_lines:] if len(lines) > max_lines else lines
+        preview = "\n".join(visible)
+        if len(preview) > max_chars:
+            preview = preview[-(max_chars - 1) :]
+            omitted = True
+        if omitted:
+            return f"…\n{preview}" if "\n" in preview else f"…{preview}"
+        return preview
 
 
 def parse_tool_arguments(raw_arguments: str) -> dict[str, Any] | None:

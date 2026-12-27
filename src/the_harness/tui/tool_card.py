@@ -18,6 +18,7 @@ from the_harness.tui.tool_format import (
     DIFF_COLLAPSE_LINE_THRESHOLD,
     DIFF_PREVIEW_LINES,
     MAX_DISPLAY_CHARS,
+    LiveOutputBuffer,
     build_preview,
     count_lines,
     extract_tool_target,
@@ -41,6 +42,7 @@ ToolCardState = Literal["running", "awaiting_approval", "success", "error", "tim
 
 SPINNER_FRAMES: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 SPINNER_INTERVAL_SECONDS = 0.1
+LIVE_OUTPUT_FLUSH_INTERVAL_SECONDS = 0.05
 
 _STATUS_CLASSES: dict[ToolCardState, str] = {
     "running": "status-running",
@@ -92,6 +94,9 @@ class ToolCard(VerticalGroup):
         self._state: ToolCardState = "running"
         self._spinner_index = 0
         self._spinner_timer: Timer | None = None
+        self._live_output = LiveOutputBuffer()
+        self._flush_timer: Timer | None = None
+        self._flush_pending = False
         self._result_text = ""
         self._approval_reason: str | None = None
         self._parsed_diff: ParsedUnifiedDiff | None = None
@@ -116,9 +121,10 @@ class ToolCard(VerticalGroup):
             self._start_spinner()
 
     def on_unmount(self) -> None:
-        """Stop any active spinner timer when the card is removed."""
+        """Stop any active spinner and live-output flush timers when the card is removed."""
         self._mounted = False
         self._stop_spinner()
+        self._stop_flush_timer()
 
     def on_click(self) -> None:
         """Toggle collapsible output when the card is clicked."""
@@ -173,6 +179,7 @@ class ToolCard(VerticalGroup):
     def set_awaiting_approval(self, reason: str | None = None) -> None:
         """Transition the card into the awaiting-approval state."""
         self._stop_spinner()
+        self._stop_flush_timer()
         self._approval_reason = reason
         self._set_state("awaiting_approval")
         self._sync_view()
@@ -185,9 +192,27 @@ class ToolCard(VerticalGroup):
             self._start_spinner()
         self._sync_view()
 
+    def append_output(self, chunk: str) -> None:
+        """Append streamed output while running and render a bounded live tail preview."""
+        if not chunk or self._state != "running":
+            return
+        self._live_output.append(chunk)
+        if not self._mounted:
+            return
+        if self._flush_timer is None:
+            self._flush_live_output()
+            self._flush_timer = self.set_timer(
+                LIVE_OUTPUT_FLUSH_INTERVAL_SECONDS,
+                self._on_flush_timer,
+            )
+        else:
+            self._flush_pending = True
+
     def complete(self, event: ToolCallResult) -> None:
         """Finalize the card with the outcome, elapsed duration, and formatted body."""
         self._stop_spinner()
+        self._stop_flush_timer()
+        self._live_output.clear()
         self._elapsed_seconds = max(0.0, self._clock() - self._started_at)
         self._result_text = event.result
         self._approval_reason = None
@@ -246,6 +271,27 @@ class ToolCard(VerticalGroup):
         self._spinner_timer.stop()
         self._spinner_timer = None
 
+    def _stop_flush_timer(self) -> None:
+        self._flush_pending = False
+        if self._flush_timer is None:
+            return
+        self._flush_timer.stop()
+        self._flush_timer = None
+
+    def _flush_live_output(self) -> None:
+        self._flush_pending = False
+        if not self._mounted or self._state != "running":
+            return
+        body_widget = self.query_one(".tool-card-body", Static)
+        body = self._live_output.tail_preview()
+        body_widget.update(body)
+        body_widget.set_class(not body, "hidden")
+
+    def _on_flush_timer(self) -> None:
+        self._flush_timer = None
+        if self._flush_pending:
+            self._flush_live_output()
+
     def _advance_spinner(self) -> None:
         if self._state != "running":
             self._stop_spinner()
@@ -297,7 +343,7 @@ class ToolCard(VerticalGroup):
 
     def _build_body(self) -> str | Text | None:
         if self._state == "running":
-            return None
+            return self._live_output.tail_preview() or None
         if self._state == "awaiting_approval":
             return self._approval_reason or None
         if self._parsed_diff is not None:

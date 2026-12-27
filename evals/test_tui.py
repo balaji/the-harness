@@ -294,3 +294,52 @@ def test_tui_deny_with_feedback_revise_and_approve(
                 assert app.status_snapshot.permission_mode is expected_mode
 
     asyncio.run(_run())
+
+
+def test_tui_bash_live_streaming_output(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify running Bash tool cards stream output live before completing."""
+
+    async def _run() -> None:
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.full_auto)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+            composer.post_message(
+                PromptComposer.Submitted(
+                    "Run a single shell command that prints `LINE_ONE`, waits 1 second, "
+                    "prints `LINE_TWO`, waits 1 second, and prints `LINE_THREE`."
+                )
+            )
+
+            live_snapshots: list[str] = []
+            elapsed = 0.0
+            step = 0.05
+            timeout_seconds = 60.0
+            while composer.is_busy or elapsed < 0.3:
+                for card in app.query(ToolCard):
+                    if card.tool_name == "Bash" and card.state == "running":
+                        body = card.query_one(".tool-card-body", Static)
+                        if not body.has_class("hidden"):
+                            text = str(body.render()).strip()
+                            if text:
+                                live_snapshots.append(text)
+                await asyncio.sleep(step)
+                elapsed += step
+                if elapsed >= timeout_seconds:
+                    raise TimeoutError("Timed out waiting for Bash streaming turn to finish")
+
+            await pilot.pause()
+            bash_cards = [c for c in app.query(ToolCard) if c.tool_name == "Bash"]
+            assert bash_cards, "Expected at least one Bash tool card"
+            final_card = bash_cards[-1]
+            assert final_card.state == "success"
+            assert final_card.elapsed_seconds is not None
+            assert live_snapshots, "Expected live streamed output while Bash card was running"
+            assert "LINE_ONE" in final_card.result_text
+            assert "LINE_TWO" in final_card.result_text
+            assert "LINE_THREE" in final_card.result_text
+
+    asyncio.run(_run())

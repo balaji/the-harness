@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from the_harness.runtime.permissions import PermissionMode
     from the_harness.session.models import TokenUsage
-    from the_harness.tools.protocol import RiskTier
+    from the_harness.tools.protocol import RiskTier, ToolOutputStream
 
 ToolCallStatus = Literal["success", "error", "timeout", "denied"]
 
@@ -42,6 +42,16 @@ class ToolCallStart:
     tool_call_id: str
     name: str
     arguments: str
+
+
+@dataclass(frozen=True)
+class ToolOutputDelta:
+    """Emitted incrementally as a running tool streams stdout or stderr output."""
+
+    turn: int
+    tool_call_id: str
+    stream: ToolOutputStream
+    chunk: str
 
 
 @dataclass(frozen=True)
@@ -111,6 +121,7 @@ AgentEvent = (
     | TextDelta
     | ReasoningDelta
     | ToolCallStart
+    | ToolOutputDelta
     | ApprovalRequired
     | ToolCallResult
     | TurnUsage

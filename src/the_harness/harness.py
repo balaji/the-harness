@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -25,7 +26,7 @@ from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
     from openai.types.chat import ChatCompletionMessageParam
 
@@ -79,6 +80,11 @@ class Harness:
         self._lsp_tool = lsp_tool
         self._lsp_initialized = lsp_tool is not None
         self._client = client
+
+    @property
+    def config(self) -> Config:
+        """Return the resolved runtime configuration for this harness."""
+        return self._resolve_config()
 
     def create_session(
         self,
@@ -135,6 +141,33 @@ class Harness:
 
         return [*system_messages, {"role": "user", "content": content}]
 
+    async def stream(self, session: Session) -> AsyncIterator[AgentEvent]:
+        """Yield typed runtime events while running ``AgentLoop`` over ``session``."""
+        client = self._resolve_client()
+        owns_client = self._client is None
+        allowed_read_paths: set[Path] = set()
+        runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
+        ctx = ToolContext(
+            workspace_root=self.workspace_root,
+            lsp_tool=self._get_lsp_tool(),
+            subagent_runner=runner,
+            allowed_read_paths=allowed_read_paths,
+        )
+        loop = AgentLoop(
+            config=self._resolve_config(),
+            registry=self.registry,
+            ctx=ctx,
+            client=client,
+            max_turns=self.max_turns,
+            permission_policy=self.permission_policy,
+        )
+        try:
+            async for event in loop.run(session):
+                yield event
+        finally:
+            if owns_client:
+                await _close_if_async(client)
+
     async def run(
         self,
         session: Session,
@@ -142,16 +175,13 @@ class Harness:
         on_event: Callable[[AgentEvent], None] | None = None,
     ) -> str | None:
         """Run ``AgentLoop`` over ``session`` and return the final assistant content."""
-        client = self._resolve_client()
-        allowed_read_paths: set[Path] = set()
-        runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
-        return await self._run_with_client(
-            session,
-            client=client,
-            runner=runner,
-            allowed_read_paths=allowed_read_paths,
-            on_event=on_event,
-        )
+        final_content: str | None = None
+        async for event in self.stream(session):
+            if on_event is not None:
+                on_event(event)
+            if isinstance(event, TurnComplete):
+                final_content = event.content
+        return final_content
 
     async def run_prompt(  # noqa: PLR0913
         self,
@@ -165,23 +195,28 @@ class Harness:
     ) -> str | None:
         """Initialize messages for ``prompt`` and run ``AgentLoop`` to completion."""
         client = self._resolve_client()
+        owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
         runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
-        raw_messages = await self.initialize_messages(
-            prompt,
-            subagent_runner=runner,
-            system_prompt=system_prompt,
-            user_config_dir=user_config_dir,
-            include_user_global=include_user_global,
-        )
-        session = session_from_raw_messages(raw_messages, self.workspace_root)
-        result = await self._run_with_client(
-            session,
-            client=client,
-            runner=runner,
-            allowed_read_paths=allowed_read_paths,
-            on_event=on_event,
-        )
+        try:
+            raw_messages = await self.initialize_messages(
+                prompt,
+                subagent_runner=runner,
+                system_prompt=system_prompt,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+            )
+            session = session_from_raw_messages(raw_messages, self.workspace_root)
+            result = await self._run_with_client(
+                session,
+                client=client,
+                runner=runner,
+                allowed_read_paths=allowed_read_paths,
+                on_event=on_event,
+            )
+        finally:
+            if owns_client:
+                await _close_if_async(client)
         if on_complete is not None:
             on_complete(session)
         return result
@@ -324,3 +359,9 @@ def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMess
     if not section:
         return []
     return [{"role": "system", "content": section}]
+
+
+async def _close_if_async(client: object) -> None:
+    close = getattr(client, "close", None)
+    if inspect.iscoroutinefunction(close):
+        await close()

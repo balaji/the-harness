@@ -46,7 +46,11 @@ Create a well-structured pull request for `the-harness`.
 
    Do not use a boilerplate checklist—derive the Definition of Done directly from the diff and the issue/task it resolves.
 
-4. **Create or present the PR**
-   - If the branch is pushed and `gh` is available/requested, open the PR with `gh pr create --title "<concise title>" --body-file <file>`.
-   - Otherwise, output the title and body for the user to review or use.
-   - Verify the created PR URL or draft output with the user.
+4. **Prepare the branch and create the PR**
+   - If the user explicitly asked only to *draft* the PR, or if `gh` is unavailable/unauthenticated, output the title and body for the user to review or use.
+   - Otherwise, proceed directly without asking for confirmation:
+     - If currently on `main` (or the default branch) with uncommitted changes or local commits, create a feature branch named after the change (e.g. `feat/<slug>`, `fix/<slug>`, `chore/<slug>`).
+     - If there are uncommitted changes, stage and commit them with a concise commit message matching the PR title.
+     - Push the branch to `origin` (`git push -u origin HEAD`) if it is not yet pushed or is ahead of upstream.
+     - Open the PR with `gh pr create --title "<concise title>" --body-file <file>`.
+   - Share the created PR URL (or draft output) with the user.

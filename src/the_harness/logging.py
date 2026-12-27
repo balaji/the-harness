@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import logging
 import sys
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, TextIO
 
 from the_harness.runtime.errors import redact_secrets
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
 PACKAGE_LOGGER_NAME = "the_harness"
 DEFAULT_LOG_LEVEL = logging.WARNING
@@ -85,14 +86,29 @@ class SecretRedactionFilter(logging.Filter):
 class _HarnessStreamHandler(logging.StreamHandler):
     def __init__(self, stream: TextIO | None = None) -> None:
         self._explicit_stream = stream
+        self._suppressed = False
         super().__init__(sys.stderr if stream is None else stream)
 
+    @property
+    def is_suppressed(self) -> bool:
+        return self._suppressed
+
+    def targets_stderr(self) -> bool:
+        return self._explicit_stream is None or self._explicit_stream is sys.stderr
+
+    def set_suppressed(self, *, suppressed: bool) -> None:
+        self._suppressed = suppressed
+
     def emit(self, record: logging.LogRecord) -> None:
+        if self._suppressed and self.targets_stderr():
+            return
         if self._explicit_stream is None:
             self.stream = sys.stderr
         super().emit(record)
 
     def flush(self) -> None:
+        if self._suppressed and self.targets_stderr():
+            return
         if self._explicit_stream is None:
             self.stream = sys.stderr
         super().flush()
@@ -133,6 +149,39 @@ def is_logging_configured() -> bool:
     """Return whether the managed ``the_harness`` stream handler is attached."""
     package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
     return any(isinstance(handler, _HarnessStreamHandler) for handler in package_logger.handlers)
+
+
+@contextmanager
+def suppress_stderr_logging() -> Iterator[None]:
+    """Suppress stderr log output while keeping logger propagation intact."""
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    saved_handlers: list[tuple[_HarnessStreamHandler, bool]] = []
+    null_attachments: list[tuple[logging.Logger, logging.NullHandler]] = []
+
+    for handler in package_logger.handlers:
+        if isinstance(handler, _HarnessStreamHandler) and handler.targets_stderr():
+            saved_handlers.append((handler, handler.is_suppressed))
+            handler.set_suppressed(suppressed=True)
+
+    if not package_logger.handlers:
+        null_handler = logging.NullHandler()
+        package_logger.addHandler(null_handler)
+        null_attachments.append((package_logger, null_handler))
+
+    for name in NOISY_THIRD_PARTY_LOGGERS:
+        third_party = logging.getLogger(name)
+        if not third_party.handlers:
+            null_handler = logging.NullHandler()
+            third_party.addHandler(null_handler)
+            null_attachments.append((third_party, null_handler))
+
+    try:
+        yield
+    finally:
+        for logger_obj, null_handler in reversed(null_attachments):
+            logger_obj.removeHandler(null_handler)
+        for handler, was_suppressed in reversed(saved_handlers):
+            handler.set_suppressed(suppressed=was_suppressed)
 
 
 def _resolve_level(level: int | str) -> int:

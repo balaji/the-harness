@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from the_harness.config import Config, load_config
 from the_harness.harness import Harness
-from the_harness.logging import configure_logging, is_logging_configured
+from the_harness.logging import configure_logging, is_logging_configured, suppress_stderr_logging
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
     AgentEvent,
@@ -20,6 +20,7 @@ from the_harness.runtime import (
     format_usage_summary,
 )
 from the_harness.session import Session, session_from_raw_messages
+from the_harness.tui import HarnessTuiApp
 from the_harness.utils.text import truncate_output
 
 if TYPE_CHECKING:
@@ -58,6 +59,34 @@ def the_loop(  # noqa: PLR0913
     return asyncio.run(
         harness.run_prompt(args.p, on_event=renderer.handle, on_complete=renderer.finish)
     )
+
+
+def run_tui(  # noqa: PLR0913
+    args: Any,
+    *,
+    max_turns: int = DEFAULT_MAX_TURNS,
+    config: Config | None = None,
+    lsp_tool_override: LSPTool | None = None,
+    workspace_root: Path | None = None,
+    registry: ToolRegistry | None = None,
+    permission_policy: PermissionPolicy | None = None,
+) -> None:
+    """Launch the interactive Textual TUI with resolved CLI configuration."""
+    if not is_logging_configured():
+        configure_logging()
+    resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
+    active_policy = _resolve_permission_policy(args, permission_policy)
+    harness = Harness(
+        config=resolved_config,
+        workspace_root=workspace_root,
+        registry=registry,
+        max_turns=max_turns,
+        permission_policy=active_policy,
+        lsp_tool=lsp_tool_override,
+    )
+    tui_app = HarnessTuiApp(harness)
+    with suppress_stderr_logging():
+        tui_app.run()
 
 
 def run_agent(  # noqa: PLR0913

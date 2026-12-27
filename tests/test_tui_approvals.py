@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
-from textual.widgets import Button, Input, Static
+from textual.widgets import Input, Static
 
 from the_harness.config import load_config
 from the_harness.harness import Harness
@@ -377,7 +377,10 @@ class TestTuiApprovalsPilot:
 
                 feedback_input = app.query_one("#approval-feedback", Input)
                 feedback_input.value = "use a different name"
-                await pilot.click("#approval-deny")
+                await pilot.press("down", "down", "down")
+                await pilot.pause()
+                assert feedback_input.has_focus
+                await pilot.press("enter")
                 await _wait_for_idle(app)
 
                 assert writer.calls == []
@@ -420,9 +423,8 @@ class TestTuiApprovalsPilot:
                 composer.post_message(PromptComposer.Submitted("read .env"))
                 await _wait_for_prompt(app)
 
-                session_btn = app.query_one("#approval-allow-session", Button)
-                assert session_btn.disabled is True
-                assert session_btn.has_class("hidden")
+                session_option = app.query_one("#approval-allow-session")
+                assert session_option.has_class("hidden")
 
                 rendered_statics = " ".join(
                     str(w.render()) for w in app.query(ApprovalPrompt).first().query(Static)
@@ -435,7 +437,14 @@ class TestTuiApprovalsPilot:
                 await pilot.pause()
                 assert app._harness.permission_policy.mode is PermissionMode.full_auto
 
-                await pilot.click("#approval-deny")
+                # Sensitive prompt skips hidden session option on down arrow.
+                prompt = app.query_one(ApprovalPrompt)
+                assert prompt.selected_option == "allow_once"
+                await pilot.press("down")
+                await pilot.pause()
+                assert prompt.selected_option == "deny"
+
+                await pilot.press("enter")
                 await _wait_for_idle(app)
                 assert reader.calls == []
 
@@ -506,6 +515,51 @@ class TestTuiApprovalsPilot:
         assert preview_threads
         assert all(tid != main_thread_id for tid in preview_threads)
 
+    def test_radio_keyboard_navigation_and_feedback_wrap(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            app = _make_app(tmp_path, _FakeStreamClient([]))
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                callback = app._harness.permission_policy.approval_callback
+                assert callback is not None
+                req = _make_request(
+                    "Write",
+                    {"file_path": "nav.txt", "content": "hi"},
+                    tool_call_id="nav-tc-1",
+                )
+                task = asyncio.create_task(callback(req))
+                await _wait_for_prompt(app)
+
+                prompt = app.query_one(ApprovalPrompt)
+                feedback_input = app.query_one("#approval-feedback", Input)
+                assert prompt.selected_option == "allow_once"
+
+                await pilot.press("down")
+                await pilot.pause()
+                assert prompt.selected_option == "allow_session"
+
+                await pilot.press("down")
+                await pilot.pause()
+                assert prompt.selected_option == "deny"
+
+                await pilot.press("down")
+                await pilot.pause()
+                assert prompt.selected_option == "feedback"
+                assert feedback_input.has_focus
+
+                # Up arrow from feedback input returns to Deny and restores prompt focus.
+                await pilot.press("up")
+                await pilot.pause()
+                assert prompt.selected_option == "deny"
+                assert not feedback_input.has_focus
+
+                # Pressing "2" jumps straight to Allow for session and resolves.
+                await pilot.press("2")
+                decision = await task
+                assert decision.action == "allow_session"
+
+        asyncio.run(_run())
+
 
 async def _wait_for_prompt(app: HarnessTuiApp, *, timeout_seconds: float = 5.0) -> None:
     elapsed = 0.0
@@ -514,8 +568,8 @@ async def _wait_for_prompt(app: HarnessTuiApp, *, timeout_seconds: float = 5.0) 
         elapsed += 0.02
         if elapsed >= timeout_seconds:
             raise TimeoutError("Timed out waiting for ApprovalPrompt")
-    btn = app.query_one("#approval-allow-once", Button)
-    btn.scroll_visible(animate=False)
+    row = app.query_one("#approval-allow-once")
+    row.scroll_visible(animate=False)
     await asyncio.sleep(0.05)
 
 

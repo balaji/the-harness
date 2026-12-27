@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
-from textual.widgets import Button, Static
+from textual.widgets import Static
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk, make_config
 from the_harness.runtime import (
@@ -437,8 +437,8 @@ async def _wait_for_prompt(app: HarnessTuiApp, *, timeout_seconds: float = 5.0) 
         elapsed += 0.02
         if elapsed >= timeout_seconds:
             raise TimeoutError("Timed out waiting for ApprovalPrompt")
-    btn = app.query_one("#approval-allow-once", Button)
-    btn.scroll_visible(animate=False)
+    row = app.query_one("#approval-allow-once")
+    row.scroll_visible(animate=False)
     await asyncio.sleep(0.05)
 
 

@@ -10,27 +10,37 @@ Screen {
 
 #composer {
     height: auto;
-    border-top: solid $accent;
     padding: 0 1;
+    margin: 0 0 1 0;
+}
+
+#slash-autocomplete {
+    height: auto;
+    max-height: 8;
+    margin: 0 0 1 0;
+    border: round $primary;
+    background: $surface;
+}
+
+#slash-autocomplete.hidden {
+    display: none;
 }
 
 #busy-indicator {
     height: 1;
     color: $warning;
-    display: none;
-}
-
-#busy-indicator.visible {
-    display: block;
 }
 
 #prompt-input {
     height: 4;
     border: tall $primary;
+    background: $surface;
 }
 
 #status-bar {
     height: auto;
+    min-height: 1;
+    content-align: left middle;
     padding: 0 1;
     background: $panel;
     color: $text-muted;
@@ -46,19 +56,19 @@ Screen {
     height: auto;
     margin: 1 0 0 0;
     padding: 0 1;
-    border-left: thick $accent;
+    align: right top;
+}
+
+.message-user .message-body {
+    width: auto;
+    max-width: 80%;
+    text-align: left;
 }
 
 .message-assistant {
     height: auto;
     margin: 1 0 0 0;
     padding: 0 1;
-    border-left: thick $success;
-}
-
-.message-role {
-    text-style: bold;
-    color: $text-muted;
 }
 
 .reasoning-block {
@@ -101,8 +111,8 @@ ToolCard.status-error { border-left: thick $error; }
 ToolCard.status-timeout { border-left: thick $warning; }
 ToolCard.status-denied { border-left: thick $warning; }
 .tool-card-header { height: auto; text-style: bold; }
-.tool-card-body { height: auto; padding: 0 0 0 2; }
-.tool-card-toggle { height: auto; padding: 0 0 0 2; color: $text-muted; }
+.tool-card-body { height: auto; padding: 0 0 0 2; color: $text-muted; }
+.tool-card-toggle { height: auto; padding: 0 0 0 2; color: $text-disabled; }
 .hidden { display: none; }
 """
 
@@ -151,13 +161,45 @@ ApprovalPrompt.sensitive .approval-header {
     color: $text-muted;
     text-style: italic;
 }
-.approval-feedback {
-    margin: 0 0 1 0;
-}
-.approval-actions {
+.approval-options {
     height: auto;
 }
-.approval-actions Button {
-    margin: 0 1 0 0;
+.approval-option {
+    height: 1;
+    padding: 0 1;
+    color: $text;
+}
+.approval-option.selected {
+    background: $boost;
+    color: $text;
+    text-style: bold;
+}
+#approval-feedback-row {
+    height: 1;
+    layout: horizontal;
+}
+.approval-feedback-prefix {
+    width: auto;
+    height: 1;
+    color: $text;
+}
+.approval-option.selected .approval-feedback-prefix {
+    text-style: bold;
+}
+.approval-feedback {
+    width: 1fr;
+    height: 1;
+    border: none;
+    padding: 0;
+    background: transparent;
+}
+.approval-feedback:focus {
+    border: none;
+    background: transparent;
+}
+.approval-hint {
+    height: 1;
+    margin: 1 0 0 0;
+    color: $text-muted;
 }
 """

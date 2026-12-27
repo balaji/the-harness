@@ -26,8 +26,10 @@ from the_harness.runtime import (
     TurnUsage,
     next_permission_mode,
 )
+from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.approval import ApprovalPrompt
 from the_harness.tui.approval_preview import build_approval_preview
+from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
@@ -114,6 +116,8 @@ class HarnessTuiApp(App[None]):
         self.query_one("#composer", PromptComposer).focus_input()
         if self._session is None:
             self._session = await asyncio.to_thread(self._create_session)
+        skills = await asyncio.to_thread(identified_claude_skills, self._harness.workspace_root)
+        self.query_one("#composer", PromptComposer).set_slash_commands(build_slash_commands(skills))
         self._refresh_git_branch()
 
     def on_unmount(self) -> None:
@@ -125,10 +129,14 @@ class HarnessTuiApp(App[None]):
         self._logging_stack.close()
 
     def action_cancel_active(self) -> None:
-        """Deny an open approval prompt or cancel the active turn on Escape."""
+        """Deny an open approval prompt, close autocomplete, or cancel the active turn."""
         if self._active_approval is not None:
             self._reset_exit_prompt()
             self._active_approval.cancel()
+            return
+        composer = self.query_one("#composer", PromptComposer)
+        if composer.is_autocomplete_visible:
+            composer.hide_autocomplete()
             return
         if self._cancel_active_turn():
             self._reset_exit_prompt()

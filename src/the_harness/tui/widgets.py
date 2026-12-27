@@ -69,8 +69,7 @@ class UserMessage(VerticalGroup):
         self._text = text
 
     def compose(self) -> ComposeResult:
-        """Render the user role label and plain-text message body."""
-        yield Static("You", classes="message-role", markup=False)
+        """Render the plain-text user message body."""
         yield Static(self._text, classes="message-body", markup=False)
 
     @property
@@ -115,10 +114,6 @@ class AssistantMessage(VerticalGroup):
         self._reasoning_block: ReasoningBlock | None = None
         self._markdown: Markdown | None = None
         self._stream: MarkdownStream | None = None
-
-    def compose(self) -> ComposeResult:
-        """Render the assistant role label before lazy content blocks mount."""
-        yield Static("Assistant", classes="message-role", markup=False)
 
     @property
     def text(self) -> str:

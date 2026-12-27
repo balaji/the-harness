@@ -7,6 +7,12 @@ import pytest
 from textual.widgets import Static
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk, make_usage
+from the_harness.tui.autocomplete import (
+    SlashAutocomplete,
+    SlashCommand,
+    extract_slash_query,
+    filter_slash_commands,
+)
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.widgets import AssistantMessage, UserMessage
 
@@ -40,11 +46,13 @@ class TestComposerAndSessionPilot:
                 assert prompt_input.text == "line1\nline2\nline3\nline4"
                 assert client.requests == []
 
+                idle_composer_height = composer.size.height
                 await pilot.press("enter")
                 await pilot.pause()
                 assert prompt_input.text == ""
                 assert composer.is_busy is True
                 assert prompt_input.disabled is True
+                assert composer.size.height == idle_composer_height
                 indicator = app.query_one("#busy-indicator", Static)
                 assert indicator.has_class("visible")
 
@@ -53,6 +61,7 @@ class TestComposerAndSessionPilot:
                 await pilot.pause()
                 assert composer.is_busy is False
                 assert prompt_input.disabled is False
+                assert composer.size.height == idle_composer_height
                 assert not indicator.has_class("visible")
                 assert len(client.requests) == 1
                 assert client.requests[0]["messages"][-1]["content"] == "line1\nline2\nline3\nline4"
@@ -124,3 +133,102 @@ class TestComposerAndSessionPilot:
 
         asyncio.run(_run())
         assert len(client.requests) == 2
+
+    def test_alt_f_and_alt_b_move_cursor_by_word(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                prompt_input.insert("hello this is a test")
+                prompt_input.move_cursor((0, 0))
+
+                await pilot.press("alt+f")
+                assert prompt_input.cursor_location == (0, 5)
+                await pilot.press("alt+f")
+                assert prompt_input.cursor_location == (0, 10)
+                await pilot.press("alt+b")
+                assert prompt_input.cursor_location == (0, 6)
+                await pilot.press("alt+b")
+                assert prompt_input.cursor_location == (0, 0)
+
+        asyncio.run(_run())
+
+    def test_slash_query_extraction_and_filtering(self) -> None:
+        assert extract_slash_query("/", (0, 1)) == ""
+        assert extract_slash_query("/cl", (0, 3)) == "cl"
+        assert extract_slash_query("hello /cl", (0, 9)) is None
+        assert extract_slash_query("//clear", (0, 7)) is None
+        assert extract_slash_query("line1\n/cl", (1, 3)) is None
+        assert extract_slash_query("/clear arg", (0, 10)) is None
+
+        sample = (
+            SlashCommand(name="clear", description="Clear"),
+            SlashCommand(name="exit", description="Exit"),
+            SlashCommand(name="commit", description="Commit"),
+        )
+        assert [c.name for c in filter_slash_commands("c", sample)] == ["clear", "commit"]
+
+    def test_slash_autocomplete_only_at_start_and_keyboard_flow(self, tmp_path: Path) -> None:
+        sample = (
+            SlashCommand(name="clear", description="Clear"),
+            SlashCommand(name="exit", description="Exit"),
+            SlashCommand(name="commit", description="Commit"),
+        )
+
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                popup = app.query_one("#slash-autocomplete", SlashAutocomplete)
+                composer.set_slash_commands(sample)
+
+                prompt_input.insert("hello /c")
+                await pilot.pause()
+                assert not popup.is_visible
+
+                prompt_input.clear()
+                prompt_input.insert("/")
+                await pilot.pause()
+                assert popup.is_visible
+                assert [c.name for c in popup.matches] == ["clear", "exit", "commit"]
+
+                await pilot.press("down")
+                await pilot.pause()
+                selected = popup.selected_command()
+                assert selected is not None
+                assert selected.name == "exit"
+
+                await pilot.press("escape")
+                await pilot.pause()
+                assert not popup.is_visible
+                assert app.is_running is True
+
+                prompt_input.clear()
+                prompt_input.insert("/co")
+                await pilot.pause()
+                assert popup.is_visible
+                assert [c.name for c in popup.matches] == ["commit"]
+
+                await pilot.press("tab")
+                await pilot.pause()
+                assert prompt_input.text == "/commit"
+                assert not popup.is_visible
+
+                prompt_input.clear()
+                prompt_input.insert("/ex")
+                await pilot.pause()
+                assert popup.is_visible
+                await pilot.press("enter")
+                await pilot.pause()
+                assert prompt_input.text == "/exit"
+                assert not popup.is_visible
+                assert app.is_running is True
+
+                await pilot.press("enter")
+                await pilot.pause()
+                assert app.is_running is False
+
+        asyncio.run(_run())

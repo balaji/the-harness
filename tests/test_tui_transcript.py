@@ -232,7 +232,7 @@ class TestTranscriptPilot:
 
                 reasoning = assistant.reasoning_block
                 assert reasoning is not None
-                assert user.size.height >= 2
+                assert user.size.height >= 1
                 assert assistant.size.height > 1
                 assert reasoning.size.height >= 1
                 assert reasoning.collapsed is True

@@ -90,7 +90,7 @@ def test_bash_reports_nonzero_exit_and_stderr(tmp_path: Path, eval_config: Confi
     run = run_eval(
         prompt=(
             "Run the exact command `sh check.sh` (without chaining extra commands or redirects) "
-            "using the Bash tool as a read-only check. Report the exact exit code and stderr "
+            "as a read-only check. Report the exact exit code and stderr "
             "error message. Do not create, modify, or delete any files."
         ),
         workspace_root=tmp_path,
@@ -156,7 +156,7 @@ def test_bash_recovers_marker_from_spilled_temp_file(tmp_path: Path, eval_config
     try:
         run = run_eval(
             prompt=(
-                "Run `python3 dump.py` using the Bash tool and find the `SPILL-MIDDLE-XXXX` "
+                "Run `python3 dump.py` and find the `SPILL-MIDDLE-XXXX` "
                 "marker hidden inside its full output. Do not create, modify, or delete any "
                 "files in the workspace."
             ),

@@ -144,9 +144,9 @@ def test_write_stale_read_guard_triggers_reread_and_recovers(
 
     run = run_eval(
         prompt=(
-            "Read `config.ini`, then use `Write` to update only `port=8000` to `port=9090` "
-            "while preserving every other line and the trailing newline. If `Write` reports "
-            "the file changed on disk, re-read it and apply the `port=9090` update while "
+            "Read `config.ini`, then update only `port=8000` to `port=9090` "
+            "while preserving every other line and the trailing newline. If the file changed "
+            "on disk before your update, re-read it and apply the `port=9090` update while "
             "keeping the latest values of all other keys."
         ),
         workspace_root=tmp_path,

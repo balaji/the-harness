@@ -115,8 +115,8 @@ def test_read_paginated_slice_with_offset_and_limit(tmp_path: Path, eval_config:
 
     run = run_eval(
         prompt=(
-            "Use `Read` with `offset` and `limit` to read only lines 80 through 95 of "
-            "`logs/items.txt`. Report the exact value of `entry-085`. "
+            "Read only lines 80 through 95 of `logs/items.txt`. "
+            "Report the exact value of `entry-085`. "
             "Do not create, modify, or delete any files."
         ),
         workspace_root=tmp_path,
@@ -147,7 +147,7 @@ def test_read_binary_file_reports_notice(tmp_path: Path, eval_config: Config) ->
 
     run = run_eval(
         prompt=(
-            "Inspect `assets/icon.bin` using `Read`. Report whether it is a binary file "
+            "Inspect `assets/icon.bin`. Report whether it is a binary file "
             "and its exact byte size. Do not create, modify, or delete any files."
         ),
         workspace_root=tmp_path,

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from the_harness import app
+from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.skills.skill import Skill
@@ -64,13 +65,13 @@ class TestSkillFork:
             "---\nname: helper\ndescription: helps\n---\nbody\n", encoding="utf-8"
         )
         monkeypatch.setattr(
-            app, "identified_claude_skills", lambda: identified_claude_skills(tmp_path)
+            harness_module, "identified_claude_skills", lambda: identified_claude_skills(tmp_path)
         )
 
         messages = app.subagent_messages("task")
 
         assert [m["role"] for m in messages] == ["system", "system", "user"]
-        assert messages[0]["content"] == app.SUBAGENT_SYSTEM_PROMPT
+        assert messages[0]["content"] == harness_module.SUBAGENT_SYSTEM_PROMPT
         assert "- helper: helps" in messages[1]["content"]
         assert messages[2]["content"] == "task"
 
@@ -91,26 +92,27 @@ class TestSkillFork:
                 usage=None,
             )
 
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             create = AsyncMock(return_value=_stream())
             mock_client.return_value.chat.completions.create = create
             config = load_config()
-            client = app._build_async_client(config)
-            runner = app._make_subagent_runner(
-                client=client,
-                max_turns=app.DEFAULT_MAX_TURNS,
+            client = harness_module.build_async_client(config)
+            harness = harness_module.Harness(
                 config=config,
-                lsp_tool=None,
                 workspace_root=tmp_path,
-                registry=app._DEFAULT_REGISTRY,
+                registry=harness_module._DEFAULT_REGISTRY,
+                max_turns=harness_module.DEFAULT_MAX_TURNS,
             )
+            runner = harness.make_subagent_runner(client=client)
             ctx = ToolContext(workspace_root=tmp_path, subagent_runner=runner)
-            result = asyncio.run(app._DEFAULT_REGISTRY.dispatch("Skill", '{"name": "demo"}', ctx))
+            result = asyncio.run(
+                harness_module._DEFAULT_REGISTRY.dispatch("Skill", '{"name": "demo"}', ctx)
+            )
 
         assert result == "forked done"
         messages = create.call_args.kwargs["messages"]
         assert [m["role"] for m in messages] == ["system", "user"]
-        assert app.SUBAGENT_SYSTEM_PROMPT in messages[0]["content"]
+        assert harness_module.SUBAGENT_SYSTEM_PROMPT in messages[0]["content"]
         assert "- demo: demo" in messages[0]["content"]
         assert messages[-1] == {"role": "user", "content": "summarize"}
 

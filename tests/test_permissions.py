@@ -12,6 +12,7 @@ import pytest
 
 from evals import harness as eval_harness
 from the_harness import _build_parser, app
+from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.runtime import (
     AgentEvent,
@@ -673,14 +674,14 @@ class TestSubagentInheritanceAndCLI:
                 _text_stream("sub done"),
             ]
         )
-        runner = app._make_subagent_runner(
-            client=fake_client,  # type: ignore[arg-type]
-            max_turns=5,
+        runner = harness_module.Harness(
             config=_config(),
-            lsp_tool=None,
             workspace_root=tmp_path,
             registry=registry,
+            max_turns=5,
             permission_policy=policy,
+        ).make_subagent_runner(
+            client=fake_client,  # type: ignore[arg-type]
         )
 
         result = asyncio.run(runner("write a file"))
@@ -702,14 +703,14 @@ class TestSubagentInheritanceAndCLI:
                 _text_stream("denied"),
             ]
         )
-        plan_runner = app._make_subagent_runner(
-            client=fake_client_plan,  # type: ignore[arg-type]
-            max_turns=5,
+        plan_runner = harness_module.Harness(
             config=_config(),
-            lsp_tool=None,
             workspace_root=tmp_path,
             registry=registry,
+            max_turns=5,
             permission_policy=policy,
+        ).make_subagent_runner(
+            client=fake_client_plan,  # type: ignore[arg-type]
         )
         assert asyncio.run(plan_runner("try write")) == "denied"
         assert len(writer.calls) == 1
@@ -756,7 +757,7 @@ class TestSubagentInheritanceAndCLI:
         fake_client = _FakeAsyncClient(
             [_tool_stream("c1", "Write", {"file_path": "x.txt"}), _text_stream("blocked")]
         )
-        with patch.object(app, "AsyncOpenAI", return_value=fake_client):
+        with patch.object(harness_module, "AsyncOpenAI", return_value=fake_client):
             result = app.the_loop(
                 parser.parse_args(["-p", "create x.txt", "--permission-mode", "plan"]),
                 config=_config(),

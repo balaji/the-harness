@@ -8,12 +8,8 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
-from the_harness.app import (
-    _initialize_messages_async,
-    _session_from_raw_messages,
-    subagent_messages,
-)
 from the_harness.config import Config
+from the_harness.harness import Harness
 from the_harness.prompt import build_system_prompt
 from the_harness.runtime import (
     AgentEvent,
@@ -26,7 +22,7 @@ from the_harness.runtime import (
     TurnError,
     TurnStart,
 )
-from the_harness.session import Message, Session, TokenUsage
+from the_harness.session import Message, Session, TokenUsage, session_from_raw_messages
 from the_harness.skills.skill import AsyncSubagentRunner
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
@@ -256,16 +252,15 @@ async def _build_session(
         session.add_user_message(prompt)
         return session
 
-    raw_messages = await _initialize_messages_async(
+    harness = Harness(workspace_root=workspace_root, registry=registry)
+    raw_messages = await harness.initialize_messages(
         prompt,
-        workspace_root=workspace_root,
         subagent_runner=subagent_runner,
-        registry=registry,
         system_prompt=system_prompt,
         user_config_dir=user_config_dir,
         include_user_global=include_user_global,
     )
-    return _session_from_raw_messages(raw_messages, workspace_root)
+    return session_from_raw_messages(raw_messages, workspace_root)
 
 
 def _make_subagent_runner(
@@ -287,8 +282,8 @@ def _make_subagent_runner(
     shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
 
     async def _runner(body: str) -> str | None:
-        sub_session = _session_from_raw_messages(
-            subagent_messages(body, workspace_root=workspace_root),
+        sub_session = session_from_raw_messages(
+            Harness(workspace_root=workspace_root).subagent_messages(body),
             workspace_root,
         )
         sub_ctx = ToolContext(

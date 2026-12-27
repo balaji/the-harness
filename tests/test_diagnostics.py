@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from the_harness import app
+from the_harness import app, harness as harness_module
+from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.tools.lsp import LSPTool
 
@@ -237,7 +238,7 @@ class TestDiagnosticsInAgentLoop:
             captured_messages.append([dict(m) for m in messages])
             return responses.pop(0)
 
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(side_effect=fake_create)
             result = app.the_loop(
                 argparse.Namespace(p="fix it", permission_mode="auto_edit"),

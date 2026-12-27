@@ -11,6 +11,7 @@ from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
 from the_harness.runtime import (
     AgentEvent,
+    ApprovalRequired,
     ReasoningDelta,
     TextDelta,
     ToolCallResult,
@@ -22,14 +23,14 @@ from the_harness.runtime import (
 )
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
+from the_harness.tui.styles import APP_CSS
+from the_harness.tui.tool_card import ToolCard
 from the_harness.tui.widgets import (
     TRUNCATED_NOTICE,
     AssistantMessage,
     TranscriptNotice,
     TranscriptView,
     UserMessage,
-    format_tool_result,
-    format_tool_start,
     format_turn_error,
 )
 from the_harness.utils.git import detect_git_branch
@@ -43,90 +44,6 @@ if TYPE_CHECKING:
 
 CLEAR_COMMAND = "/clear"
 EXIT_COMMAND = "/exit"
-
-APP_CSS = """
-Screen {
-    layout: vertical;
-}
-
-#transcript {
-    height: 1fr;
-    padding: 0 1;
-}
-
-#composer {
-    height: auto;
-    border-top: solid $accent;
-    padding: 0 1;
-}
-
-#busy-indicator {
-    height: 1;
-    color: $warning;
-    display: none;
-}
-
-#busy-indicator.visible {
-    display: block;
-}
-
-#prompt-input {
-    height: 4;
-    border: tall $primary;
-}
-
-#status-bar {
-    height: auto;
-    padding: 0 1;
-    background: $panel;
-    color: $text-muted;
-}
-
-.message-user {
-    height: auto;
-    margin: 1 0 0 0;
-    padding: 0 1;
-    border-left: thick $accent;
-}
-
-.message-assistant {
-    height: auto;
-    margin: 1 0 0 0;
-    padding: 0 1;
-    border-left: thick $success;
-}
-
-.message-role {
-    text-style: bold;
-    color: $text-muted;
-}
-
-.reasoning-block {
-    margin: 0 0 1 0;
-}
-
-.reasoning-body {
-    color: $text-muted;
-    padding: 0 1;
-}
-
-.transcript-notice {
-    margin: 0 1;
-    padding: 0 1;
-}
-
-.notice-tool {
-    color: $text-muted;
-}
-
-.notice-warning {
-    color: $warning;
-}
-
-.notice-error {
-    color: $error;
-}
-"""
 
 
 class HarnessTuiApp(App[None]):
@@ -149,6 +66,7 @@ class HarnessTuiApp(App[None]):
         self._include_user_global = include_user_global
         self._git_branch_detector = git_branch_detector
         self._active_assistant: AssistantMessage | None = None
+        self._tool_cards: dict[str, ToolCard] = {}
         self._logging_stack = ExitStack()
         self._initial_snapshot = self._build_initial_snapshot()
 
@@ -228,6 +146,7 @@ class HarnessTuiApp(App[None]):
         composer = self.query_one("#composer", PromptComposer)
         status_bar = self.query_one("#status-bar", StatusBar)
         await self._finalize_active_assistant()
+        self._tool_cards.clear()
         await transcript.clear_entries()
         self._session = await asyncio.to_thread(self._create_session)
         status_bar.update_fields(context_tokens=0, estimated_cost=None)
@@ -259,40 +178,90 @@ class HarnessTuiApp(App[None]):
 
     async def _handle_event(self, event: AgentEvent) -> None:
         transcript = self.query_one("#transcript", TranscriptView)
-        if isinstance(event, TurnStart):
-            await self._finalize_active_assistant()
-        elif isinstance(event, ReasoningDelta):
-            assistant = await self._ensure_active_assistant(transcript)
-            await assistant.append_reasoning(event.delta)
-            transcript.follow_if_enabled()
-        elif isinstance(event, TextDelta):
-            assistant = await self._ensure_active_assistant(transcript)
-            await assistant.append_text(event.delta)
-            transcript.follow_if_enabled()
-        elif isinstance(event, (ToolCallStart, ToolCallResult, TurnError)):
-            await self._mount_notice(transcript, event)
+        if isinstance(event, (TurnStart, TurnComplete)):
+            await self._handle_turn_boundary(transcript, event)
+        elif isinstance(event, (ReasoningDelta, TextDelta)):
+            await self._handle_assistant_delta(transcript, event)
+        elif isinstance(event, ToolCallStart):
+            await self._handle_tool_start(transcript, event)
+        elif isinstance(event, ApprovalRequired):
+            self._handle_approval_required(transcript, event)
+        elif isinstance(event, ToolCallResult):
+            await self._handle_tool_result(transcript, event)
+        elif isinstance(event, TurnError):
+            await self._mount_error_notice(transcript, event)
         elif isinstance(event, TurnUsage):
             self._update_usage(event)
-        elif isinstance(event, TurnComplete):
-            await self._finalize_active_assistant()
-            if event.truncated:
-                await transcript.mount(TranscriptNotice(TRUNCATED_NOTICE, classes="notice-warning"))
-                transcript.follow_if_enabled()
 
-    async def _mount_notice(
+    async def _handle_turn_boundary(
         self,
         transcript: TranscriptView,
-        event: ToolCallStart | ToolCallResult | TurnError,
+        event: TurnStart | TurnComplete,
     ) -> None:
         await self._finalize_active_assistant()
-        if isinstance(event, ToolCallStart):
-            text, classes = format_tool_start(event), "notice-tool"
-        elif isinstance(event, ToolCallResult):
-            text = format_tool_result(event)
-            classes = "notice-error" if event.is_error else "notice-tool"
+        if isinstance(event, TurnComplete) and event.truncated:
+            await transcript.mount(TranscriptNotice(TRUNCATED_NOTICE, classes="notice-warning"))
+            transcript.follow_if_enabled()
+
+    async def _handle_assistant_delta(
+        self,
+        transcript: TranscriptView,
+        event: ReasoningDelta | TextDelta,
+    ) -> None:
+        assistant = await self._ensure_active_assistant(transcript)
+        if isinstance(event, ReasoningDelta):
+            await assistant.append_reasoning(event.delta)
         else:
-            text, classes = format_turn_error(event), "notice-error"
-        await transcript.mount(TranscriptNotice(text, classes=classes))
+            await assistant.append_text(event.delta)
+        transcript.follow_if_enabled()
+
+    async def _handle_tool_start(
+        self,
+        transcript: TranscriptView,
+        event: ToolCallStart,
+    ) -> None:
+        await self._finalize_active_assistant()
+        card = ToolCard(event)
+        self._tool_cards[event.tool_call_id] = card
+        await transcript.mount(card)
+        transcript.follow_if_enabled()
+
+    def _handle_approval_required(
+        self,
+        transcript: TranscriptView,
+        event: ApprovalRequired,
+    ) -> None:
+        card = self._tool_cards.get(event.tool_call_id)
+        if card is not None:
+            card.set_awaiting_approval(event.reason)
+            transcript.follow_if_enabled()
+
+    async def _handle_tool_result(
+        self,
+        transcript: TranscriptView,
+        event: ToolCallResult,
+    ) -> None:
+        await self._finalize_active_assistant()
+        card = self._tool_cards.pop(event.tool_call_id, None)
+        if card is None:
+            fallback_start = ToolCallStart(
+                turn=event.turn,
+                tool_call_id=event.tool_call_id,
+                name=event.name,
+                arguments="",
+            )
+            card = ToolCard(fallback_start)
+            await transcript.mount(card)
+        card.complete(event)
+        transcript.follow_if_enabled()
+
+    async def _mount_error_notice(
+        self,
+        transcript: TranscriptView,
+        event: TurnError,
+    ) -> None:
+        await self._finalize_active_assistant()
+        await transcript.mount(TranscriptNotice(format_turn_error(event), classes="notice-error"))
         transcript.follow_if_enabled()
 
     def _update_usage(self, event: TurnUsage) -> None:

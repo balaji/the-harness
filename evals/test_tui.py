@@ -4,11 +4,12 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
+from textual.widgets import Static
 
 from the_harness.config import Config, ConfigError
 from the_harness.harness import Harness
 from the_harness.runtime import PermissionMode, PermissionPolicy
-from the_harness.tui import HarnessTuiApp
+from the_harness.tui import HarnessTuiApp, ToolCard
 from the_harness.tui.composer import PromptComposer
 from the_harness.tui.status import StatusBar
 from the_harness.tui.widgets import AssistantMessage, UserMessage
@@ -30,11 +31,16 @@ async def _wait_for_idle(app: HarnessTuiApp, *, timeout_seconds: float = 45.0) -
             raise TimeoutError("Timed out waiting for TUI turn to finish")
 
 
-def _build_app(tmp_path: Path, eval_config: Config) -> HarnessTuiApp:
+def _build_app(
+    tmp_path: Path,
+    eval_config: Config,
+    *,
+    permission_mode: PermissionMode = PermissionMode.ask,
+) -> HarnessTuiApp:
     harness = Harness(
         config=eval_config,
         workspace_root=tmp_path,
-        permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+        permission_policy=PermissionPolicy(mode=permission_mode),
     )
     return HarnessTuiApp(harness, include_user_global=False)
 
@@ -142,5 +148,79 @@ def test_tui_clear_resets_session_and_status(
             assistants = list(app.query(AssistantMessage))
             assert assistants
             assert "AMBER-9173" not in assistants[-1].text
+
+    asyncio.run(_run())
+
+
+def test_tui_tool_cards_read_edit_and_colored_diff(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify tool cards and colored unified diff rendering for real file read/edit turns."""
+    config_file = tmp_path / "config.txt"
+    config_file.write_text("mode = debug\nretries = 3\n", encoding="utf-8")
+
+    async def _run() -> None:
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.auto_edit)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+            composer.post_message(
+                PromptComposer.Submitted(
+                    "Inspect `config.txt` and update `retries = 3` to `retries = 7`, "
+                    "keeping everything else unchanged."
+                )
+            )
+            await _wait_for_idle(app, timeout_seconds=60.0)
+            await pilot.pause()
+
+            updated = config_file.read_text(encoding="utf-8")
+            assert "retries = 7" in updated
+            assert "mode = debug" in updated
+
+            cards = list(app.query(ToolCard))
+            assert cards
+            assert all(card.elapsed_seconds is not None for card in cards)
+            diff_cards = [card for card in cards if card.is_diff and card.state == "success"]
+            assert diff_cards, f"Expected a diff card, got {[c.tool_name for c in cards]}"
+
+            diff_card = diff_cards[0]
+            body = diff_card.query_one(".tool-card-body", Static).render()
+            plain = str(body)
+            assert "-retries = 3" in plain
+            assert "+retries = 7" in plain
+            assert getattr(body, "spans", []), "Expected syntax-colored spans on unified diff"
+
+    asyncio.run(_run())
+
+
+def test_tui_denied_and_error_tool_cards(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify plan-mode denied and missing-file error outcomes render distinct tool cards."""
+    (tmp_path / "notes.txt").write_text("hello\n", encoding="utf-8")
+
+    async def _run() -> None:
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.plan)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+            composer.post_message(
+                PromptComposer.Submitted(
+                    "Use the Read tool on `missing.txt` and use the Write tool to create "
+                    "`blocked.txt` containing `nope`. Report what happened."
+                )
+            )
+            await _wait_for_idle(app, timeout_seconds=60.0)
+            await pilot.pause()
+
+            assert not (tmp_path / "blocked.txt").exists()
+            cards = list(app.query(ToolCard))
+            assert cards
+            assert all(card.elapsed_seconds is not None for card in cards)
+            states = {card.state for card in cards}
+            assert "denied" in states, f"Expected denied card, got states {states}"
+            assert "error" in states, f"Expected error card, got states {states}"
 
     asyncio.run(_run())

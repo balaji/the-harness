@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Iterable
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from the_harness.runtime.errors import redact_secrets
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 PACKAGE_LOGGER_NAME = "the_harness"
 DEFAULT_LOG_LEVEL = logging.WARNING
@@ -100,7 +102,7 @@ class _HarnessStreamHandler(logging.StreamHandler):
         self.setStream(sys.stderr if stream is None else stream)
 
 
-def configure_logging(
+def configure_logging(  # noqa: PLR0913
     level: int | str = DEFAULT_LOG_LEVEL,
     *,
     stream: TextIO | None = None,

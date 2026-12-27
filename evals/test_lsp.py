@@ -1,13 +1,16 @@
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from evals.harness import run_eval, snapshot_workspace
 from evals.lsp_server import LocalLSPServer
-from the_harness.config import Config
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.tools.lsp import LSPTool
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
 

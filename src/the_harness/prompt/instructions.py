@@ -37,12 +37,25 @@ class LoadedInstructions:
     max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS
 
 
+@dataclass(frozen=True)
+class _InstructionLimits:
+    max_file_chars: int
+    max_total_chars: int
+
+
+@dataclass(frozen=True)
+class _CandidateFile:
+    path: Path
+    resolved: Path
+    scope: Literal["user", "project"]
+
+
 def default_user_instructions_dir() -> Path:
     """Return the default user-global instructions directory."""
     return Path.home() / USER_INSTRUCTIONS_SUBDIR
 
 
-def load_instructions(
+def load_instructions(  # noqa: PLR0913
     workspace_root: Path | None = None,
     *,
     git_root: Path | None = None,
@@ -64,7 +77,8 @@ def load_instructions(
         user_config_dir=user_config_dir,
         include_user_global=include_user_global,
     )
-    return _load_candidates(candidates, max_file_chars, max_total_chars)
+    limits = _InstructionLimits(max_file_chars=max_file_chars, max_total_chars=max_total_chars)
+    return _load_candidates(candidates, limits)
 
 
 def _validate_limits(max_file_chars: int, max_total_chars: int) -> None:
@@ -87,8 +101,9 @@ def _candidate_directories(
             user_config_dir if user_config_dir is not None else default_user_instructions_dir()
         )
         candidates.append((global_dir, "user"))
-    for directory in _project_directory_chain(workspace_root, git_root):
-        candidates.append((directory, "project"))
+    candidates.extend(
+        (directory, "project") for directory in _project_directory_chain(workspace_root, git_root)
+    )
     return candidates
 
 
@@ -112,8 +127,7 @@ def _project_directory_chain(workspace_root: Path, git_root: Path | None) -> lis
 
 def _load_candidates(
     candidates: list[tuple[Path, Literal["user", "project"]]],
-    max_file_chars: int,
-    max_total_chars: int,
+    limits: _InstructionLimits,
 ) -> LoadedInstructions:
     seen: set[Path] = set()
     loaded: list[InstructionFile] = []
@@ -127,8 +141,7 @@ def _load_candidates(
             scope,
             seen,
             used_chars=used_chars,
-            max_file_chars=max_file_chars,
-            max_total_chars=max_total_chars,
+            limits=limits,
         )
         any_truncated = any_truncated or file_truncated or omitted_path is not None
         if omitted_path is not None:
@@ -140,8 +153,8 @@ def _load_candidates(
         files=tuple(loaded),
         truncated=any_truncated,
         omitted_paths=tuple(omitted_paths),
-        max_file_chars=max_file_chars,
-        max_total_chars=max_total_chars,
+        max_file_chars=limits.max_file_chars,
+        max_total_chars=limits.max_total_chars,
     )
 
 
@@ -151,30 +164,27 @@ def _load_single_candidate(
     seen: set[Path],
     *,
     used_chars: int,
-    max_file_chars: int,
-    max_total_chars: int,
+    limits: _InstructionLimits,
 ) -> tuple[InstructionFile | None, Path | None, int, bool]:
-    candidate = _select_instruction_file(directory)
-    if candidate is None:
+    path = _select_instruction_file(directory)
+    if path is None:
         return None, None, used_chars, False
-    resolved = candidate.resolve()
+    resolved = path.resolve()
     if resolved in seen:
-        logger.debug("Skipping duplicate instruction file %s (resolved to %s)", candidate, resolved)
+        logger.debug("Skipping duplicate instruction file %s (resolved to %s)", path, resolved)
         return None, None, used_chars, False
     seen.add(resolved)
-    raw = _read_bounded_text(candidate, max_file_chars)
+    raw = _read_bounded_text(path, limits.max_file_chars)
     if raw is None or not raw.strip():
         return None, None, used_chars, False
+    candidate = _CandidateFile(path=path, resolved=resolved, scope=scope)
     entry, new_used, was_omitted, file_truncated = _apply_limits(
         candidate,
-        resolved,
-        scope,
         raw,
         used_chars=used_chars,
-        max_file_chars=max_file_chars,
-        max_total_chars=max_total_chars,
+        limits=limits,
     )
-    return entry, (candidate if was_omitted else None), new_used, file_truncated
+    return entry, (path if was_omitted else None), new_used, file_truncated
 
 
 def _select_instruction_file(directory: Path) -> Path | None:
@@ -189,7 +199,7 @@ def _select_instruction_file(directory: Path) -> Path | None:
 
 def _read_bounded_text(path: Path, max_file_chars: int) -> str | None:
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
+        with path.open(encoding="utf-8", errors="replace") as handle:
             return handle.read(max_file_chars + 1)
     except OSError as exc:
         logger.warning("Failed to read instruction file %s: %s", path, exc)
@@ -197,54 +207,56 @@ def _read_bounded_text(path: Path, max_file_chars: int) -> str | None:
 
 
 def _apply_limits(
-    path: Path,
-    resolved: Path,
-    scope: Literal["user", "project"],
+    candidate: _CandidateFile,
     raw: str,
     *,
     used_chars: int,
-    max_file_chars: int,
-    max_total_chars: int,
+    limits: _InstructionLimits,
 ) -> tuple[InstructionFile | None, int, bool, bool]:
-    file_truncated = len(raw) > max_file_chars
-    content = raw[:max_file_chars].rstrip() if file_truncated else raw.strip()
+    file_truncated = len(raw) > limits.max_file_chars
+    content = raw[: limits.max_file_chars].rstrip() if file_truncated else raw.strip()
     if file_truncated:
-        logger.warning("Truncated instruction file %s to %d characters", path, max_file_chars)
+        logger.warning(
+            "Truncated instruction file %s to %d characters",
+            candidate.path,
+            limits.max_file_chars,
+        )
 
-    remaining = max_total_chars - used_chars
+    remaining = limits.max_total_chars - used_chars
     if remaining <= 0:
         logger.warning(
             "Omitted instruction file %s: combined instructions reached limit of %d characters",
-            path,
-            max_total_chars,
+            candidate.path,
+            limits.max_total_chars,
         )
         return None, used_chars, True, True
 
     if len(content) > remaining:
-        entry = _truncate_to_total_cap(path, resolved, scope, content, remaining, max_total_chars)
-        return entry, max_total_chars, False, True
+        entry = _truncate_to_total_cap(candidate, content, remaining, limits.max_total_chars)
+        return entry, limits.max_total_chars, False, True
 
     new_used = used_chars + len(content)
     if file_truncated:
         content = (
             f"{content}\n\n"
-            f"[Truncated: instruction file exceeded per-file limit of {max_file_chars} characters]"
+            f"[Truncated: instruction file exceeded per-file limit of "
+            f"{limits.max_file_chars} characters]"
         )
-    entry = InstructionFile(path, resolved, scope, content, truncated=file_truncated)
+    entry = InstructionFile(
+        candidate.path, candidate.resolved, candidate.scope, content, truncated=file_truncated
+    )
     return entry, new_used, False, file_truncated
 
 
 def _truncate_to_total_cap(
-    path: Path,
-    resolved: Path,
-    scope: Literal["user", "project"],
+    candidate: _CandidateFile,
     content: str,
     remaining: int,
     max_total_chars: int,
 ) -> InstructionFile:
     logger.warning(
         "Truncated instruction file %s to %d remaining characters (total limit %d)",
-        path,
+        candidate.path,
         remaining,
         max_total_chars,
     )
@@ -252,4 +264,6 @@ def _truncate_to_total_cap(
         f"{content[:remaining].rstrip()}\n\n"
         f"[Truncated: combined instructions reached total limit of {max_total_chars} characters]"
     )
-    return InstructionFile(path, resolved, scope, truncated, truncated=True)
+    return InstructionFile(
+        candidate.path, candidate.resolved, candidate.scope, truncated, truncated=True
+    )

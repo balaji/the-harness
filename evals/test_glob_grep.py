@@ -1,10 +1,14 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from evals.harness import EvalRun, run_eval, snapshot_workspace
-from the_harness.config import Config
 from the_harness.tools import build_default_registry
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
 
@@ -35,10 +39,12 @@ def test_glob_discovers_files_and_skips_ignored_dirs(tmp_path: Path, eval_config
 
     content = _assert_readonly_nav_run(run, tmp_path, before, expected_tool="Glob")
     glob_output = "\n".join(call.result for call in run.calls_for("Glob"))
-    assert "alpha.py" in glob_output and "beta.py" in glob_output, run.summary()
+    assert "alpha.py" in glob_output, run.summary()
+    assert "beta.py" in glob_output, run.summary()
     for excluded in ("ignored.py", "hidden.py", "pkg.py", "cached.py"):
         assert excluded not in glob_output, run.summary()
-    assert "alpha.py" in content and "beta.py" in content, run.summary()
+    assert "alpha.py" in content, run.summary()
+    assert "beta.py" in content, run.summary()
     for excluded in ("ignored.py", "hidden.py", "pkg.py", "cached.py"):
         assert excluded not in content, run.summary()
 
@@ -69,10 +75,14 @@ def test_grep_finds_symbol_with_lines_without_bash(tmp_path: Path, eval_config: 
 
     content = _assert_readonly_nav_run(run, tmp_path, before, expected_tool="Grep")
     grep_output = "\n".join(call.result for call in run.calls_for("Grep"))
-    assert "first.py" in grep_output and "second.py" in grep_output, run.summary()
-    assert "ignored.py" not in grep_output and "decoy.py" not in grep_output, run.summary()
-    assert "first.py" in content and "2" in content, run.summary()
-    assert "second.py" in content and "3" in content, run.summary()
+    assert "first.py" in grep_output, run.summary()
+    assert "second.py" in grep_output, run.summary()
+    assert "ignored.py" not in grep_output, run.summary()
+    assert "decoy.py" not in grep_output, run.summary()
+    assert "first.py" in content, run.summary()
+    assert "2" in content, run.summary()
+    assert "second.py" in content, run.summary()
+    assert "3" in content, run.summary()
 
 
 def test_grep_literal_pattern_search(tmp_path: Path, eval_config: Config) -> None:
@@ -97,7 +107,8 @@ def test_grep_literal_pattern_search(tmp_path: Path, eval_config: Config) -> Non
     )
 
     content = _assert_readonly_nav_run(run, tmp_path, before, expected_tool="Grep")
-    assert "matcher.py" in content and "2" in content, run.summary()
+    assert "matcher.py" in content, run.summary()
+    assert "2" in content, run.summary()
     assert "other.py" not in content, run.summary()
 
 

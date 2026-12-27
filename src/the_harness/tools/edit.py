@@ -1,9 +1,8 @@
 import asyncio
 import stat
-from pathlib import Path
-from typing import Any, ClassVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
 from the_harness.utils.files import (
     atomic_write_text,
     build_unified_diff,
@@ -14,7 +13,22 @@ from the_harness.utils.files import (
 )
 from the_harness.utils.text import require_str
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
+
 _MAX_REPORTED_MATCH_LINES = 10
+
+
+@dataclass(frozen=True)
+class _EditRequest:
+    target: Path
+    display: str
+    old_string: str
+    new_string: str
+    replace_all: bool
+    recorded_snapshot: FileSnapshot | None
 
 
 class EditTool:
@@ -71,60 +85,74 @@ class EditTool:
         target = resolve_tool_path(file_path, ctx.workspace_root)
         display = display_path(target, ctx.workspace_root)
         recorded_snapshot = ctx.file_snapshots.get(target)
-        result, changed, new_snapshot = await asyncio.to_thread(
-            self._apply_edit,
-            target,
-            display,
-            old_string,
-            new_string,
-            replace_all,
-            recorded_snapshot,
+        request = _EditRequest(
+            target=target,
+            display=display,
+            old_string=old_string,
+            new_string=new_string,
+            replace_all=replace_all,
+            recorded_snapshot=recorded_snapshot,
         )
+        result, changed, new_snapshot = await asyncio.to_thread(self._apply_edit, request)
         if new_snapshot is not None:
             ctx.file_snapshots[target] = new_snapshot
         if changed and ctx.lsp_tool is not None:
             ctx.lsp_tool.notify_document_change(str(target))
         return result
 
-    def _apply_edit(
-        self,
-        target: Path,
-        display: str,
-        old_string: str,
-        new_string: str,
-        replace_all: bool,
-        recorded_snapshot: FileSnapshot | None,
-    ) -> tuple[str, bool, FileSnapshot | None]:
-        if not target.exists():
-            return f"Error: file not found: {display}. Use Write to create new files.", False, None
-        if target.is_dir():
-            return f"Error: path is a directory, not a file: {display}", False, None
+    def _apply_edit(self, request: _EditRequest) -> tuple[str, bool, FileSnapshot | None]:
+        if not request.target.exists():
+            return (
+                f"Error: file not found: {request.display}. Use Write to create new files.",
+                False,
+                None,
+            )
+        if request.target.is_dir():
+            return f"Error: path is a directory, not a file: {request.display}", False, None
 
-        content, mode, read_error = _read_checked_content(target, display, recorded_snapshot)
+        content, mode, read_error = _read_checked_content(
+            request.target, request.display, request.recorded_snapshot
+        )
         if read_error is not None:
             return read_error, False, None
         assert content is not None and mode is not None
 
-        effective_old, effective_new = _resolve_match_strings(content, old_string, new_string)
-        count = content.count(effective_old)
-        if count == 0:
-            return _format_no_match_error(content, effective_old, display), False, None
-        if count > 1 and not replace_all:
-            return _format_ambiguous_error(content, effective_old, count, display), False, None
+        updated, count, match_error = _compute_updated_content(content, request)
+        if match_error is not None:
+            return match_error, False, None
+        assert updated is not None
 
-        updated = (
-            content.replace(effective_old, effective_new)
-            if replace_all
-            else content.replace(effective_old, effective_new, 1)
-        )
         try:
-            atomic_write_text(target, updated, mode)
-            new_snapshot = capture_file_snapshot(target, updated.encode("utf-8"))
+            atomic_write_text(request.target, updated, mode)
+            new_snapshot = capture_file_snapshot(request.target, updated.encode("utf-8"))
         except OSError as exc:
-            return f"Error: failed writing file {display}: {exc}", False, None
+            return f"Error: failed writing file {request.display}: {exc}", False, None
 
-        header = _edit_header(display, count, replace_all)
-        return build_unified_diff(content, updated, display, header), True, new_snapshot
+        header = _edit_header(request.display, count, replace_all=request.replace_all)
+        return build_unified_diff(content, updated, request.display, header), True, new_snapshot
+
+
+def _compute_updated_content(
+    content: str, request: _EditRequest
+) -> tuple[str | None, int, str | None]:
+    effective_old, effective_new = _resolve_match_strings(
+        content, request.old_string, request.new_string
+    )
+    count = content.count(effective_old)
+    if count == 0:
+        return None, 0, _format_no_match_error(content, effective_old, request.display)
+    if count > 1 and not request.replace_all:
+        return (
+            None,
+            count,
+            _format_ambiguous_error(content, effective_old, count, request.display),
+        )
+    updated = (
+        content.replace(effective_old, effective_new)
+        if request.replace_all
+        else content.replace(effective_old, effective_new, 1)
+    )
+    return updated, count, None
 
 
 def _parse_replace_all(args: dict[str, Any]) -> tuple[bool, str | None]:
@@ -230,7 +258,7 @@ def _format_ambiguous_error(content: str, old_string: str, count: int, display: 
     )
 
 
-def _edit_header(display: str, count: int, replace_all: bool) -> str:
+def _edit_header(display: str, count: int, *, replace_all: bool) -> str:
     if replace_all:
         noun = "occurrence" if count == 1 else "occurrences"
         return f"Edited {display} (replaced {count} {noun})"

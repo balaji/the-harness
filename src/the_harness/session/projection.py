@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Sequence
-from typing import Any, cast
-
-from openai.types.chat import ChatCompletionMessageParam
+from typing import TYPE_CHECKING, Any, cast
 
 from the_harness.session.models import Message, MessageRole, Session, ToolCallRecord
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from openai.types.chat import ChatCompletionMessageParam
 
 _PROTECTED_ASSISTANT_KEYS: frozenset[str] = frozenset({"role", "content", "tool_calls"})
 _PROTECTED_TOOL_CALL_KEYS: frozenset[str] = frozenset({"id", "type", "function"})
@@ -22,8 +24,8 @@ def session_from_raw_messages(
     """Convert raw OpenAI message params into a ``Session``."""
     session = Session(workspace_root=workspace_root)
     for raw in messages:
-        data = cast(dict[str, Any], raw)
-        role = cast(MessageRole, data["role"])
+        data = cast("dict[str, Any]", raw)
+        role = cast("MessageRole", data["role"])
         raw_calls = data.get("tool_calls") or ()
         tool_calls = tuple(
             ToolCallRecord(
@@ -83,7 +85,7 @@ def to_openai_messages(
 
     if system_parts:
         merged_system = cast(
-            ChatCompletionMessageParam,
+            "ChatCompletionMessageParam",
             {"role": "system", "content": "\n\n".join(system_parts)},
         )
         return [merged_system, *projected]
@@ -92,14 +94,14 @@ def to_openai_messages(
 
 def _project_user_message(msg: Message) -> ChatCompletionMessageParam:
     return cast(
-        ChatCompletionMessageParam,
+        "ChatCompletionMessageParam",
         {"role": "user", "content": "" if msg.content is None else msg.content},
     )
 
 
 def _project_tool_message(msg: Message) -> ChatCompletionMessageParam:
     return cast(
-        ChatCompletionMessageParam,
+        "ChatCompletionMessageParam",
         {
             "role": "tool",
             "tool_call_id": msg.tool_call_id or "",
@@ -123,7 +125,7 @@ def _project_assistant_message(msg: Message) -> ChatCompletionMessageParam:
     if msg.reasoning is not None and "reasoning_content" not in param:
         param["reasoning_content"] = msg.reasoning
 
-    return cast(ChatCompletionMessageParam, param)
+    return cast("ChatCompletionMessageParam", param)
 
 
 def _project_tool_call(tool_call: ToolCallRecord) -> dict[str, Any]:

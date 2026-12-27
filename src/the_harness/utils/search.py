@@ -97,7 +97,7 @@ def rg_cwd_and_target_args(target: Path, workspace_root: Path) -> tuple[Path, li
     except ValueError:
         cwd = target if target.is_dir() else target.parent
         return cwd, ["--", str(target)]
-    if rel == Path("."):
+    if rel == Path():
         return resolved_root, []
     return resolved_root, ["--", rel.as_posix()]
 
@@ -106,7 +106,7 @@ async def run_rg(
     rg_path: str,
     args: list[str],
     cwd: Path,
-    timeout: float = RG_TIMEOUT_SECONDS,
+    timeout_seconds: float = RG_TIMEOUT_SECONDS,
 ) -> tuple[int, str, str]:
     """Execute ``rg`` directly with an argument list (never via a shell)."""
     proc = await asyncio.create_subprocess_exec(
@@ -118,7 +118,7 @@ async def run_rg(
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout_seconds):
             stdout_bytes, stderr_bytes = await proc.communicate()
     except TimeoutError, asyncio.CancelledError:
         proc.kill()

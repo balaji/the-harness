@@ -1,10 +1,14 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from evals.harness import EvalRun, ToolCallTrace, run_eval, snapshot_workspace
-from the_harness.config import Config
 from the_harness.tools import build_default_registry
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
 

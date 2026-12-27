@@ -1,10 +1,13 @@
 import subprocess
 import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from the_harness.config import ConfigError, ModelSpec, ProviderProfile, load_config
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TestImportSideEffects:

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
-from the_harness.config.models import ModelSpec
+from typing import TYPE_CHECKING
+
 from the_harness.session.models import TokenUsage
+
+if TYPE_CHECKING:
+    from the_harness.config.models import ModelSpec
 
 TOKENS_PER_MILLION = 1_000_000
 

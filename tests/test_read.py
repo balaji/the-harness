@@ -1,11 +1,14 @@
 import asyncio
 import hashlib
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from the_harness.tools import build_default_registry
 from the_harness.tools.protocol import ToolContext
 from the_harness.tools.read import BINARY_SNIFF_BYTES, MAX_LINE_CHARS, ReadTool
 from the_harness.utils.text import MAX_OUTPUT_CHARS
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TestReadTool:

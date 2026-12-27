@@ -22,13 +22,77 @@ dev = [
 
 [tool.ruff]
 line-length = 100
+target-version = "py314"
 
 [tool.ruff.lint]
-extend-select = ["T201"]
+select = [
+    "A",      # flake8-builtins
+    "ANN",    # flake8-annotations
+    "ARG",    # flake8-unused-arguments
+    "ASYNC",  # flake8-async
+    "B",      # flake8-bugbear
+    "BLE",    # flake8-blind-except
+    "C4",     # flake8-comprehensions
+    "C90",    # mccabe complexity
+    "D",      # pydocstyle
+    "DTZ",    # flake8-datetimez
+    "E",      # pycodestyle errors
+    "ERA",    # eradicate
+    "EXE",    # flake8-executable
+    "F",      # pyflakes
+    "FA",     # flake8-future-annotations
+    "FBT",    # flake8-boolean-trap
+    "FLY",    # flynt
+    "FURB",   # refurb
+    "G",      # flake8-logging-format
+    "I",      # isort
+    "ICN",    # flake8-import-conventions
+    "INT",    # flake8-gettext
+    "ISC",    # flake8-implicit-str-concat
+    "LOG",    # flake8-logging
+    "N",      # pep8-naming
+    "PERF",   # perflint
+    "PGH",    # pygrep-hooks
+    "PIE",    # flake8-pie
+    "PL",     # pylint (PLC, PLE, PLR, PLW)
+    "PT",     # flake8-pytest-style
+    "PTH",    # flake8-use-pathlib
+    "PYI",    # flake8-pyi
+    "RET",    # flake8-return
+    "RSE",    # flake8-raise
+    "RUF",    # ruff-specific rules
+    "S",      # flake8-bandit
+    "SIM",    # flake8-simplify
+    "SLF",    # flake8-self
+    "SLOT",   # flake8-slots
+    "T20",    # flake8-print
+    "TC",     # flake8-type-checking
+    "TID",    # flake8-tidy-imports
+    "TRY",    # tryceratops
+    "UP",     # pyupgrade
+    "W",      # pycodestyle warnings
+    "YTT",    # flake8-2020
+]
+ignore = [
+    "ANN401",   # allow typing.Any for dynamic JSON/tool-argument schemas
+    "D100",     # module docstrings not required
+    "D104",     # package __init__.py docstrings not required
+    "D105",     # magic method docstrings not required
+    "D107",     # __init__ docstrings not required (document on class)
+    "E501",     # line length handled by ruff format
+    "ISC001",   # conflicts with ruff format
+    "PLR2004",  # magic value comparisons are noisy for HTTP/protocol/exit-code constants
+    "S101",     # allow assert for type narrowing in src/ and assertions in tests/
+    "TRY003",   # allow descriptive inline exception messages
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["T201"]
-"evals/**/*.py" = ["T201"]
+"src/**/*.py" = ["PT"]
+"tests/**/*.py" = ["ANN", "ARG", "D", "PLR0913", "PLR0917", "S", "SLF001", "T20"]
+"evals/**/*.py" = ["ANN", "ARG", "D", "PLR0913", "PLR0917", "S", "SLF001", "T20"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

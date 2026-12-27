@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx2
 from openai import APIError, AsyncOpenAI, OpenAIError
@@ -20,10 +19,14 @@ from the_harness.runtime.permissions import PermissionMode, PermissionPolicy
 from the_harness.runtime.pricing import attach_estimated_cost
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
-from the_harness.runtime.tool_execution import execute_tool_call
+from the_harness.runtime.tool_execution import ToolExecutionContext, execute_tool_call
 from the_harness.session import Session, ToolCallRecord, to_openai_messages
-from the_harness.tools import ToolContext, ToolRegistry
-from the_harness.tools.lsp import LSPTool
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Sequence
+
+    from the_harness.tools import ToolContext, ToolRegistry
+    from the_harness.tools.lsp import LSPTool
 
 DEFAULT_MAX_TURNS = 30
 logger = logging.getLogger(__name__)
@@ -34,11 +37,12 @@ _RETRYABLE_EXC_TYPES = (OpenAIError, httpx2.HTTPError, TimeoutError, ConnectionE
 class AgentLoop:
     """Async event-yielding agent loop backed by an AsyncOpenAI-compatible client."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         config: Config,
         registry: ToolRegistry,
         ctx: ToolContext,
+        *,
         client: AsyncOpenAI | Any | None = None,
         max_turns: int = DEFAULT_MAX_TURNS,
         retry_policy: RetryPolicy | None = None,
@@ -133,8 +137,6 @@ class AgentLoop:
                 async for chunk in stream:
                     for event in accumulator.add_chunk(chunk):
                         yield event
-                yield accumulator
-                return
             except _RETRYABLE_EXC_TYPES as exc:
                 can_retry = (
                     attempt < max_retries
@@ -160,6 +162,9 @@ class AgentLoop:
                     delay,
                 )
                 await self._retry_policy.sleep(delay)
+            else:
+                yield accumulator
+                return
 
     async def _open_stream(
         self,
@@ -192,15 +197,14 @@ class AgentLoop:
         tool_calls: Sequence[ToolCallRecord],
         session: Session,
     ) -> AsyncIterator[AgentEvent]:
+        exec_ctx = ToolExecutionContext(
+            registry=self._registry,
+            ctx=self._ctx,
+            policy=self._permission_policy,
+            session=session,
+        )
         for tool_call in tool_calls:
-            async for event in execute_tool_call(
-                turn,
-                tool_call,
-                registry=self._registry,
-                ctx=self._ctx,
-                policy=self._permission_policy,
-                session=session,
-            ):
+            async for event in execute_tool_call(turn, tool_call, exec_ctx):
                 yield event
 
     def _resolve_model_spec(self) -> ModelSpec | None:

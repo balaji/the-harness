@@ -3,10 +3,12 @@ from __future__ import annotations
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from the_harness.tools.protocol import ToolContext
 from the_harness.utils.files import resolve_tool_path
+
+if TYPE_CHECKING:
+    from the_harness.tools.protocol import ToolContext
 
 _TOOL_PATH_ARGS: dict[str, tuple[str, ...]] = {
     "Read": ("file_path",),
@@ -105,9 +107,7 @@ def _collect_resolved_paths(
 
 
 def _bash_session_scope(raw_command: Any) -> str | None:
-    if not isinstance(raw_command, str):
-        return None
-    command = raw_command.strip()
+    command = raw_command.strip() if isinstance(raw_command, str) else ""
     if not command:
         return None
     if "\n" in command or "`" in command or "$(" in command:

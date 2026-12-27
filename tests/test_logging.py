@@ -2,10 +2,9 @@ import argparse
 import asyncio
 import io
 import logging
-from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import httpx2
@@ -27,6 +26,9 @@ from the_harness.runtime import AgentLoop, RetryPolicy, TurnComplete
 from the_harness.session import Session
 from the_harness.skills.skill import Skill
 from the_harness.tools import ToolContext, ToolRegistry
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _REQUEST = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
 
@@ -119,9 +121,9 @@ class TestConfigureLogging:
         configure_logging(level=logging.DEBUG, third_party_level="info")
         assert all(logging.getLogger(n).level == logging.INFO for n in NOISY_THIRD_PARTY_LOGGERS)
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Invalid log level"):
             configure_logging(level="NOT_A_LEVEL")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Invalid log level"):
             configure_logging(level=True)
 
     def test_idempotent_reconfiguration_and_dynamic_stderr(
@@ -212,8 +214,11 @@ class TestSecretRedaction:
         configure_logging(level="error", stream=buf, secrets=("exc-secret-123",))
         child = logging.getLogger("the_harness.exc")
 
-        try:
+        def _raise_boom() -> None:
             raise RuntimeError("boom with sk-secret-999999 and exc-secret-123")
+
+        try:
+            _raise_boom()
         except RuntimeError:
             child.exception("failed", stack_info=True)
 

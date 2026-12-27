@@ -111,7 +111,7 @@ def _read_target(
     try:
         if target.is_dir():
             return _list_directory(target, display, offset, limit or DEFAULT_DIR_LIMIT), None
-        with open(target, "rb") as handle:
+        with target.open("rb") as handle:
             st = os.fstat(handle.fileno())
             sample = handle.read(BINARY_SNIFF_BYTES)
             if _is_binary_sample(sample, st.st_size):
@@ -119,10 +119,11 @@ def _read_target(
             handle.seek(0)
             effective_limit = DEFAULT_READ_LIMIT if limit is None else limit
             text, digest = _read_text_stream(handle, display, offset, effective_limit)
-        snapshot = FileSnapshot(mtime_ns=st.st_mtime_ns, size=st.st_size, sha256=digest)
-        return text, snapshot
     except OSError as exc:
         return f"Error reading file {display}: {exc}", None
+    else:
+        snapshot = FileSnapshot(mtime_ns=st.st_mtime_ns, size=st.st_size, sha256=digest)
+        return text, snapshot
 
 
 def _list_directory(target: Path, display: str, offset: int, limit: int) -> str:
@@ -204,16 +205,19 @@ def _read_text_stream(handle: BinaryIO, display: str, offset: int, limit: int) -
         if chunk.endswith(b"\n"):
             if offset <= line_no <= end_target and not char_truncated:
                 lines, char_count, char_truncated = _append_formatted_line(
-                    lines, char_count, line_no, bytes(buf), buf_overflow
+                    lines, char_count, line_no, bytes(buf), buf_overflow=buf_overflow
                 )
             in_line = False
 
     if in_line and offset <= line_no <= end_target and not char_truncated:
         lines, char_count, char_truncated = _append_formatted_line(
-            lines, char_count, line_no, bytes(buf), buf_overflow
+            lines, char_count, line_no, bytes(buf), buf_overflow=buf_overflow
         )
 
-    return _format_text_result(display, lines, line_no, offset, char_truncated), hasher.hexdigest()
+    return (
+        _format_text_result(display, lines, line_no, offset, char_truncated=char_truncated),
+        hasher.hexdigest(),
+    )
 
 
 def _append_formatted_line(
@@ -221,9 +225,10 @@ def _append_formatted_line(
     char_count: int,
     line_no: int,
     raw_line: bytes,
+    *,
     buf_overflow: bool,
 ) -> tuple[list[str], int, bool]:
-    formatted = _format_line(line_no, raw_line, buf_overflow)
+    formatted = _format_line(line_no, raw_line, buf_overflow=buf_overflow)
     added = len(formatted) if not lines else len(formatted) + 1
     if lines and char_count + added > MAX_OUTPUT_CHARS:
         return lines, char_count, True
@@ -231,7 +236,7 @@ def _append_formatted_line(
     return lines, char_count + added, False
 
 
-def _format_line(line_no: int, raw_line: bytes, buf_overflow: bool) -> str:
+def _format_line(line_no: int, raw_line: bytes, *, buf_overflow: bool) -> str:
     stripped = raw_line.rstrip(b"\n").rstrip(b"\r")
     text = stripped.decode("utf-8", errors="replace")
     if buf_overflow or len(text) > MAX_LINE_CHARS:
@@ -244,6 +249,7 @@ def _format_text_result(
     lines: list[str],
     total_lines: int,
     offset: int,
+    *,
     char_truncated: bool,
 ) -> str:
     if total_lines == 0:
@@ -256,14 +262,9 @@ def _format_text_result(
     end_line = offset + len(lines) - 1
     body = "\n".join(lines)
     if end_line < total_lines:
-        if char_truncated:
-            return (
-                f"{body}\n[Showing lines {offset}-{end_line} of {total_lines} "
-                f"(output truncated at {MAX_OUTPUT_CHARS} chars). "
-                f"Use offset={end_line + 1} to read more.]"
-            )
+        suffix = f" (output truncated at {MAX_OUTPUT_CHARS} chars)" if char_truncated else ""
         return (
-            f"{body}\n[Showing lines {offset}-{end_line} of {total_lines}. "
+            f"{body}\n[Showing lines {offset}-{end_line} of {total_lines}{suffix}. "
             f"Use offset={end_line + 1} to read more.]"
         )
     if offset > 1:

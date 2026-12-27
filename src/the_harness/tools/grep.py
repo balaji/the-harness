@@ -1,11 +1,9 @@
 import asyncio
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from the_harness.tools._grep_python import search_python
+from the_harness.tools._grep_request import GrepRequest
 from the_harness.tools._grep_rg import search_with_rg
-from the_harness.tools.protocol import RiskTier, ToolContext
 from the_harness.utils.search import (
     DEFAULT_MAX_GREP_MATCHES,
     RgResolver,
@@ -14,19 +12,12 @@ from the_harness.utils.search import (
 )
 from the_harness.utils.text import MAX_OUTPUT_CHARS, optional_str, require_str
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.tools.protocol import RiskTier, ToolContext
+
 _OUTPUT_MODES: frozenset[str] = frozenset({"files_with_matches", "content", "count"})
-
-
-@dataclass(frozen=True)
-class _GrepOptions:
-    pattern: str
-    target: Path
-    glob: str | None
-    file_type: str | None
-    case_insensitive: bool
-    literal: bool
-    context: int
-    output_mode: str
 
 
 class GrepTool:
@@ -97,49 +88,32 @@ class GrepTool:
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
         """Search file contents according to ``args`` under ``ctx.workspace_root``."""
-        options, error = _parse_options(args, ctx.workspace_root)
-        if error is not None:
-            return error
-        assert options is not None
-
-        rg_path = self._rg_resolver()
-        if rg_path is not None:
-            rg_result = await search_with_rg(
-                rg_path=rg_path,
-                pattern=options.pattern,
-                target=options.target,
-                workspace_root=ctx.workspace_root,
-                glob=options.glob,
-                file_type=options.file_type,
-                case_insensitive=options.case_insensitive,
-                literal=options.literal,
-                context=options.context,
-                output_mode=options.output_mode,
-                max_matches=self._max_matches,
-                max_output_chars=self._max_output_chars,
-            )
-            if rg_result is not None:
-                return rg_result
-
-        return await asyncio.to_thread(
-            search_python,
-            pattern=options.pattern,
-            target=options.target,
-            workspace_root=ctx.workspace_root,
-            glob=options.glob,
-            file_type=options.file_type,
-            case_insensitive=options.case_insensitive,
-            literal=options.literal,
-            context=options.context,
-            output_mode=options.output_mode,
+        request, error = _parse_request(
+            args,
+            ctx.workspace_root,
             max_matches=self._max_matches,
             max_output_chars=self._max_output_chars,
         )
+        if error is not None:
+            return error
+        assert request is not None
+
+        rg_path = self._rg_resolver()
+        if rg_path is not None:
+            rg_result = await search_with_rg(rg_path, request)
+            if rg_result is not None:
+                return rg_result
+
+        return await asyncio.to_thread(search_python, request)
 
 
-def _parse_options(
-    args: dict[str, Any], workspace_root: Path
-) -> tuple[_GrepOptions | None, str | None]:
+def _parse_request(
+    args: dict[str, Any],
+    workspace_root: Path,
+    *,
+    max_matches: int,
+    max_output_chars: int,
+) -> tuple[GrepRequest | None, str | None]:
     pattern = require_str(args, "pattern")
     if not pattern:
         return None, "Error: pattern argument is required"
@@ -167,15 +141,18 @@ def _parse_options(
     assert target is not None
 
     return (
-        _GrepOptions(
+        GrepRequest(
             pattern=pattern,
             target=target,
+            workspace_root=workspace_root,
             glob=glob,
             file_type=file_type,
             case_insensitive=case_insensitive,
             literal=literal,
             context=context,
             output_mode=output_mode,
+            max_matches=max_matches,
+            max_output_chars=max_output_chars,
         ),
         None,
     )

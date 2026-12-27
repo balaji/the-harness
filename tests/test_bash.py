@@ -64,11 +64,15 @@ class TestBashAsyncExecution:
 
         stdout_text = "".join(chunk for stream, chunk, _ in events if stream == "stdout")
         stderr_text = "".join(chunk for stream, chunk, _ in events if stream == "stderr")
-        assert "first" in stdout_text and "second" in stdout_text and "warn" in stderr_text
+        assert "first" in stdout_text
+        assert "second" in stdout_text
+        assert "warn" in stderr_text
         first_time = next(t for s, c, t in events if s == "stdout" and "first" in c)
         second_time = next(t for s, c, t in events if s == "stdout" and "second" in c)
         assert second_time - first_time >= 0.2
-        assert "first" in result and "second" in result and "warn" in result
+        assert "first" in result
+        assert "second" in result
+        assert "warn" in result
 
     def test_streams_stdout_and_stderr_to_async_callback(self) -> None:
         events: list[tuple[str, str]] = []
@@ -102,7 +106,9 @@ class TestBashAsyncExecution:
         )
 
         expected = "a" * 4095 + "é"
-        assert result == expected and "".join(chunks) == expected and "\ufffd" not in result
+        assert result == expected
+        assert "".join(chunks) == expected
+        assert "\ufffd" not in result
 
 
 class TestBashCwdAndTimeout:
@@ -222,8 +228,10 @@ class TestBashOutputAndSchema:
                     {"command": _python_cmd(script)}, ToolContext(workspace_root=tmp_path)
                 )
             )
-            assert result.startswith("H" * 100) and "T" * 100 in result
-            assert marker not in result and "more chars" in result
+            assert result.startswith("H" * 100)
+            assert "T" * 100 in result
+            assert marker not in result
+            assert "more chars" in result
             spill_path = _extract_spill_path(result)
             assert spill_path.read_text(encoding="utf-8") == expected_full
 
@@ -246,7 +254,8 @@ class TestBashOutputAndSchema:
                 ToolContext(workspace_root=tmp_path),
             )
         )
-        assert result == "X" * 100 and "saved to" not in result
+        assert result == "X" * 100
+        assert "saved to" not in result
 
     def test_nonzero_exit_with_oversized_output_preserves_exit_code_and_spill(
         self, tmp_path: Path

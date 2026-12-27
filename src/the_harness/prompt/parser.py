@@ -1,5 +1,8 @@
 import re
-from collections.abc import Collection
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 
 def slash_commands_in_prompt(prompt: str, skills: Collection[str]) -> dict[str, str]:
@@ -27,7 +30,7 @@ def slash_commands_in_prompt(prompt: str, skills: Collection[str]) -> dict[str, 
         return {}
 
     context = prompt[last_end:].strip()
-    return {name: context for name in names}
+    return dict.fromkeys(names, context)
 
 
 def _parse_slash_command(token: str) -> str | None:

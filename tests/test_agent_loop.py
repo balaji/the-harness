@@ -99,8 +99,8 @@ def _usage_chunk(prompt_tokens: int, completion_tokens: int, cached_tokens: int 
 def _tc_delta(
     index: int,
     *,
-    id: str | None = None,
-    type: str | None = None,
+    call_id: str | None = None,
+    call_type: str | None = None,
     name: str | None = None,
     arguments: str | None = None,
     model_extra: dict[str, Any] | None = None,
@@ -112,8 +112,8 @@ def _tc_delta(
     )
     return SimpleNamespace(
         index=index,
-        id=id,
-        type=type,
+        id=call_id,
+        type=call_type,
         function=func,
         model_extra=model_extra,
     )
@@ -202,8 +202,8 @@ class TestAgentLoopEvents:
                         tool_calls=[
                             _tc_delta(
                                 0,
-                                id="call_",
-                                type="function",
+                                call_id="call_",
+                                call_type="function",
                                 name="Ec",
                                 arguments='{"te',
                                 model_extra={"extra_content": {"google": {"sig": "abc"}}},
@@ -212,10 +212,18 @@ class TestAgentLoopEvents:
                     ),
                     _chunk(
                         tool_calls=[
-                            _tc_delta(1, id="call_2", type="function", name="Echo", arguments="{")
+                            _tc_delta(
+                                1,
+                                call_id="call_2",
+                                call_type="function",
+                                name="Echo",
+                                arguments="{",
+                            )
                         ]
                     ),
-                    _chunk(tool_calls=[_tc_delta(0, id="1", name="ho", arguments='xt": "ping"}')]),
+                    _chunk(
+                        tool_calls=[_tc_delta(0, call_id="1", name="ho", arguments='xt": "ping"}')]
+                    ),
                     _chunk(tool_calls=[_tc_delta(1, arguments='"text": "pong"}')]),
                     _chunk(finish_reason="tool_calls"),
                 ],
@@ -452,8 +460,8 @@ class TestAgentLoopEvents:
                     tool_calls=[
                         _tc_delta(
                             0,
-                            id=call_id,
-                            type="function",
+                            call_id=call_id,
+                            call_type="function",
                             name="Echo",
                             arguments='{"text": "loop"}',
                         )

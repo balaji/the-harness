@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from the_harness.prompt.environment import WorkspaceEnvironment, collect_workspace_environment
@@ -15,6 +13,9 @@ from the_harness.prompt.instructions import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+    from pathlib import Path
+
     from the_harness.skills.skill import Skill
     from the_harness.tools.registry import ToolRegistry
 
@@ -122,7 +123,7 @@ def format_skills_section(skills: Mapping[str, Skill]) -> str:
     )
 
 
-def build_system_prompt(
+def build_system_prompt(  # noqa: PLR0913
     *,
     workspace_root: Path | None = None,
     registry: ToolRegistry | None = None,
@@ -178,24 +179,8 @@ def _tool_guidance_lines(tool_set: set[str]) -> list[str]:
         lines.append(
             "- Prefer `Read` over shell `cat`/`head`/`tail`; use `offset` and `limit` for large files."
         )
-    match ("Edit" in tool_set, "Write" in tool_set):
-        case (True, True):
-            lines.append(
-                "- Prefer `Edit` for targeted changes to existing files (read first) and `Write` for new files or full rewrites."
-            )
-        case (True, False):
-            lines.append("- Use `Edit` for targeted changes to existing files after reading them.")
-        case (False, True):
-            lines.append("- Use `Write` to create new files or perform full rewrites.")
-    match ("Glob" in tool_set, "Grep" in tool_set):
-        case (True, True):
-            lines.append(
-                "- Prefer `Glob` for file matching and `Grep` for content search over shell `find`/`grep`."
-            )
-        case (True, False):
-            lines.append("- Prefer `Glob` for file matching over shell `find`.")
-        case (False, True):
-            lines.append("- Prefer `Grep` for content search over shell `grep`.")
+    lines.extend(_edit_write_guidance(tool_set))
+    lines.extend(_glob_grep_guidance(tool_set))
     if "LSP" in tool_set:
         lines.append(
             "- Use `LSP` for definitions, references, hover info, and diagnostics when available."
@@ -209,13 +194,42 @@ def _tool_guidance_lines(tool_set: set[str]) -> list[str]:
     return lines
 
 
+def _edit_write_guidance(tool_set: set[str]) -> list[str]:
+    match ("Edit" in tool_set, "Write" in tool_set):
+        case (True, True):
+            return [
+                "- Prefer `Edit` for targeted changes to existing files (read first) and `Write` for new files or full rewrites."
+            ]
+        case (True, False):
+            return ["- Use `Edit` for targeted changes to existing files after reading them."]
+        case (False, True):
+            return ["- Use `Write` to create new files or perform full rewrites."]
+        case _:
+            return []
+
+
+def _glob_grep_guidance(tool_set: set[str]) -> list[str]:
+    match ("Glob" in tool_set, "Grep" in tool_set):
+        case (True, True):
+            return [
+                "- Prefer `Glob` for file matching and `Grep` for content search over shell `find`/`grep`."
+            ]
+        case (True, False):
+            return ["- Prefer `Glob` for file matching over shell `find`."]
+        case (False, True):
+            return ["- Prefer `Grep` for content search over shell `grep`."]
+        case _:
+            return []
+
+
 def _instruction_heading(entry: InstructionFile, base_dir: Path | None) -> str:
     if entry.scope == "user":
         return f"User Global Instructions ({entry.path})"
     if base_dir is not None:
         try:
             rel = entry.path.resolve().relative_to(base_dir).as_posix()
-            return f"Project Instructions ({rel})"
         except ValueError:
             pass
+        else:
+            return f"Project Instructions ({rel})"
     return f"Project Instructions ({entry.path})"

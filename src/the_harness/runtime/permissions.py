@@ -4,15 +4,18 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from the_harness.runtime.guardrails import (
     PathInspection,
     compute_session_scope,
     inspect_tool_paths,
 )
-from the_harness.tools.protocol import RiskTier, Tool, ToolContext
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.tools.protocol import RiskTier, Tool, ToolContext
 
 PermissionAction = Literal["allow", "ask", "deny"]
 ApprovalAction = Literal["allow_once", "allow_session", "deny"]
@@ -128,39 +131,30 @@ class PermissionPolicy:
         scope = compute_session_scope(tool.name, args, inspection)
 
         if is_sensitive:
-            return self._evaluate_sensitive(tool, inspection, is_external)
+            return self._evaluate_sensitive(tool, inspection, is_external=is_external)
 
         if self._mode is PermissionMode.plan:
-            return self._evaluate_plan(tool, inspection, effective_external)
+            return self._evaluate_plan(tool, inspection, effective_external=effective_external)
 
-        if self._mode is PermissionMode.full_auto:
-            return self._allow("Allowed by full_auto mode", inspection, effective_external, scope)
-
-        if tool.risk_tier == "read_only" and not effective_external:
-            reason = (
-                "Allowed session Bash spill file read"
-                if is_spill_exempt
-                else "Allowed workspace read-only tool"
-            )
-            return self._allow(reason, inspection, False, scope)
-
-        if (
-            self._mode is PermissionMode.auto_edit
-            and tool.risk_tier == "write"
-            and not effective_external
-        ):
+        allow_reason = self._auto_allow_reason(
+            tool, effective_external=effective_external, is_spill_exempt=is_spill_exempt
+        )
+        if allow_reason is not None:
             return self._allow(
-                "Allowed workspace write in auto_edit mode", inspection, False, scope
+                allow_reason, inspection, is_external=effective_external, scope=scope
             )
 
         if scope is not None and scope in self._session_grants:
             return self._allow(
-                f"Allowed by session grant '{scope}'", inspection, effective_external, scope
+                f"Allowed by session grant '{scope}'",
+                inspection,
+                is_external=effective_external,
+                scope=scope,
             )
 
         return PermissionEvaluation(
             action="ask",
-            reason=_ask_reason(tool, effective_external, inspection),
+            reason=_ask_reason(tool, inspection, effective_external=effective_external),
             is_sensitive=False,
             is_external=effective_external,
             allow_session_allowed=scope is not None,
@@ -188,10 +182,34 @@ class PermissionPolicy:
         """Clear all session-scoped permission grants."""
         self._session_grants.clear()
 
+    def _auto_allow_reason(
+        self,
+        tool: Tool,
+        *,
+        effective_external: bool,
+        is_spill_exempt: bool,
+    ) -> str | None:
+        if self._mode is PermissionMode.full_auto:
+            return "Allowed by full_auto mode"
+        if tool.risk_tier == "read_only" and not effective_external:
+            return (
+                "Allowed session Bash spill file read"
+                if is_spill_exempt
+                else "Allowed workspace read-only tool"
+            )
+        if (
+            self._mode is PermissionMode.auto_edit
+            and tool.risk_tier == "write"
+            and not effective_external
+        ):
+            return "Allowed workspace write in auto_edit mode"
+        return None
+
     def _evaluate_sensitive(
         self,
         tool: Tool,
         inspection: PathInspection,
+        *,
         is_external: bool,
     ) -> PermissionEvaluation:
         target_name = inspection.sensitive_paths[0].name
@@ -220,16 +238,17 @@ class PermissionPolicy:
         self,
         tool: Tool,
         inspection: PathInspection,
+        *,
         effective_external: bool,
     ) -> PermissionEvaluation:
         if tool.risk_tier == "read_only" and not effective_external:
             return self._allow(
                 "Allowed workspace read-only tool in plan mode",
                 inspection,
-                False,
-                tool.name,
+                is_external=False,
+                scope=tool.name,
             )
-        detail = _plan_block_detail(tool, effective_external)
+        detail = _plan_block_detail(tool, effective_external=effective_external)
         return PermissionEvaluation(
             action="deny",
             reason=format_plan_denial(tool.name, detail),
@@ -244,6 +263,7 @@ class PermissionPolicy:
     def _allow(
         reason: str,
         inspection: PathInspection,
+        *,
         is_external: bool,
         scope: str | None,
     ) -> PermissionEvaluation:
@@ -278,7 +298,7 @@ def format_user_denial(feedback: str | None) -> str:
     return "Error: Permission denied by user."
 
 
-def _plan_block_detail(tool: Tool, effective_external: bool) -> str:
+def _plan_block_detail(tool: Tool, *, effective_external: bool) -> str:
     if effective_external:
         return "paths outside the workspace root are blocked"
     if tool.risk_tier == "write":
@@ -286,7 +306,7 @@ def _plan_block_detail(tool: Tool, effective_external: bool) -> str:
     return "executing commands is blocked"
 
 
-def _ask_reason(tool: Tool, effective_external: bool, inspection: PathInspection) -> str:
+def _ask_reason(tool: Tool, inspection: PathInspection, *, effective_external: bool) -> str:
     if effective_external:
         target = inspection.external_paths[0]
         return f"{tool.name} targets path outside workspace root ({target})"

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from the_harness.utils.search import (
     cap_lines,
@@ -9,64 +10,31 @@ from the_harness.utils.search import (
     run_rg,
 )
 
+if TYPE_CHECKING:
+    from the_harness.tools._grep_request import GrepRequest
+
 _RG_FILE_BATCH_SIZE = 200
 
 
 @dataclass(frozen=True)
-class _RgOptions:
+class _RgContext:
     rg_path: str
-    pattern: str
-    target: Path
-    workspace_root: Path
-    glob: str | None
-    file_type: str | None
-    case_insensitive: bool
-    literal: bool
-    context: int
-    output_mode: str
-    max_matches: int
-    max_output_chars: int
+    request: GrepRequest
 
 
-async def search_with_rg(
-    *,
-    rg_path: str,
-    pattern: str,
-    target: Path,
-    workspace_root: Path,
-    glob: str | None,
-    file_type: str | None,
-    case_insensitive: bool,
-    literal: bool,
-    context: int,
-    output_mode: str,
-    max_matches: int,
-    max_output_chars: int,
-) -> str | None:
+async def search_with_rg(rg_path: str, request: GrepRequest) -> str | None:
     """Search files using ripgrep; return ``None`` only when ``rg`` fails to spawn."""
-    opts = _RgOptions(
-        rg_path=rg_path,
-        pattern=pattern,
-        target=target,
-        workspace_root=workspace_root,
-        glob=glob,
-        file_type=file_type,
-        case_insensitive=case_insensitive,
-        literal=literal,
-        context=context,
-        output_mode=output_mode,
-        max_matches=max_matches,
-        max_output_chars=max_output_chars,
-    )
-    if opts.glob is not None and not opts.glob.startswith("!") and opts.target.is_dir():
-        return await _search_with_positive_glob(opts)
-    return await _search_single_pass(opts)
+    rg_ctx = _RgContext(rg_path=rg_path, request=request)
+    if request.glob is not None and not request.glob.startswith("!") and request.target.is_dir():
+        return await _search_with_positive_glob(rg_ctx)
+    return await _search_single_pass(rg_ctx)
 
 
-async def _search_single_pass(opts: _RgOptions) -> str | None:
+async def _search_single_pass(rg_ctx: _RgContext) -> str | None:
+    opts = rg_ctx.request
     cwd, target_args = rg_cwd_and_target_args(opts.target, opts.workspace_root)
     rg_args = _build_rg_args(opts, target_args)
-    stdout, error = await _invoke_rg(opts.rg_path, rg_args, cwd)
+    stdout, error = await _invoke_rg(rg_ctx.rg_path, rg_args, cwd)
     if error is not None:
         return error
     if stdout is None:
@@ -79,12 +47,13 @@ async def _search_single_pass(opts: _RgOptions) -> str | None:
     return cap_lines(lines, opts.max_matches, noun="matches", max_chars=opts.max_output_chars)
 
 
-async def _search_with_positive_glob(opts: _RgOptions) -> str | None:
+async def _search_with_positive_glob(rg_ctx: _RgContext) -> str | None:
+    opts = rg_ctx.request
     assert opts.glob is not None
     cwd, target_args = rg_cwd_and_target_args(opts.target, opts.workspace_root)
     # Positive --glob overrides .gitignore in rg; list non-ignored matches first and filter.
     stage1_args = _build_stage1_rg_args(opts, target_args)
-    stdout, error = await _invoke_rg(opts.rg_path, stage1_args, cwd)
+    stdout, error = await _invoke_rg(rg_ctx.rg_path, stage1_args, cwd)
     if error is not None:
         return error
     if stdout is None:
@@ -94,10 +63,11 @@ async def _search_with_positive_glob(opts: _RgOptions) -> str | None:
         return "No matches found"
     if opts.output_mode == "files_with_matches":
         return cap_lines(kept, opts.max_matches, noun="matches", max_chars=opts.max_output_chars)
-    return await _run_stage2(opts, kept, cwd)
+    return await _run_stage2(rg_ctx, kept, cwd)
 
 
-async def _run_stage2(opts: _RgOptions, kept: list[str], cwd: Path) -> str | None:
+async def _run_stage2(rg_ctx: _RgContext, kept: list[str], cwd: Path) -> str | None:
+    opts = rg_ctx.request
     lines: list[str] = []
     truncated_early = False
     base_args = [
@@ -110,7 +80,7 @@ async def _run_stage2(opts: _RgOptions, kept: list[str], cwd: Path) -> str | Non
     ]
     for start in range(0, len(kept), _RG_FILE_BATCH_SIZE):
         chunk = kept[start : start + _RG_FILE_BATCH_SIZE]
-        stdout, error = await _invoke_rg(opts.rg_path, [*base_args, "--", *chunk], cwd)
+        stdout, error = await _invoke_rg(rg_ctx.rg_path, [*base_args, "--", *chunk], cwd)
         if error is not None:
             return error
         if stdout is None:
@@ -147,7 +117,7 @@ async def _invoke_rg(rg_path: str, rg_args: list[str], cwd: Path) -> tuple[str |
     return stdout, None
 
 
-def _build_rg_args(opts: _RgOptions, target_args: list[str]) -> list[str]:
+def _build_rg_args(opts: GrepRequest, target_args: list[str]) -> list[str]:
     args = ["--no-config", "--hidden", "--no-require-git", "--color=never"]
     args.extend(_mode_flags(opts))
     args.extend(_common_match_flags(opts))
@@ -161,7 +131,7 @@ def _build_rg_args(opts: _RgOptions, target_args: list[str]) -> list[str]:
     return args
 
 
-def _build_stage1_rg_args(opts: _RgOptions, target_args: list[str]) -> list[str]:
+def _build_stage1_rg_args(opts: GrepRequest, target_args: list[str]) -> list[str]:
     args = ["--no-config", "--hidden", "--no-require-git", "--color=never"]
     args.extend(["--files-with-matches", "--null"])
     args.extend(_common_match_flags(opts))
@@ -172,7 +142,7 @@ def _build_stage1_rg_args(opts: _RgOptions, target_args: list[str]) -> list[str]
     return args
 
 
-def _mode_flags(opts: _RgOptions) -> list[str]:
+def _mode_flags(opts: GrepRequest) -> list[str]:
     if opts.output_mode == "files_with_matches":
         return ["--files-with-matches"]
     if opts.output_mode == "content":
@@ -183,7 +153,7 @@ def _mode_flags(opts: _RgOptions) -> list[str]:
     return ["--count", "--with-filename"]
 
 
-def _common_match_flags(opts: _RgOptions) -> list[str]:
+def _common_match_flags(opts: GrepRequest) -> list[str]:
     flags: list[str] = []
     if opts.case_insensitive:
         flags.append("--ignore-case")

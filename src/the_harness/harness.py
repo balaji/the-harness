@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletionMessageParam
 
 from the_harness.config import Config, load_config
 from the_harness.lsp.lsp_client import LSPClient
@@ -22,9 +21,15 @@ from the_harness.runtime import (
 )
 from the_harness.session import Session, session_from_raw_messages
 from the_harness.skills.loader import identified_claude_skills
-from the_harness.skills.skill import AsyncSubagentRunner, Skill
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from openai.types.chat import ChatCompletionMessageParam
+
+    from the_harness.skills.skill import AsyncSubagentRunner, Skill
 
 SUBAGENT_SYSTEM_PROMPT = (
     "You are a subagent running a task on behalf of a parent agent. Complete the task "
@@ -50,7 +55,7 @@ def build_async_client(config: Config) -> AsyncOpenAI:
 class Harness:
     """Orchestrates sessions, tools, LSP state, subagents, and ``AgentLoop`` execution."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         config: Config | None = None,
         *,
@@ -126,9 +131,9 @@ class Harness:
                     await skills[cmd].resolve(args, subagent_runner=subagent_runner)
                     for cmd, args in slash_commands.items()
                 ]
-                return system_messages + [{"role": "user", "content": "\n".join(skill_details)}]
+                return [*system_messages, {"role": "user", "content": "\n".join(skill_details)}]
 
-        return system_messages + [{"role": "user", "content": content}]
+        return [*system_messages, {"role": "user", "content": content}]
 
     async def run(
         self,
@@ -148,7 +153,7 @@ class Harness:
             on_event=on_event,
         )
 
-    async def run_prompt(
+    async def run_prompt(  # noqa: PLR0913
         self,
         prompt: str,
         *,

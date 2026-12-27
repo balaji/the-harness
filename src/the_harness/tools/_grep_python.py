@@ -1,5 +1,5 @@
 import re
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from the_harness.tools._gitignore import walk_files_python
 from the_harness.utils.search import (
@@ -10,50 +10,44 @@ from the_harness.utils.search import (
     matches_user_glob,
 )
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.tools._grep_request import GrepRequest
+
 _BINARY_SNIFF_BYTES = 8192
 
 
-def search_python(
-    *,
-    pattern: str,
-    target: Path,
-    workspace_root: Path,
-    glob: str | None,
-    file_type: str | None,
-    case_insensitive: bool,
-    literal: bool,
-    context: int,
-    output_mode: str,
-    max_matches: int,
-    max_output_chars: int,
-) -> str:
+def search_python(request: GrepRequest) -> str:
     """Search files in pure Python when ripgrep is unavailable."""
-    regex, regex_error = _compile_pattern(pattern, case_insensitive, literal)
+    regex, regex_error = _compile_pattern(
+        request.pattern, case_insensitive=request.case_insensitive, literal=request.literal
+    )
     if regex_error is not None:
         return regex_error
     assert regex is not None
 
-    extensions, type_error = _resolve_type_extensions(file_type)
+    extensions, type_error = _resolve_type_extensions(request.file_type)
     if type_error is not None:
         return type_error
 
-    candidates = _collect_candidates(target, workspace_root, extensions, glob)
-    entries, truncated_early = _scan_files(
-        candidates, regex, workspace_root, context, output_mode, max_matches
+    candidates = _collect_candidates(
+        request.target, request.workspace_root, extensions, request.glob
     )
+    entries, truncated_early = _scan_files(candidates, regex, request)
     if not entries:
         return "No matches found"
     return cap_lines(
         entries,
-        max_matches,
+        request.max_matches,
         noun="matches",
-        max_chars=max_output_chars,
+        max_chars=request.max_output_chars,
         truncated_early=truncated_early,
     )
 
 
 def _compile_pattern(
-    pattern: str, case_insensitive: bool, literal: bool
+    pattern: str, *, case_insensitive: bool, literal: bool
 ) -> tuple[re.Pattern[str] | None, str | None]:
     flags = re.IGNORECASE if case_insensitive else 0
     raw = re.escape(pattern) if literal else pattern
@@ -96,10 +90,7 @@ def _collect_candidates(
 def _scan_files(
     candidates: list[Path],
     regex: re.Pattern[str],
-    workspace_root: Path,
-    context: int,
-    output_mode: str,
-    max_matches: int,
+    request: GrepRequest,
 ) -> tuple[list[str], bool]:
     entries: list[str] = []
     for path in candidates:
@@ -109,16 +100,20 @@ def _scan_files(
         match_indices = [idx for idx, line in enumerate(lines) if regex.search(line)]
         if not match_indices:
             continue
-        display = format_display_path(path, workspace_root)
-        entries.extend(_format_file_entries(display, lines, match_indices, context, output_mode))
-        if len(entries) > max_matches:
+        display = format_display_path(path, request.workspace_root)
+        entries.extend(
+            _format_file_entries(
+                display, lines, match_indices, request.context, request.output_mode
+            )
+        )
+        if len(entries) > request.max_matches:
             return entries, True
     return entries, False
 
 
 def _read_text_lines(path: Path) -> list[str] | None:
     try:
-        with open(path, "rb") as f:
+        with path.open("rb") as f:
             raw = f.read(MAX_FALLBACK_FILE_BYTES)
     except OSError:
         return None

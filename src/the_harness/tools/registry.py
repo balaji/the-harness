@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from openai.types.chat import ChatCompletionToolUnionParam
-
-from the_harness.tools.protocol import Tool, ToolContext
 from the_harness.utils.text import (
-    MandatoryArgMissingException,
-    StringRequiredException,
+    MandatoryArgMissingError,
+    StringRequiredError,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
+    from openai.types.chat import ChatCompletionToolUnionParam
+
+    from the_harness.tools.protocol import Tool, ToolContext
 
 _JSON_TYPES: dict[str, tuple[type, ...]] = {
     "string": (str,),
@@ -57,7 +60,7 @@ class ToolRegistry:
         """Export registered tools as OpenAI ``ChatCompletionToolUnionParam`` dicts."""
         return [
             cast(
-                ChatCompletionToolUnionParam,
+                "ChatCompletionToolUnionParam",
                 {
                     "type": "function",
                     "function": {
@@ -92,7 +95,7 @@ class ToolRegistry:
         """Execute a validated tool with parsed arguments and runtime context."""
         try:
             return await tool.execute(args, ctx)
-        except (StringRequiredException, MandatoryArgMissingException) as e:
+        except (StringRequiredError, MandatoryArgMissingError) as e:
             return f"{e}"
 
     async def dispatch(self, name: str, raw_arguments: str, ctx: ToolContext) -> str:

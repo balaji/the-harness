@@ -1,9 +1,12 @@
 import logging
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from the_harness.prompt.instructions import load_instructions
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _write(path: Path, text: str) -> Path:

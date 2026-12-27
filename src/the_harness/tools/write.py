@@ -1,9 +1,7 @@
 import asyncio
 import stat
-from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
 from the_harness.utils.files import (
     atomic_write_text,
     build_unified_diff,
@@ -13,6 +11,11 @@ from the_harness.utils.files import (
     sha256_bytes,
 )
 from the_harness.utils.text import require_str
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
 
 
 class WriteTool:
@@ -78,7 +81,7 @@ class WriteTool:
 
 def _create_new_file(target: Path, display: str, content: str) -> tuple[str, bool, FileSnapshot]:
     target.parent.mkdir(parents=True, exist_ok=True)
-    with open(target, "w", encoding="utf-8", newline="") as handle:
+    with target.open("w", encoding="utf-8", newline="") as handle:
         handle.write(content)
     snapshot = capture_file_snapshot(target, content.encode("utf-8"))
     char_count = len(content)

@@ -18,7 +18,7 @@ from openai import (
     RateLimitError,
 )
 
-from the_harness import app, harness as harness_module
+from the_harness import app
 from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.runtime import (
@@ -106,13 +106,13 @@ def _chunk(
 def _tc_delta(
     index: int,
     *,
-    id: str | None = None,
+    call_id: str | None = None,
     name: str | None = None,
     arguments: str | None = None,
 ) -> Any:
     return SimpleNamespace(
         index=index,
-        id=id,
+        id=call_id,
         type="function",
         function=SimpleNamespace(name=name, arguments=arguments),
         model_extra=None,
@@ -364,10 +364,10 @@ class TestRecoveryAndFinishReasons:
                     [
                         _chunk(
                             tool_calls=[
-                                _tc_delta(0, id="", name="Echo", arguments='{"text": "cut'),
-                                _tc_delta(1, id="c2", name="Echo", arguments="[1]"),
-                                _tc_delta(2, id="c3", name="Echo", arguments="{}"),
-                                _tc_delta(3, id="c4", name="Echo", arguments='{"text": 42}'),
+                                _tc_delta(0, call_id="", name="Echo", arguments='{"text": "cut'),
+                                _tc_delta(1, call_id="c2", name="Echo", arguments="[1]"),
+                                _tc_delta(2, call_id="c3", name="Echo", arguments="{}"),
+                                _tc_delta(3, call_id="c4", name="Echo", arguments='{"text": 42}'),
                             ],
                             finish_reason="tool_calls",
                         )
@@ -377,7 +377,9 @@ class TestRecoveryAndFinishReasons:
                     [
                         _chunk(
                             tool_calls=[
-                                _tc_delta(0, id="c5", name="Echo", arguments='{"text": "fixed"}')
+                                _tc_delta(
+                                    0, call_id="c5", name="Echo", arguments='{"text": "fixed"}'
+                                )
                             ],
                             finish_reason="tool_calls",
                         )
@@ -394,11 +396,16 @@ class TestRecoveryAndFinishReasons:
         tool_results = [e for e in events if isinstance(e, ToolCallResult)]
         assert len(tool_results) == 5
         assert tool_results[0].tool_call_id == "call_1_0"
-        assert tool_results[0].is_error and "invalid JSON" in tool_results[0].result
-        assert tool_results[1].is_error and "JSON object" in tool_results[1].result
-        assert tool_results[2].is_error and "not found" in tool_results[2].result
-        assert tool_results[3].is_error and "must be a string" in tool_results[3].result
-        assert not tool_results[4].is_error and tool_results[4].result == "echo:fixed"
+        assert tool_results[0].is_error
+        assert "invalid JSON" in tool_results[0].result
+        assert tool_results[1].is_error
+        assert "JSON object" in tool_results[1].result
+        assert tool_results[2].is_error
+        assert "not found" in tool_results[2].result
+        assert tool_results[3].is_error
+        assert "must be a string" in tool_results[3].result
+        assert not tool_results[4].is_error
+        assert tool_results[4].result == "echo:fixed"
         assert events[-1] == TurnComplete(turn=3, content="recovered", finish_reason="stop")
 
     @pytest.mark.parametrize(

@@ -1,9 +1,11 @@
 import tomllib
 from collections.abc import Mapping
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from the_harness.config.models import ConfigError, ModelSpec, ProviderProfile
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _FORBIDDEN_SECRET_KEYS = frozenset({"api_key"})
 
@@ -100,7 +102,7 @@ def _build_provider(
         else (existing.api_key_env if existing else None)
     )
     requires_api_key = _optional_bool(
-        raw, "requires_api_key", path, existing.requires_api_key if existing else True
+        raw, "requires_api_key", path, default=existing.requires_api_key if existing else True
     )
     return ProviderProfile(
         name=name,
@@ -140,13 +142,16 @@ def _build_model(
             existing.cache_read_cost_per_million if existing else None,
         ),
         supports_tools=_optional_bool(
-            raw, "supports_tools", path, existing.supports_tools if existing else True
+            raw, "supports_tools", path, default=existing.supports_tools if existing else True
         ),
         supports_vision=_optional_bool(
-            raw, "supports_vision", path, existing.supports_vision if existing else False
+            raw, "supports_vision", path, default=existing.supports_vision if existing else False
         ),
         supports_reasoning=_optional_bool(
-            raw, "supports_reasoning", path, existing.supports_reasoning if existing else False
+            raw,
+            "supports_reasoning",
+            path,
+            default=existing.supports_reasoning if existing else False,
         ),
     )
 
@@ -169,7 +174,7 @@ def _split_model_key(
     return provider, model_id
 
 
-def _optional_bool(data: Mapping[str, Any], key: str, path: Path, default: bool) -> bool:
+def _optional_bool(data: Mapping[str, Any], key: str, path: Path, *, default: bool) -> bool:
     if key not in data or data[key] is None:
         return default
     value = data[key]

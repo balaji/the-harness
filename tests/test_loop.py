@@ -1,15 +1,17 @@
 import argparse
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import httpx2
-import pytest
 from openai import APIError
 
 from the_harness import app
 from the_harness import harness as harness_module
 from the_harness.config import DEFAULT_REQUEST_TIMEOUT_SECONDS, load_config
+
+if TYPE_CHECKING:
+    import pytest
 
 
 async def _stream(chunks: list[Any]) -> Any:

@@ -147,5 +147,5 @@ class TestSkillArguments:
 
     def test_skill_rejects_invalid_or_duplicate_arguments(self) -> None:
         for invalid in (("0",), ("",), ("foo bar",), ("-a",), ("a-",), ("name", "name")):
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match=r"(Invalid|Duplicate) argument name"):
                 self._skill("body", invalid)

@@ -63,6 +63,7 @@ class Harness:
         workspace_root: Path | None = None,
         registry: ToolRegistry | None = None,
         max_turns: int = DEFAULT_MAX_TURNS,
+        max_budget_usd: float | None = None,
         permission_policy: PermissionPolicy | None = None,
         lsp_tool: LSPTool | None = None,
         client: AsyncOpenAI | None = None,
@@ -71,6 +72,7 @@ class Harness:
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
         self.registry = registry if registry is not None else _DEFAULT_REGISTRY
         self.max_turns = max_turns
+        self.max_budget_usd = max_budget_usd
         self.permission_policy = (
             permission_policy
             if permission_policy is not None
@@ -159,6 +161,7 @@ class Harness:
             ctx=ctx,
             client=client,
             max_turns=self.max_turns,
+            max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
         )
         try:
@@ -258,6 +261,7 @@ class Harness:
                 ctx=sub_ctx,
                 client=client,
                 max_turns=self.max_turns,
+                max_budget_usd=self.max_budget_usd,
                 permission_policy=self.permission_policy,
             )
             return await _drain_loop(sub_loop, sub_session, on_event=on_event)
@@ -285,6 +289,7 @@ class Harness:
             ctx=ctx,
             client=client,
             max_turns=self.max_turns,
+            max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
         )
         return await _drain_loop(loop, session, on_event=on_event)

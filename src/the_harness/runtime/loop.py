@@ -19,7 +19,7 @@ from the_harness.runtime.events import (
     TurnUsage,
 )
 from the_harness.runtime.permissions import PermissionMode, PermissionPolicy
-from the_harness.runtime.pricing import attach_estimated_cost
+from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
 from the_harness.runtime.tool_execution import ToolExecutionContext, execute_tool_call
@@ -49,6 +49,7 @@ class AgentLoop:
         *,
         client: AsyncOpenAI | Any | None = None,
         max_turns: int = DEFAULT_MAX_TURNS,
+        max_budget_usd: float | None = None,
         retry_policy: RetryPolicy | None = None,
         permission_policy: PermissionPolicy | None = None,
     ) -> None:
@@ -57,6 +58,7 @@ class AgentLoop:
         self._ctx = ctx
         self._client = client if client is not None else self._build_client(config)
         self._max_turns = max_turns
+        self._max_budget_usd = max_budget_usd
         self._retry_policy = retry_policy if retry_policy is not None else RetryPolicy()
         self._permission_policy = (
             permission_policy
@@ -110,13 +112,9 @@ class AgentLoop:
                 yield TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
 
             recorded = accumulator.record_assistant_message(session)
-            if not recorded.tool_calls:
-                yield TurnComplete(
-                    turn=turn,
-                    content=recorded.content,
-                    finish_reason=accumulator.finish_reason,
-                    truncated=accumulator.finish_reason == "length",
-                )
+            terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
+            if terminal_event is not None:
+                yield terminal_event
                 return
 
             async with aclosing(self._run_tool_calls(turn, recorded.tool_calls, session)) as events:
@@ -222,6 +220,37 @@ class AgentLoop:
         except asyncio.CancelledError, GeneratorExit:
             _backfill_cancelled_tool_results(session, tool_calls)
             raise
+
+    def _terminal_event(
+        self,
+        turn: int,
+        accumulator: StreamAccumulator,
+        session: Session,
+        tool_calls: Sequence[ToolCallRecord],
+    ) -> TurnError | TurnComplete | None:
+        budget_error = self._budget_error_event(turn, session)
+        if budget_error is not None:
+            return budget_error
+        if not tool_calls:
+            return TurnComplete(
+                turn=turn,
+                content=session.messages[-1].content,
+                finish_reason=accumulator.finish_reason,
+                truncated=accumulator.finish_reason == "length",
+            )
+        return None
+
+    def _budget_error_event(self, turn: int, session: Session) -> TurnError | None:
+        if self._max_budget_usd is None or not is_model_priced(self._resolve_model_spec()):
+            return None
+        cost = session.usage.estimated_cost
+        if cost is None or cost < self._max_budget_usd:
+            return None
+        return TurnError(
+            turn=turn,
+            message=f"Reached max budget (${self._max_budget_usd:.6f}) at ${cost:.6f}.",
+            cause="max_budget",
+        )
 
     def _resolve_model_spec(self) -> ModelSpec | None:
         try:

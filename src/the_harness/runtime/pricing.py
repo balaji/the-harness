@@ -10,14 +10,23 @@ if TYPE_CHECKING:
 TOKENS_PER_MILLION = 1_000_000
 
 
+def is_model_priced(model_spec: ModelSpec | None) -> bool:
+    """Return whether ``model_spec`` has input and output pricing metadata."""
+    return (
+        model_spec is not None
+        and model_spec.input_cost_per_million is not None
+        and model_spec.output_cost_per_million is not None
+    )
+
+
 def estimate_cost(usage: TokenUsage, model_spec: ModelSpec | None) -> float | None:
     """Estimate USD cost for ``usage`` from ``model_spec`` rates, or ``None`` if unpriced."""
-    if model_spec is None:
+    if not is_model_priced(model_spec):
         return None
+    assert model_spec is not None
     input_rate = model_spec.input_cost_per_million
     output_rate = model_spec.output_cost_per_million
-    if input_rate is None or output_rate is None:
-        return None
+    assert input_rate is not None and output_rate is not None
 
     input_tokens = max(usage.input_tokens, 0)
     output_tokens = max(usage.output_tokens, 0)

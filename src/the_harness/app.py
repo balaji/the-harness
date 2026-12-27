@@ -1,27 +1,32 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 from typing import TYPE_CHECKING, Any
 
-from the_harness.config import Config, load_config
+from the_harness.config import Config, ConfigError, load_config
 from the_harness.harness import Harness
+from the_harness.headless import (
+    EXIT_INVALID_ARGS,
+    EXIT_OK,
+    CliEventRenderer,
+    HeadlessEventTracker,
+    HeadlessUsageError,
+    OutputFormat,
+    emit_json_summary,
+    make_event_handlers,
+    resolve_headless_prompt,
+    validate_headless_limits,
+    write_stderr_line,
+)
 from the_harness.logging import configure_logging, is_logging_configured, suppress_stderr_logging
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
-    AgentEvent,
     PermissionMode,
     PermissionPolicy,
-    TextDelta,
-    ToolCallResult,
-    ToolCallStart,
-    TurnComplete,
-    TurnError,
-    format_usage_summary,
+    is_model_priced,
 )
 from the_harness.session import Session, session_from_raw_messages
 from the_harness.tui import HarnessTuiApp
-from the_harness.utils.text import truncate_output
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -35,30 +40,67 @@ if TYPE_CHECKING:
 def the_loop(  # noqa: PLR0913
     args: Any,
     *,
-    max_turns: int = DEFAULT_MAX_TURNS,
+    max_turns: int | None = None,
+    max_budget_usd: float | None = None,
     config: Config | None = None,
     lsp_tool_override: LSPTool | None = None,
     workspace_root: Path | None = None,
     registry: ToolRegistry | None = None,
     permission_policy: PermissionPolicy | None = None,
+    exit_on_nonzero: bool = False,
+    read_stdin: bool = False,
 ) -> str | None:
-    """Run the headless CLI agent loop and stream events to stdout/stderr."""
+    """Run the headless CLI agent loop and emit output in the selected format."""
     if not is_logging_configured():
         configure_logging()
-    resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
+    output_format: OutputFormat = getattr(args, "output_format", None) or "text"
+    raw_turns = max_turns if max_turns is not None else getattr(args, "max_turns", None)
+    raw_budget = (
+        max_budget_usd if max_budget_usd is not None else getattr(args, "max_budget_usd", None)
+    )
+    try:
+        resolved_turns, resolved_budget = validate_headless_limits(raw_turns, raw_budget)
+        prompt = resolve_headless_prompt(getattr(args, "p", None), read_stdin=read_stdin)
+        resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
+    except (HeadlessUsageError, ConfigError) as exc:
+        write_stderr_line(str(exc))
+        if exit_on_nonzero:
+            raise SystemExit(EXIT_INVALID_ARGS) from exc
+        return None
+
+    _warn_if_unpriced_budget(resolved_config, resolved_budget)
     active_policy = _resolve_permission_policy(args, permission_policy)
     harness = Harness(
         config=resolved_config,
         workspace_root=workspace_root,
         registry=registry,
-        max_turns=max_turns,
+        max_turns=resolved_turns,
+        max_budget_usd=resolved_budget,
         permission_policy=active_policy,
         lsp_tool=lsp_tool_override,
     )
-    renderer = _CliEventRenderer(stream_text=True)
-    return asyncio.run(
-        harness.run_prompt(args.p, on_event=renderer.handle, on_complete=renderer.finish)
-    )
+    tracker = HeadlessEventTracker()
+    on_event, on_complete = make_event_handlers(output_format, tracker)
+    completed_session: list[Session] = []
+
+    def _finish(session: Session) -> None:
+        completed_session.append(session)
+        on_complete(session)
+
+    try:
+        result = asyncio.run(harness.run_prompt(prompt, on_event=on_event, on_complete=_finish))
+    except KeyboardInterrupt:
+        tracker.mark_interrupted()
+        result = tracker.content
+
+    session = completed_session[0] if completed_session else None
+    if output_format == "json":
+        emit_json_summary(tracker, session=session, model=resolved_config.model)
+
+    _, exit_code = tracker.outcome()
+    if exit_on_nonzero and exit_code != EXIT_OK:
+        raise SystemExit(exit_code)
+    return result
 
 
 def run_tui(  # noqa: PLR0913
@@ -114,7 +156,7 @@ def run_agent(  # noqa: PLR0913
         if isinstance(messages, Session)
         else session_from_raw_messages(messages, harness.workspace_root)
     )
-    renderer = _CliEventRenderer(stream_text=True)
+    renderer = CliEventRenderer(stream_text=True)
     result = harness.run_sync(session, on_event=renderer.handle)
     renderer.finish(session)
     return result
@@ -144,51 +186,18 @@ def subagent_messages(
     return Harness(workspace_root=workspace_root).subagent_messages(body)
 
 
-class _CliEventRenderer:
-    def __init__(self, *, stream_text: bool = False) -> None:
-        self._stream_text = stream_text
-        self._last_text_char: str | None = None
-
-    def handle(self, event: AgentEvent) -> None:
-        if self._stream_text and isinstance(event, TextDelta):
-            _write_stdout(event.delta, flush=True)
-            self._last_text_char = event.delta[-1] if event.delta else self._last_text_char
-        elif (
-            self._stream_text
-            and self._last_text_char is not None
-            and isinstance(event, (ToolCallStart, TurnComplete, TurnError))
-        ):
-            if self._last_text_char != "\n":
-                _write_stdout("\n", flush=True)
-            self._last_text_char = None
-        _render_cli_event(event)
-
-    def finish(self, session: Session | None = None) -> None:
-        if self._stream_text and session is not None and session.turn_usage:
-            _write_stderr_line(format_usage_summary(session.usage))
-
-
-def _render_cli_event(event: AgentEvent) -> None:
-    if isinstance(event, ToolCallStart):
-        detail = truncate_output(event.arguments) if event.arguments else "(invalid arguments)"
-        _write_stderr_line(f"[tool] {event.name} {detail}")
-    elif isinstance(event, ToolCallResult):
-        _write_stderr_line(event.result)
-    elif isinstance(event, TurnError):
-        _write_stderr_line(event.message)
-    elif isinstance(event, TurnComplete) and event.truncated:
-        _write_stderr_line("[truncated: response reached max output length]")
-
-
-def _write_stdout(text: str, *, flush: bool = False) -> None:
-    sys.stdout.write(text)
-    if flush:
-        sys.stdout.flush()
-
-
-def _write_stderr_line(text: str) -> None:
-    sys.stderr.write(f"{text}\n")
-    sys.stderr.flush()
+def _warn_if_unpriced_budget(config: Config, max_budget_usd: float | None) -> None:
+    if max_budget_usd is None:
+        return
+    try:
+        model_spec = config.active_model_spec()
+    except ConfigError:
+        model_spec = None
+    if not is_model_priced(model_spec):
+        write_stderr_line(
+            f"Warning: --max-budget-usd is set, but model '{config.model}' has no pricing "
+            "metadata; skipping budget enforcement."
+        )
 
 
 def _resolve_permission_policy(

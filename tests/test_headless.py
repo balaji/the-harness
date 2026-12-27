@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import patch
@@ -215,7 +216,7 @@ class TestHeadlessParserAndStdin:
 
 
 class TestHeadlessOutputFormats:
-    def test_text_format_streams_text_to_stdout_and_usage_to_stderr(
+    def test_text_format_is_quiet_by_default(
         self,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
@@ -227,7 +228,42 @@ class TestHeadlessOutputFormats:
         captured = capsys.readouterr()
         assert result == "ok"
         assert captured.out == "ok\n"
+        assert captured.err == ""
+
+    def test_text_format_verbose_streams_usage_to_stderr(
+        self,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        args = _build_parser().parse_args(["-p", "hi", "--output-format", "text", "--verbose"])
+        client = _FakeAsyncClient([[_chunk(content="ok", finish_reason="stop", usage=_usage())]])
+        with patch.object(harness_module, "AsyncOpenAI", return_value=client):
+            result = app.the_loop(args, config=_config(), exit_on_nonzero=True)
+
+        captured = capsys.readouterr()
+        assert result == "ok"
+        assert captured.out == "ok\n"
         assert "[usage]" in captured.err
+
+    def test_json_format_keeps_stdout_valid_with_verbose(
+        self,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        args = _build_parser().parse_args(["-p", "hi", "--output-format", "json", "--verbose"])
+
+        class _LoggingClient(_FakeAsyncClient):
+            async def _create(self, **kwargs):
+                logging.getLogger("the_harness.test_json").info("verbose trace")
+                return await super()._create(**kwargs)
+
+        client = _LoggingClient([[_chunk(content="done", finish_reason="stop", usage=_usage())]])
+        with patch.object(harness_module, "AsyncOpenAI", return_value=client):
+            app.the_loop(args, config=_config(), exit_on_nonzero=True)
+
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert payload["result"] == "done"
+        assert "verbose trace" in captured.err
+        assert "verbose trace" not in captured.out
 
     def test_json_format_emits_required_schema(
         self,

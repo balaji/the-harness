@@ -131,8 +131,9 @@ class HeadlessEventTracker:
 class CliEventRenderer:
     """Renders headless ``text`` mode events to stdout and diagnostics to stderr."""
 
-    def __init__(self, *, stream_text: bool = False) -> None:
+    def __init__(self, *, stream_text: bool = False, verbose: bool = False) -> None:
         self._stream_text = stream_text
+        self._verbose = verbose
         self._last_text_char: str | None = None
 
     def handle(self, event: AgentEvent) -> None:
@@ -148,11 +149,11 @@ class CliEventRenderer:
             if self._last_text_char != "\n":
                 _write_stdout("\n", flush=True)
             self._last_text_char = None
-        _render_cli_event(event)
+        _render_cli_event(event, verbose=self._verbose)
 
     def finish(self, session: Session | None = None) -> None:
-        """Emit the final token usage summary to stderr when available."""
-        if self._stream_text and session is not None and session.turn_usage:
+        """Emit the final token usage summary to stderr when verbose mode is enabled."""
+        if self._stream_text and self._verbose and session is not None and session.turn_usage:
             write_stderr_line(format_usage_summary(session.usage))
 
 
@@ -232,6 +233,8 @@ def emit_json_summary(
 def make_event_handlers(
     output_format: OutputFormat,
     tracker: HeadlessEventTracker,
+    *,
+    verbose: bool = False,
 ) -> tuple[Callable[[AgentEvent], None], Callable[[Session | None], None]]:
     """Create ``(on_event, on_complete)`` callbacks for the requested output format."""
     if output_format == "stream-json":
@@ -246,7 +249,7 @@ def make_event_handlers(
     if output_format == "json":
         return tracker.handle, lambda _session: None
 
-    text_renderer = CliEventRenderer(stream_text=True)
+    text_renderer = CliEventRenderer(stream_text=True, verbose=verbose)
 
     def _on_text_event(event: AgentEvent) -> None:
         tracker.handle(event)
@@ -271,11 +274,11 @@ def _serialize_value(value: Any) -> Any:
     return value
 
 
-def _render_cli_event(event: AgentEvent) -> None:
-    if isinstance(event, ToolCallStart):
+def _render_cli_event(event: AgentEvent, *, verbose: bool = False) -> None:
+    if verbose and isinstance(event, ToolCallStart):
         detail = truncate_output(event.arguments) if event.arguments else "(invalid arguments)"
         write_stderr_line(f"[tool] {event.name} {detail}")
-    elif isinstance(event, ToolCallResult):
+    elif verbose and isinstance(event, ToolCallResult):
         write_stderr_line(event.result)
     elif isinstance(event, TurnError):
         write_stderr_line(event.message)

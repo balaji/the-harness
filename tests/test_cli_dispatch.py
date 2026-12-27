@@ -18,6 +18,9 @@ class TestCliDispatch:
         assert tui_args.model is None
         assert tui_args.base_url is None
         assert tui_args.permission_mode == "ask"
+        assert tui_args.verbose is False
+        assert tui_args.debug is False
+        assert tui_args.log_file is None
 
         flagged = parser.parse_args(
             [
@@ -29,6 +32,10 @@ class TestCliDispatch:
                 "https://example.test/v1",
                 "--permission-mode",
                 "plan",
+                "-v",
+                "--debug",
+                "--log-file",
+                "/tmp/th.log",
             ]
         )
         assert flagged.p is None
@@ -36,6 +43,42 @@ class TestCliDispatch:
         assert flagged.model == "gpt-4o"
         assert flagged.base_url == "https://example.test/v1"
         assert flagged.permission_mode == "plan"
+        assert flagged.verbose is True
+        assert flagged.debug is True
+        assert flagged.log_file == "/tmp/th.log"
+
+    def test_parser_does_not_expose_quiet_flag(self) -> None:
+        parser = _build_parser()
+        help_text = parser.format_help()
+        assert "--quiet" not in help_text
+        assert "-q," not in help_text
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--quiet"])
+
+    def test_main_configures_logging_precedence_and_log_file(self) -> None:
+        with (
+            patch.object(the_harness, "the_loop"),
+            patch.object(the_harness, "configure_logging") as mock_cfg,
+        ):
+            main(["-p", "hi", "--verbose", "--debug", "--log-file", "/tmp/debug.log"])
+
+        mock_cfg.assert_called_once_with(level=10, log_file="/tmp/debug.log")
+
+    def test_main_exits_code_2_when_log_file_unwritable(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with (
+            patch.object(the_harness, "the_loop") as mock_loop,
+            patch.object(
+                the_harness, "configure_logging", side_effect=OSError("Permission denied")
+            ),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main(["-p", "hi", "--log-file", "/no/such/path.log"])
+
+        assert exc_info.value.code == 2
+        mock_loop.assert_not_called()
+        assert "Unable to open log file" in capsys.readouterr().err
 
     def test_prompt_flag_dispatches_to_headless_even_on_non_tty(self) -> None:
         with (

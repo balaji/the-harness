@@ -210,7 +210,7 @@ class TestLoopAndCliUsageAccounting:
                     [_chunk(content="hello", finish_reason="stop"), _usage_chunk(100, 20, 10)]
                 )
             )
-            result = app.the_loop(argparse.Namespace(p="hi"), config=_config())
+            result = app.the_loop(argparse.Namespace(p="hi", verbose=True), config=_config())
 
         captured = capsys.readouterr()
         assert result == "hello"
@@ -223,7 +223,7 @@ class TestLoopAndCliUsageAccounting:
                 )
             )
             app.the_loop(
-                argparse.Namespace(p="hi"),
+                argparse.Namespace(p="hi", verbose=True),
                 config=_config(model="unknown/unpriced"),
             )
 

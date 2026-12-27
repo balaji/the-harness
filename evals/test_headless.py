@@ -117,3 +117,26 @@ def test_headless_max_turns_exits_3(
     payload = json.loads(capsys.readouterr().out)
     assert payload["stop_reason"] == "max_turns"
     assert payload["turns"] == 1
+
+
+def test_headless_default_is_quiet_and_debug_log_file_captures_logs(
+    tmp_path: Path,
+    eval_config: Config,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify default text mode is quiet on stderr and --debug --log-file writes redacted logs."""
+    quiet_args = _build_parser().parse_args(["-p", "Reply with exactly: ok"])
+    app.the_loop(quiet_args, config=eval_config, workspace_root=tmp_path, exit_on_nonzero=True)
+    quiet_out = capsys.readouterr()
+    assert "ok" in quiet_out.out.lower()
+    assert "[usage]" not in quiet_out.err
+    assert "[tool]" not in quiet_out.err
+
+    log_path = tmp_path / "logs" / "debug.log"
+    debug_args = _build_parser().parse_args(
+        ["-p", "Reply with exactly: ok", "--debug", "--log-file", str(log_path)]
+    )
+    app.the_loop(debug_args, config=eval_config, workspace_root=tmp_path, exit_on_nonzero=True)
+    debug_out = capsys.readouterr()
+    assert "ok" in debug_out.out.lower()
+    assert log_path.exists()

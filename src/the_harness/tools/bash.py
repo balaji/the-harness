@@ -5,20 +5,22 @@ import os
 import signal
 import tempfile
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from the_harness.tools.protocol import (
-    RiskTier,
-    ToolContext,
-    ToolOutputCallback,
-    ToolOutputStream,
-)
 from the_harness.utils.text import (
     MAX_OUTPUT_CHARS,
     optional_str,
     require_str,
     truncate_output,
 )
+
+if TYPE_CHECKING:
+    from the_harness.tools.protocol import (
+        RiskTier,
+        ToolContext,
+        ToolOutputCallback,
+        ToolOutputStream,
+    )
 
 DEFAULT_BASH_TIMEOUT = 60
 MAX_BASH_TIMEOUT = 600
@@ -122,7 +124,7 @@ class BashTool:
         self,
         command: str,
         cwd: Path,
-        timeout: int,
+        timeout_seconds: int,
         on_tool_output: ToolOutputCallback | None,
         allowed_read_paths: set[Path],
     ) -> str:
@@ -146,7 +148,7 @@ class BashTool:
             _read_stream(proc.stderr, "stderr", stderr_chunks, on_tool_output)
         )
 
-        error = await _await_process(proc, stdout_task, stderr_task, timeout)
+        error = await _await_process(proc, stdout_task, stderr_task, timeout_seconds)
         if error is not None:
             return error
 
@@ -175,14 +177,14 @@ async def _await_process(
     proc: asyncio.subprocess.Process,
     stdout_task: asyncio.Task[None],
     stderr_task: asyncio.Task[None],
-    timeout: int,
+    timeout_seconds: int,
 ) -> str | None:
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout_seconds):
             await asyncio.gather(stdout_task, stderr_task, proc.wait())
     except TimeoutError:
         await _terminate_process_group(proc, stdout_task, stderr_task)
-        return f"Error: command timed out after {timeout}s"
+        return f"Error: command timed out after {timeout_seconds}s"
     except asyncio.CancelledError:
         await _terminate_process_group(proc, stdout_task, stderr_task)
         raise

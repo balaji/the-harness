@@ -36,11 +36,11 @@ def walk_files_python(search_root: Path, workspace_root: Path) -> list[Path]:
         dirnames[:] = sorted(
             name
             for name in dirnames
-            if name not in SKIPPED_DIRS and not _is_ignored(current_dir / name, True, rules)
+            if name not in SKIPPED_DIRS and not _is_ignored(current_dir / name, rules, is_dir=True)
         )
         for name in sorted(filenames):
             candidate = current_dir / name
-            if not _is_ignored(candidate, False, rules):
+            if not _is_ignored(candidate, rules, is_dir=False):
                 results.append(candidate)
 
     return results
@@ -108,15 +108,15 @@ def _parse_rule(raw_line: str, base_dir: Path) -> _IgnoreRule | None:
     )
 
 
-def _is_ignored(path: Path, is_dir: bool, rules: tuple[_IgnoreRule, ...]) -> bool:
+def _is_ignored(path: Path, rules: tuple[_IgnoreRule, ...], *, is_dir: bool) -> bool:
     ignored = False
     for rule in rules:
-        if _rule_matches(path, is_dir, rule):
+        if _rule_matches(path, rule, is_dir=is_dir):
             ignored = not rule.negated
     return ignored
 
 
-def _rule_matches(path: Path, is_dir: bool, rule: _IgnoreRule) -> bool:
+def _rule_matches(path: Path, rule: _IgnoreRule, *, is_dir: bool) -> bool:
     if rule.dir_only and not is_dir:
         return False
     try:

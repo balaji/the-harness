@@ -1,4 +1,4 @@
-from openai.types.chat import ChatCompletionToolUnionParam
+from typing import TYPE_CHECKING
 
 from the_harness.tools.bash import BashTool
 from the_harness.tools.edit import EditTool
@@ -18,6 +18,9 @@ from the_harness.tools.read import ReadTool
 from the_harness.tools.registry import ToolRegistry
 from the_harness.tools.skill import SkillTool
 from the_harness.tools.write import WriteTool
+
+if TYPE_CHECKING:
+    from openai.types.chat import ChatCompletionToolUnionParam
 
 
 def build_default_registry() -> ToolRegistry:

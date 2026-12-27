@@ -1,7 +1,7 @@
 import os
-from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from dotenv import load_dotenv
 
@@ -23,8 +23,19 @@ from the_harness.config.toml_loader import (
     reject_embedded_secrets,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
-def load_config(
+
+@dataclass(frozen=True)
+class _ConfigState:
+    provider: str
+    model: str | None
+    base_url: str | None
+    timeout: int
+
+
+def load_config(  # noqa: PLR0913
     *,
     cwd: Path | None = None,
     user_config_path: Path | None = None,
@@ -47,47 +58,44 @@ def load_config(
     )
     providers = dict(DEFAULT_PROVIDERS)
     models = dict(DEFAULT_MODELS)
-    state = (DEFAULT_PROVIDER, None, None, DEFAULT_REQUEST_TIMEOUT_SECONDS)
+    state = _ConfigState(DEFAULT_PROVIDER, None, None, DEFAULT_REQUEST_TIMEOUT_SECONDS)
 
     for path in paths:
         state = _apply_toml_layer(path, providers, models, state)
     state = _apply_env_overrides(source_env, providers, state)
-    active_provider, model_override, base_url_override, timeout = _apply_cli_overrides(
-        cli_overrides, state
-    )
-    return _build_config(
-        providers, models, active_provider, model_override, base_url_override, timeout
-    )
+    state = _apply_cli_overrides(cli_overrides, state)
+    return _build_config(providers, models, state)
 
 
 def _apply_toml_layer(
     path: Path,
     providers: dict[str, ProviderProfile],
     models: dict[str, Any],
-    state: tuple[str, str | None, str | None, int],
-) -> tuple[str, str | None, str | None, int]:
+    state: _ConfigState,
+) -> _ConfigState:
     data = read_toml(path)
     if not data:
         return state
     reject_embedded_secrets(data, path)
     merge_providers(providers, data.get("providers"), path)
     merge_models(models, data.get("models"), path)
-    provider, model, base_url, timeout = state
-    return (
-        optional_str(data, "provider", path) or provider,
-        optional_str(data, "model", path) or model,
-        optional_str(data, "base_url", path) or base_url,
-        optional_positive_int(data, "request_timeout_seconds", path, timeout),
+    return _ConfigState(
+        provider=optional_str(data, "provider", path) or state.provider,
+        model=optional_str(data, "model", path) or state.model,
+        base_url=optional_str(data, "base_url", path) or state.base_url,
+        timeout=optional_positive_int(data, "request_timeout_seconds", path, state.timeout),
     )
 
 
 def _apply_env_overrides(
     env: Mapping[str, str],
     providers: dict[str, ProviderProfile],
-    state: tuple[str, str | None, str | None, int],
-) -> tuple[str, str | None, str | None, int]:
-    provider, model, base_url, timeout = state
-    provider = env.get("HARNESS_PROVIDER", "").strip() or provider
+    state: _ConfigState,
+) -> _ConfigState:
+    provider = env.get("HARNESS_PROVIDER", "").strip() or state.provider
+    model = state.model
+    base_url = state.base_url
+    timeout = state.timeout
 
     openrouter_base = env.get("OPENROUTER_BASE_URL", "").strip()
     if openrouter_base and "openrouter" in providers:
@@ -112,16 +120,19 @@ def _apply_env_overrides(
     raw_timeout = env.get("HARNESS_REQUEST_TIMEOUT_SECONDS", "").strip()
     if raw_timeout:
         timeout = _parse_positive_int(raw_timeout, "HARNESS_REQUEST_TIMEOUT_SECONDS")
-    return provider, model, base_url, timeout
+    return _ConfigState(provider=provider, model=model, base_url=base_url, timeout=timeout)
 
 
 def _apply_cli_overrides(
     cli_overrides: Mapping[str, Any] | None,
-    state: tuple[str, str | None, str | None, int],
-) -> tuple[str, str | None, str | None, int]:
+    state: _ConfigState,
+) -> _ConfigState:
     if not cli_overrides:
         return state
-    provider, model, base_url, timeout = state
+    provider = state.provider
+    model = state.model
+    base_url = state.base_url
+    timeout = state.timeout
     if cli_overrides.get("provider"):
         provider = str(cli_overrides["provider"]).strip()
     if cli_overrides.get("model"):
@@ -133,7 +144,7 @@ def _apply_cli_overrides(
         if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
             raise ConfigError("CLI 'request_timeout_seconds' must be a positive integer")
         timeout = raw
-    return provider, model, base_url, timeout
+    return _ConfigState(provider=provider, model=model, base_url=base_url, timeout=timeout)
 
 
 def _parse_positive_int(raw: str, name: str) -> int:
@@ -149,22 +160,19 @@ def _parse_positive_int(raw: str, name: str) -> int:
 def _build_config(
     providers: dict[str, ProviderProfile],
     models: dict[str, Any],
-    provider: str,
-    model_override: str | None,
-    base_url_override: str | None,
-    timeout: int,
+    state: _ConfigState,
 ) -> Config:
-    if provider not in providers:
+    if state.provider not in providers:
         available = ", ".join(sorted(providers))
-        raise ConfigError(f"Unknown provider '{provider}'. Available providers: {available}")
-    profile = providers[provider]
+        raise ConfigError(f"Unknown provider '{state.provider}'. Available providers: {available}")
+    profile = providers[state.provider]
     return Config(
-        provider=provider,
-        model=model_override or profile.default_model,
-        base_url=base_url_override or profile.base_url,
+        provider=state.provider,
+        model=state.model or profile.default_model,
+        base_url=state.base_url or profile.base_url,
         api_key_env=profile.api_key_env,
         requires_api_key=profile.requires_api_key,
-        request_timeout_seconds=timeout,
+        request_timeout_seconds=state.timeout,
         providers=providers,
         models=models,
     )

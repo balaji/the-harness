@@ -3,10 +3,13 @@ from __future__ import annotations
 import asyncio
 import random
 import time
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from the_harness.runtime.errors import extract_retry_after
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_BASE_DELAY_SECONDS = 0.5

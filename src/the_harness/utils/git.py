@@ -86,7 +86,7 @@ def _run_git(
 ) -> subprocess.CompletedProcess[str] | None:
     command = [git_executable, *args]
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603
             command,
             cwd=cwd,
             capture_output=True,
@@ -106,7 +106,13 @@ def _run_git(
         logger.warning("Git command %r failed in %s: %s", command, cwd, exc)
         return None
     if result.returncode != 0:
-        _log_git_exit(command, cwd, result, debug_on_not_repo, warn_on_error)
+        _log_git_exit(
+            command,
+            cwd,
+            result,
+            debug_on_not_repo=debug_on_not_repo,
+            warn_on_error=warn_on_error,
+        )
     return result
 
 
@@ -114,6 +120,7 @@ def _log_git_exit(
     command: list[str],
     cwd: Path,
     result: subprocess.CompletedProcess[str],
+    *,
     debug_on_not_repo: bool,
     warn_on_error: bool,
 ) -> None:

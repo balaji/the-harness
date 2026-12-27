@@ -1,12 +1,15 @@
 import asyncio
 import os
 import shutil
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from the_harness.tools.glob import GlobTool
 from the_harness.tools.protocol import ToolContext
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _BACKENDS = ("rg", "python")
 

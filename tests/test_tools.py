@@ -1,13 +1,16 @@
 import asyncio
 import shlex
 import time
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from the_harness.tools.bash import BashTool
 from the_harness.tools.protocol import ToolContext
 from the_harness.tools.read import MAX_LINE_CHARS, ReadTool
 from the_harness.tools.write import WriteTool
 from the_harness.utils.text import MAX_READ_BYTES, truncate_output
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TestTools:

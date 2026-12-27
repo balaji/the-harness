@@ -1,10 +1,13 @@
 import logging
 import subprocess
-from pathlib import Path
-
-import pytest
+from typing import TYPE_CHECKING
 
 from the_harness.prompt.environment import collect_workspace_environment, find_git_root
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:

@@ -1,6 +1,9 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from the_harness.skills.loader import identified_claude_skills
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TestSkills:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.events import (
     AgentEvent,
@@ -17,24 +17,43 @@ from the_harness.runtime.permissions import (
     format_fail_closed_denial,
     format_user_denial,
 )
-from the_harness.session import Session, ToolCallRecord
-from the_harness.tools import Tool, ToolContext, ToolRegistry
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from the_harness.session import Session, ToolCallRecord
+    from the_harness.tools import Tool, ToolContext, ToolRegistry
+
+
+@dataclass(frozen=True)
+class ToolExecutionContext:
+    """Bundled dependencies for executing a single tool call."""
+
+    registry: ToolRegistry
+    ctx: ToolContext
+    policy: PermissionPolicy
+    session: Session
 
 
 async def execute_tool_call(
     turn: int,
     tool_call: ToolCallRecord,
-    *,
-    registry: ToolRegistry,
-    ctx: ToolContext,
-    policy: PermissionPolicy,
-    session: Session,
+    exec_ctx: ToolExecutionContext,
 ) -> AsyncIterator[AgentEvent]:
     """Validate, permission-check, and execute a single tool call."""
     if tool_call.type != "function":
         yield ToolCallStart(turn=turn, tool_call_id=tool_call.id, name=tool_call.type, arguments="")
         err = f"Error: unsupported tool call type '{tool_call.type}'"
-        yield _record_tool_result(session, turn, tool_call.id, tool_call.type, err, True)
+        yield _record_tool_result(
+            exec_ctx.session,
+            ToolCallResult(
+                turn=turn,
+                tool_call_id=tool_call.id,
+                name=tool_call.type,
+                result=err,
+                is_error=True,
+            ),
+        )
         return
 
     yield ToolCallStart(
@@ -43,28 +62,60 @@ async def execute_tool_call(
         name=tool_call.name,
         arguments=tool_call.arguments,
     )
-    tool, args, prep_error = registry.prepare_call(tool_call.name, tool_call.arguments)
+    tool, args, prep_error = exec_ctx.registry.prepare_call(tool_call.name, tool_call.arguments)
     if prep_error is not None:
-        yield _record_tool_result(session, turn, tool_call.id, tool_call.name, prep_error, True)
+        yield _record_tool_result(
+            exec_ctx.session,
+            ToolCallResult(
+                turn=turn,
+                tool_call_id=tool_call.id,
+                name=tool_call.name,
+                result=prep_error,
+                is_error=True,
+            ),
+        )
         return
     assert tool is not None and args is not None
 
-    evaluation = policy.evaluate(tool, args, ctx)
+    evaluation = exec_ctx.policy.evaluate(tool, args, exec_ctx.ctx)
     if evaluation.action == "deny":
         yield _record_tool_result(
-            session, turn, tool_call.id, tool_call.name, evaluation.reason, True
+            exec_ctx.session,
+            ToolCallResult(
+                turn=turn,
+                tool_call_id=tool_call.id,
+                name=tool_call.name,
+                result=evaluation.reason,
+                is_error=True,
+            ),
         )
         return
     if evaluation.action == "ask":
-        yield _approval_event(turn, tool_call, tool, policy.mode, evaluation)
-        denial = await _request_approval(policy, tool_call, tool, args, evaluation)
+        yield _approval_event(turn, tool_call, tool, exec_ctx.policy.mode, evaluation)
+        denial = await _request_approval(exec_ctx.policy, tool_call, tool, args, evaluation)
         if denial is not None:
-            yield _record_tool_result(session, turn, tool_call.id, tool_call.name, denial, True)
+            yield _record_tool_result(
+                exec_ctx.session,
+                ToolCallResult(
+                    turn=turn,
+                    tool_call_id=tool_call.id,
+                    name=tool_call.name,
+                    result=denial,
+                    is_error=True,
+                ),
+            )
             return
 
-    result = await registry.execute_prepared(tool, args, ctx)
+    result = await exec_ctx.registry.execute_prepared(tool, args, exec_ctx.ctx)
     yield _record_tool_result(
-        session, turn, tool_call.id, tool_call.name, result, result.startswith("Error:")
+        exec_ctx.session,
+        ToolCallResult(
+            turn=turn,
+            tool_call_id=tool_call.id,
+            name=tool_call.name,
+            result=result,
+            is_error=result.startswith("Error:"),
+        ),
     )
 
 
@@ -126,15 +177,6 @@ def _approval_event(
     )
 
 
-def _record_tool_result(
-    session: Session,
-    turn: int,
-    tool_call_id: str,
-    name: str,
-    result: str,
-    is_error: bool,
-) -> ToolCallResult:
-    session.add_tool_message(tool_call_id, result)
-    return ToolCallResult(
-        turn=turn, tool_call_id=tool_call_id, name=name, result=result, is_error=is_error
-    )
+def _record_tool_result(session: Session, event: ToolCallResult) -> ToolCallResult:
+    session.add_tool_message(event.tool_call_id, event.result)
+    return event

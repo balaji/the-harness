@@ -1,11 +1,13 @@
 import os
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import unquote, urlparse
 
-from the_harness.lsp.lsp_client import LSPClient
-from the_harness.tools.protocol import RiskTier, ToolContext
 from the_harness.utils.text import require_str
+
+if TYPE_CHECKING:
+    from the_harness.lsp.lsp_client import LSPClient
+    from the_harness.tools.protocol import RiskTier, ToolContext
 
 
 class LSPDispatchTool:
@@ -63,7 +65,7 @@ class LSPDispatchTool:
 class LSPTool:
     """Wrapper around ``LSPClient`` tracking open documents and diagnostics."""
 
-    def __init__(self, client: LSPClient | None, workspace_root: Path | None = None):
+    def __init__(self, client: LSPClient | None, workspace_root: Path | None = None) -> None:
         self.client = client
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
         self.opened: dict[str, int] = {}
@@ -185,7 +187,7 @@ class LSPTool:
     def _file_path(self, file_name: str) -> Path:
         return (self.workspace_root / Path(file_name).expanduser()).resolve()
 
-    def _notify(self, file_path: Path):
+    def _notify(self, file_path: Path) -> None:
         lang = self.client.extension_to_language[file_path.suffix]
         if file_path.as_uri() in self.opened:
             return
@@ -210,7 +212,7 @@ class LSPTool:
         LocationLinks. Positions are converted from 0-based to 1-based.
 
         Args:
-            response: The parsed JSON result of the definition request.
+            result: The parsed JSON result of the definition request.
 
         Returns:
             One line per location, e.g. "pricing.py:1:5 (line 1, character 5)",

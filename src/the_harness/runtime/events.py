@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from the_harness.runtime.permissions import PermissionMode
-from the_harness.session.models import TokenUsage
-from the_harness.tools.protocol import RiskTier
+if TYPE_CHECKING:
+    from the_harness.runtime.permissions import PermissionMode
+    from the_harness.session.models import TokenUsage
+    from the_harness.tools.protocol import RiskTier
 
 
 @dataclass(frozen=True)

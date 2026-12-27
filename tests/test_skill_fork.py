@@ -20,7 +20,7 @@ class TestSkillFork:
         )
 
     def test_rejects_invalid_context(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Invalid skill context"):
             self._skill("body", context="spawn")
 
     def test_inline_skill_returns_body(self) -> None:

@@ -4,9 +4,12 @@ import shlex
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from the_harness.utils.text import validate_argument_names
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 SubagentRunner = Callable[[str], str | None]
@@ -15,6 +18,8 @@ AsyncSubagentRunner = Callable[[str], Awaitable[str | None]]
 
 @dataclass(frozen=True)
 class Skill:
+    """Loaded skill definition supporting argument substitution and forked execution."""
+
     name: str
     description: str
     path: Path

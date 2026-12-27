@@ -4,6 +4,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -15,6 +16,7 @@ RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 NON_RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({400, 401, 403, 404})
 
 _MIN_LITERAL_SECRET_LEN = 6
+_NO_AUTH_PLACEHOLDER = "not-required"
 _BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]+")
 _KEY_PREFIX_PATTERN = re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{8,}\b")
 _GOOGLE_KEY_PATTERN = re.compile(r"\bAIza[A-Za-z0-9_\-]{16,}\b")
@@ -61,19 +63,28 @@ def extract_retry_after(
     return None
 
 
+@dataclass(frozen=True)
+class _ErrorContext:
+    label: str
+    attempts: int
+
+    @property
+    def attempt_word(self) -> str:
+        return "attempt" if self.attempts == 1 else "attempts"
+
+
 def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
     """Replace known secret values and common API key patterns with ``[REDACTED]``."""
     sanitized = text
     for secret in secrets:
-        if isinstance(secret, str) and secret != "not-required":
+        if isinstance(secret, str) and secret != _NO_AUTH_PLACEHOLDER:
             cleaned = secret.strip()
             if len(cleaned) >= _MIN_LITERAL_SECRET_LEN:
                 sanitized = sanitized.replace(cleaned, "[REDACTED]")
     sanitized = _BEARER_PATTERN.sub(r"\1[REDACTED]", sanitized)
     sanitized = _KEY_PREFIX_PATTERN.sub("[REDACTED]", sanitized)
     sanitized = _GOOGLE_KEY_PATTERN.sub("[REDACTED]", sanitized)
-    sanitized = _KV_SECRET_PATTERN.sub(r"\1[REDACTED]", sanitized)
-    return sanitized
+    return _KV_SECRET_PATTERN.sub(r"\1[REDACTED]", sanitized)
 
 
 def normalize_api_error(
@@ -87,10 +98,11 @@ def normalize_api_error(
     cause = type(exc).__name__
     status_code = getattr(exc, "status_code", None)
     detail = redact_secrets(_extract_detail(exc), secrets)
-    label = f"provider '{provider}'" if provider else "provider"
-    attempt_word = "attempt" if attempts == 1 else "attempts"
-
-    message = _format_status_or_type(exc, status_code, detail, label, attempts, attempt_word)
+    ctx = _ErrorContext(
+        label=f"provider '{provider}'" if provider else "provider",
+        attempts=attempts,
+    )
+    message = _format_status_or_type(exc, status_code, detail, ctx)
     return redact_secrets(message, secrets), cause
 
 
@@ -98,35 +110,50 @@ def _format_status_or_type(
     exc: Exception,
     status_code: Any,
     detail: str,
-    label: str,
-    attempts: int,
-    attempt_word: str,
+    ctx: _ErrorContext,
 ) -> str:
     if isinstance(status_code, int):
-        if status_code == 401:
-            return f"Authentication failed (401) for {label}. Check your API key."
-        if status_code == 403:
-            return f"Access denied (403) for {label}. Verify your API key permissions."
-        if status_code == 404:
-            suffix = f": {detail}" if detail else ""
-            return f"Model or endpoint not found (404) for {label}{suffix}"
-        if status_code == 400:
-            suffix = f": {detail}" if detail else ""
-            return f"Bad request (400){suffix}"
-        if status_code == 429:
-            return f"Rate limited by {label} (429) after {attempts} {attempt_word}."
-        if 500 <= status_code <= 599:
-            return f"Provider server error ({status_code}) after {attempts} {attempt_word}."
-        if isinstance(exc, APIStatusError):
-            suffix = f": {detail}" if detail else ""
-            return f"Error calling model (HTTP {status_code}){suffix}"
+        http_message = _format_http_status_error(exc, status_code, detail, ctx)
+        if http_message is not None:
+            return http_message
+    return _format_transport_error(exc, detail, ctx)
 
+
+def _format_http_status_error(
+    exc: Exception,
+    status_code: int,
+    detail: str,
+    ctx: _ErrorContext,
+) -> str | None:
+    suffix = f": {detail}" if detail else ""
+    fixed_messages = {
+        401: f"Authentication failed (401) for {ctx.label}. Check your API key.",
+        403: f"Access denied (403) for {ctx.label}. Verify your API key permissions.",
+        404: f"Model or endpoint not found (404) for {ctx.label}{suffix}",
+        400: f"Bad request (400){suffix}",
+        429: f"Rate limited by {ctx.label} (429) after {ctx.attempts} {ctx.attempt_word}.",
+    }
+    if status_code in fixed_messages:
+        return fixed_messages[status_code]
+    if 500 <= status_code <= 599:
+        return f"Provider server error ({status_code}) after {ctx.attempts} {ctx.attempt_word}."
+    if isinstance(exc, APIStatusError):
+        return f"Error calling model (HTTP {status_code}){suffix}"
+    return None
+
+
+def _format_transport_error(
+    exc: Exception,
+    detail: str,
+    ctx: _ErrorContext,
+) -> str:
     if isinstance(exc, (APITimeoutError, httpx2.TimeoutException, TimeoutError)):
-        return f"Request timed out after {attempts} {attempt_word}."
+        return f"Request timed out after {ctx.attempts} {ctx.attempt_word}."
     if isinstance(exc, (APIConnectionError, httpx2.TransportError, ConnectionError)):
         suffix = f": {detail}" if detail else ""
         return (
-            f"Connection error communicating with {label} after {attempts} {attempt_word}{suffix}"
+            f"Connection error communicating with {ctx.label} "
+            f"after {ctx.attempts} {ctx.attempt_word}{suffix}"
         )
     if detail:
         return f"Error calling model: {detail}"

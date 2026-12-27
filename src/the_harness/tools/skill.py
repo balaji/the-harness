@@ -1,8 +1,10 @@
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from the_harness.skills.loader import identified_claude_skills
-from the_harness.tools.protocol import RiskTier, ToolContext
 from the_harness.utils.text import optional_str, require_str
+
+if TYPE_CHECKING:
+    from the_harness.tools.protocol import RiskTier, ToolContext
 
 
 class SkillTool:
@@ -29,6 +31,6 @@ class SkillTool:
         raw_args = optional_str(args, "args")
         skills = identified_claude_skills(workspace_root=ctx.workspace_root)
         if name in skills:
-            arguments = raw_args if raw_args else ""
+            arguments = raw_args or ""
             return await skills[name].resolve(arguments, subagent_runner=ctx.subagent_runner)
         return f"Error: skill with {name} not found"

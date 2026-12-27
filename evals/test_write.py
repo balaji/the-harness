@@ -1,13 +1,16 @@
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from evals.harness import EvalRun, ToolCallTrace, run_eval, snapshot_workspace
-from the_harness.config import Config
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.read import ReadTool
 from the_harness.tools.write import WriteTool
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
 
@@ -157,7 +160,8 @@ def test_write_stale_read_guard_triggers_reread_and_recovers(
     write_calls = run.calls_for("Write")
     assert len(write_calls) >= 2, run.summary()
     first_write = write_calls[0]
-    assert first_write.is_error and "modified on disk" in first_write.result, run.summary()
+    assert first_write.is_error, run.summary()
+    assert "modified on disk" in first_write.result, run.summary()
     final_write = _assert_write_succeeded(run, "config.ini")
     assert "--- a/config.ini" in final_write.result, final_write.result
     assert "+++ b/config.ini" in final_write.result, final_write.result

@@ -62,7 +62,7 @@ class LocalLSPServer:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def log_message(self, format: str, *args: object) -> None:
+            def log_message(self, fmt: str, *args: object) -> None:
                 return
 
         return _Handler

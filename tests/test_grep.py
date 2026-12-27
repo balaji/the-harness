@@ -1,12 +1,15 @@
 import asyncio
 import shutil
-from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 
 from the_harness.tools.grep import GrepTool
 from the_harness.tools.protocol import ToolContext
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _BACKENDS = ("rg", "python")
 

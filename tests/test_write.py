@@ -1,5 +1,4 @@
 import asyncio
-import os
 import stat
 from pathlib import Path
 from typing import Any, ClassVar
@@ -106,7 +105,7 @@ class TestWriteTool:
         for name, expected_mode in (("run.sh", 0o755), ("secret.env", 0o600)):
             target = tmp_path / name
             target.write_text("v=1\n", encoding="utf-8")
-            os.chmod(target, expected_mode)
+            target.chmod(expected_mode)
             _exec(ReadTool(), {"file_path": name}, ctx)
 
             res = _exec(WriteTool(), {"file_path": name, "content": "v=2\n"}, ctx)
@@ -117,7 +116,7 @@ class TestWriteTool:
         failing = tmp_path / "fail.txt"
         failing.write_text("old\n", encoding="utf-8")
         _exec(ReadTool(), {"file_path": "fail.txt"}, ctx)
-        with patch("the_harness.utils.files.os.replace", side_effect=OSError("disk full")):
+        with patch.object(Path, "replace", side_effect=OSError("disk full")):
             err = _exec(WriteTool(), {"file_path": "fail.txt", "content": "new\n"}, ctx)
         assert err.startswith("Error: failed writing file fail.txt:")
         assert failing.read_text(encoding="utf-8") == "old\n"

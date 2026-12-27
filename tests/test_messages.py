@@ -1,10 +1,13 @@
 import asyncio
-from pathlib import Path
-
-import pytest
+from typing import TYPE_CHECKING
 
 from the_harness import harness as harness_module
 from the_harness.skills.loader import identified_claude_skills
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
 
 
 class TestMessages:

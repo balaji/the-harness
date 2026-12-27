@@ -6,12 +6,12 @@ MAX_OUTPUT_CHARS = 20_000
 ARGUMENT_NAME_PATTERN = re.compile(r"^[A-Za-z_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$")
 
 
-class StringRequiredException(Exception):
-    pass
+class StringRequiredError(Exception):
+    """Raised when a tool argument is present with a non-string value."""
 
 
-class MandatoryArgMissingException(Exception):
-    pass
+class MandatoryArgMissingError(Exception):
+    """Raised when a required tool argument is missing or ``None``."""
 
 
 def validate_argument_names(arguments: tuple[str, ...]) -> None:
@@ -69,9 +69,10 @@ def preview_from_bytes(raw: bytes) -> str:
 
 
 def optional_str(args: dict[str, Any], key: str) -> str | None:
+    """Return an optional string value for ``key`` from ``args``."""
     value = args.get(key)
     if value is not None and not isinstance(value, str):
-        raise StringRequiredException(f"Error: {key} must be a string")
+        raise StringRequiredError(f"Error: {key} must be a string")
     return value
 
 
@@ -86,10 +87,10 @@ def require_str(args: dict[str, Any], key: str) -> str:
         The string value stored under ``key``.
 
     Raises:
-        StringRequiredException: If ``key`` is present and its value is not a ``str``.
-        MandatoryArgMissingException: If ``key`` is missing or its value is ``None``.
+        StringRequiredError: If ``key`` is present and its value is not a ``str``.
+        MandatoryArgMissingError: If ``key`` is missing or its value is ``None``.
     """
     value = optional_str(args, key)
     if value is None:
-        raise MandatoryArgMissingException(f"Error: argument {key} is not found")
+        raise MandatoryArgMissingError(f"Error: argument {key} is not found")
     return value

@@ -1,9 +1,12 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from evals.harness import run_eval
 from the_harness.config import Config, ConfigError
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 pytestmark = pytest.mark.eval
 
@@ -49,7 +52,8 @@ def test_multi_turn_tool_use_accumulates_usage(tmp_path: Path, eval_config: Conf
     )
 
     assert run.error is None, run.summary()
-    assert run.final_content and "ALPHA-7391" in run.final_content, run.summary()
+    assert run.final_content, run.summary()
+    assert "ALPHA-7391" in run.final_content, run.summary()
     assert run.turns >= 2, run.summary()
     assert len(run.turn_usage) == run.turns, run.summary()
     assert sum(u.input_tokens for u in run.turn_usage) == run.usage.input_tokens

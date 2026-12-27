@@ -1,9 +1,13 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from evals.harness import EvalRun, run_eval
-from the_harness.config import Config
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
 
@@ -131,7 +135,8 @@ def test_forked_skill_runs_in_isolated_subagent(tmp_path: Path, eval_config: Con
     assert sub.error is None, run.summary()
     assert len(sub.tool_calls) >= 1, run.summary()
     assert not any(call.is_error for call in sub.tool_calls), run.summary()
-    assert sub.output and "MARKER-KILO-8842" in sub.output, run.summary()
+    assert sub.output, run.summary()
+    assert "MARKER-KILO-8842" in sub.output, run.summary()
     assert "MARKER-KILO-8842" in content, run.summary()
 
 

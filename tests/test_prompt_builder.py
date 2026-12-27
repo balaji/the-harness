@@ -2,10 +2,8 @@ import argparse
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import AsyncMock, patch
-
-import pytest
 
 from evals.harness import _build_session
 from the_harness import app
@@ -21,6 +19,9 @@ from the_harness.runtime import AgentLoop
 from the_harness.session import to_openai_messages
 from the_harness.skills.skill import Skill
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
+
+if TYPE_CHECKING:
+    import pytest
 
 
 class _StubTool:

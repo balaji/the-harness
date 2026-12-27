@@ -2,10 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from pathlib import Path
-from typing import Any
-
-from openai.types.chat import ChatCompletionMessageParam
+from typing import TYPE_CHECKING, Any
 
 from the_harness.config import Config, load_config
 from the_harness.harness import Harness
@@ -23,13 +20,20 @@ from the_harness.runtime import (
     format_usage_summary,
 )
 from the_harness.session import Session, session_from_raw_messages
-from the_harness.tools import ToolRegistry
-from the_harness.tools.lsp import LSPTool
 from the_harness.utils.text import truncate_output
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-def the_loop(
+    from openai.types.chat import ChatCompletionMessageParam
+
+    from the_harness.tools import ToolRegistry
+    from the_harness.tools.lsp import LSPTool
+
+
+def the_loop(  # noqa: PLR0913
     args: Any,
+    *,
     max_turns: int = DEFAULT_MAX_TURNS,
     config: Config | None = None,
     lsp_tool_override: LSPTool | None = None,
@@ -56,8 +60,9 @@ def the_loop(
     )
 
 
-def run_agent(
+def run_agent(  # noqa: PLR0913
     messages: list[ChatCompletionMessageParam] | Session,
+    *,
     max_turns: int = DEFAULT_MAX_TURNS,
     config: Config | None = None,
     lsp_tool_override: LSPTool | None = None,

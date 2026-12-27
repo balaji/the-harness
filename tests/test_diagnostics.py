@@ -1,14 +1,17 @@
 import argparse
-from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
-import pytest
-
-from the_harness import app, harness as harness_module
+from the_harness import app
 from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.tools.lsp import LSPTool
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
 
 
 class FakeLSPClient:

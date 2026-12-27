@@ -3,12 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openai import AsyncOpenAI
 
-from the_harness.config import Config
 from the_harness.harness import Harness
 from the_harness.prompt import build_system_prompt
 from the_harness.runtime import (
@@ -23,9 +21,14 @@ from the_harness.runtime import (
     TurnStart,
 )
 from the_harness.session import Message, Session, TokenUsage, session_from_raw_messages
-from the_harness.skills.skill import AsyncSubagentRunner
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
-from the_harness.tools.lsp import LSPTool
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.config import Config
+    from the_harness.skills.skill import AsyncSubagentRunner
+    from the_harness.tools.lsp import LSPTool
 
 DEFAULT_EVAL_MAX_TURNS = 10
 
@@ -157,7 +160,7 @@ async def _run_eval_async(
     include_user_global: bool,
     permission_policy: PermissionPolicy | None = None,
 ) -> EvalRun:
-    resolved_root = workspace_root.resolve()
+    resolved_root = await asyncio.to_thread(workspace_root.resolve)
     active_registry = registry if registry is not None else build_default_registry()
     active_policy = (
         permission_policy
@@ -165,7 +168,6 @@ async def _run_eval_async(
         else PermissionPolicy(mode=PermissionMode.full_auto)
     )
     allowed_read_paths: set[Path] = set()
-    events: list[AgentEvent] = []
     subagent_runs: list[SubagentTrace] = []
 
     async with AsyncOpenAI(
@@ -212,8 +214,7 @@ async def _run_eval_async(
             max_turns=max_turns,
             permission_policy=active_policy,
         )
-        async for event in loop.run(session):
-            events.append(event)
+        events = [event async for event in loop.run(session)]
 
     return _build_eval_run(
         events,
@@ -299,9 +300,7 @@ def _make_subagent_runner(
             max_turns=max_turns,
             permission_policy=shared_policy,
         )
-        sub_events: list[AgentEvent] = []
-        async for event in sub_loop.run(sub_session):
-            sub_events.append(event)
+        sub_events = [event async for event in sub_loop.run(sub_session)]
         tool_calls, final_content, _, _, error, turns = _collect_trace(sub_events)
         subagent_runs.append(
             SubagentTrace(

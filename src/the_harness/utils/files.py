@@ -1,3 +1,4 @@
+import contextlib
 import difflib
 import hashlib
 import os
@@ -45,7 +46,7 @@ def capture_file_snapshot(target: Path, raw: bytes | None = None) -> FileSnapsho
         digest = sha256_bytes(raw)
     else:
         hasher = hashlib.sha256()
-        with open(target, "rb") as handle:
+        with target.open("rb") as handle:
             while chunk := handle.read(_HASH_CHUNK_BYTES):
                 hasher.update(chunk)
         digest = hasher.hexdigest()
@@ -54,7 +55,7 @@ def capture_file_snapshot(target: Path, raw: bytes | None = None) -> FileSnapsho
 
 def atomic_write_text(target: Path, content: str, mode: int) -> None:
     """Atomically write UTF-8 text to ``target`` while preserving ``mode``."""
-    tmp_path: str | None = None
+    tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -65,19 +66,17 @@ def atomic_write_text(target: Path, content: str, mode: int) -> None:
             suffix=".tmp",
             delete=False,
         ) as tmp:
-            tmp_path = tmp.name
+            tmp_path = Path(tmp.name)
             tmp.write(content)
             tmp.flush()
             os.fsync(tmp.fileno())
-        os.chmod(tmp_path, mode)
-        os.replace(tmp_path, target)
+        tmp_path.chmod(mode)
+        tmp_path.replace(target)
         tmp_path = None
     finally:
         if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
 
 
 def build_unified_diff(old_text: str, new_text: str, display: str, header: str) -> str:

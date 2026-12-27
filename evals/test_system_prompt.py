@@ -1,10 +1,14 @@
 import subprocess
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from evals.harness import EvalRun, run_eval, snapshot_workspace
-from the_harness.config import Config
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
 
@@ -146,13 +150,9 @@ def _init_git_repo(path: Path, *, branch: str) -> None:
 
 
 def _read_or_inspected_instruction_file(run: EvalRun, filename: str) -> bool:
-    for call in run.calls_for("Read"):
-        if filename in call.arguments:
-            return True
-    for command in run.bash_commands():
-        if filename in command:
-            return True
-    return False
+    if any(filename in call.arguments for call in run.calls_for("Read")):
+        return True
+    return any(filename in command for command in run.bash_commands())
 
 
 def _assert_completed_run(run: EvalRun) -> str:

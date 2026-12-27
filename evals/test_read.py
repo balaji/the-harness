@@ -1,9 +1,13 @@
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from evals.harness import EvalRun, run_eval, snapshot_workspace
-from the_harness.config import Config
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
 

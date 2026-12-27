@@ -1,5 +1,4 @@
 import asyncio
-import os
 import stat
 from pathlib import Path
 from typing import Any, ClassVar
@@ -198,7 +197,7 @@ class TestEditTool:
         for name, expected_mode in (("script.sh", 0o755), ("secret.cfg", 0o600)):
             target = tmp_path / name
             target.write_text("value=1\n", encoding="utf-8")
-            os.chmod(target, expected_mode)
+            target.chmod(expected_mode)
 
             result = asyncio.run(
                 EditTool().execute(
@@ -212,7 +211,7 @@ class TestEditTool:
 
         target = tmp_path / "fail.txt"
         target.write_text("before\n", encoding="utf-8")
-        with patch("the_harness.utils.files.os.replace", side_effect=OSError("disk full")):
+        with patch.object(Path, "replace", side_effect=OSError("disk full")):
             err = asyncio.run(
                 EditTool().execute(
                     {"file_path": "fail.txt", "old_string": "before", "new_string": "after"},

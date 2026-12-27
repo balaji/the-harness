@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
+from contextlib import aclosing, suppress
 from typing import TYPE_CHECKING, Any
 
 import httpx2
@@ -29,6 +32,7 @@ if TYPE_CHECKING:
     from the_harness.tools.lsp import LSPTool
 
 DEFAULT_MAX_TURNS = 30
+CANCELLED_TOOL_RESULT = "Cancelled by user"
 logger = logging.getLogger(__name__)
 _STREAM_OPTIONS: dict[str, bool] = {"include_usage": True}
 _RETRYABLE_EXC_TYPES = (OpenAIError, httpx2.HTTPError, TimeoutError, ConnectionError)
@@ -81,11 +85,12 @@ class AgentLoop:
             _attach_new_diagnostics(session, self._ctx.lsp_tool)
 
             outcome: list[AgentEvent | StreamAccumulator] = []
-            async for item in self._stream_turn(turn, session, tools_catalog):
-                if isinstance(item, StreamAccumulator):
-                    outcome.append(item)
-                else:
-                    yield item
+            async with aclosing(self._stream_turn(turn, session, tools_catalog)) as stream_items:
+                async for item in stream_items:
+                    if isinstance(item, StreamAccumulator):
+                        outcome.append(item)
+                    else:
+                        yield item
             if not outcome:
                 return
             accumulator = outcome[0]
@@ -114,8 +119,9 @@ class AgentLoop:
                 )
                 return
 
-            async for event in self._run_tool_calls(turn, recorded.tool_calls, session):
-                yield event
+            async with aclosing(self._run_tool_calls(turn, recorded.tool_calls, session)) as events:
+                async for event in events:
+                    yield event
 
         yield TurnError(
             turn=self._max_turns,
@@ -132,11 +138,16 @@ class AgentLoop:
         max_retries = max(0, self._retry_policy.max_retries)
         for attempt in range(max_retries + 1):
             accumulator = StreamAccumulator(turn)
+            stream: Any = None
             try:
                 stream = await self._open_stream(session, tools_catalog)
                 async for chunk in stream:
                     for event in accumulator.add_chunk(chunk):
                         yield event
+            except asyncio.CancelledError, GeneratorExit:
+                if stream is not None:
+                    await _close_stream(stream)
+                raise
             except _RETRYABLE_EXC_TYPES as exc:
                 can_retry = (
                     attempt < max_retries
@@ -203,9 +214,14 @@ class AgentLoop:
             policy=self._permission_policy,
             session=session,
         )
-        for tool_call in tool_calls:
-            async for event in execute_tool_call(turn, tool_call, exec_ctx):
-                yield event
+        try:
+            for tool_call in tool_calls:
+                async with aclosing(execute_tool_call(turn, tool_call, exec_ctx)) as events:
+                    async for event in events:
+                        yield event
+        except asyncio.CancelledError, GeneratorExit:
+            _backfill_cancelled_tool_results(session, tool_calls)
+            raise
 
     def _resolve_model_spec(self) -> ModelSpec | None:
         try:
@@ -248,3 +264,27 @@ def _attach_new_diagnostics(session: Session, active_lsp: LSPTool | None) -> Non
         return
     if isinstance(latest_tool_message.content, str):
         latest_tool_message.content = f"{latest_tool_message.content}\n\n{diagnostics}"
+
+
+def _backfill_cancelled_tool_results(
+    session: Session,
+    tool_calls: Sequence[ToolCallRecord],
+) -> None:
+    recorded_ids: set[str] = set()
+    for msg in reversed(session.messages):
+        if msg.role == "tool" and msg.tool_call_id is not None:
+            recorded_ids.add(msg.tool_call_id)
+        elif msg.role == "assistant":
+            break
+    for tool_call in tool_calls:
+        if tool_call.id not in recorded_ids:
+            session.add_tool_message(tool_call.id, CANCELLED_TOOL_RESULT)
+
+
+async def _close_stream(stream: Any) -> None:
+    for attr in ("close", "aclose"):
+        method = getattr(stream, attr, None)
+        if inspect.iscoroutinefunction(method):
+            with suppress(Exception):
+                await method()
+            return

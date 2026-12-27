@@ -5,35 +5,14 @@ from typing import TYPE_CHECKING
 from textual.containers import VerticalGroup, VerticalScroll
 from textual.widgets import Collapsible, Markdown, Static
 
-from the_harness.utils.text import truncate_output
-
 if TYPE_CHECKING:
     from textual.app import ComposeResult
     from textual.widgets._markdown import MarkdownStream
 
-    from the_harness.runtime import ToolCallResult, ToolCallStart, TurnError
+    from the_harness.runtime import TurnError
 
-TOOL_ARGS_MAX_CHARS = 240
-TOOL_RESULT_MAX_CHARS = 800
 SCROLL_BOTTOM_THRESHOLD = 1.0
 TRUNCATED_NOTICE = "[truncated: response reached max output length]"
-
-
-def format_tool_start(event: ToolCallStart) -> str:
-    """Format a compact plain-text notice for a tool call start event."""
-    detail = (
-        truncate_output(event.arguments, max_chars=TOOL_ARGS_MAX_CHARS)
-        if event.arguments
-        else "(invalid arguments)"
-    )
-    return f"[tool] {event.name} {detail}"
-
-
-def format_tool_result(event: ToolCallResult) -> str:
-    """Format a compact plain-text notice for a tool call result event."""
-    label = "tool error" if event.is_error else "tool result"
-    detail = truncate_output(event.result, max_chars=TOOL_RESULT_MAX_CHARS)
-    return f"[{label}] {event.name}: {detail}"
 
 
 def format_turn_error(event: TurnError) -> str:
@@ -181,7 +160,7 @@ class AssistantMessage(VerticalGroup):
 
 
 class TranscriptNotice(Static):
-    """Plain-text notice widget for tool events, errors, and truncation warnings."""
+    """Plain-text notice widget for turn errors and truncation warnings."""
 
     def __init__(self, text: str, *, classes: str) -> None:
         super().__init__(text, classes=f"transcript-notice {classes}", markup=False)

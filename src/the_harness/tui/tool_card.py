@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING, ClassVar, Literal
+
+from textual.containers import VerticalGroup
+from textual.widgets import Static
+
+from the_harness.tui.diff import (
+    ParsedUnifiedDiff,
+    is_created_write_result,
+    is_noop_write_result,
+    parse_unified_diff,
+    render_unified_diff,
+)
+from the_harness.tui.styles import TOOL_CARD_CSS
+from the_harness.tui.tool_format import (
+    DIFF_COLLAPSE_LINE_THRESHOLD,
+    DIFF_PREVIEW_LINES,
+    MAX_DISPLAY_CHARS,
+    build_preview,
+    count_lines,
+    extract_tool_target,
+    extract_write_content,
+    format_elapsed,
+    is_long_output,
+)
+from the_harness.utils.text import truncate_output
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from rich.text import Text
+    from textual.app import ComposeResult
+    from textual.binding import BindingType
+    from textual.timer import Timer
+
+    from the_harness.runtime import ToolCallResult, ToolCallStart
+
+ToolCardState = Literal["running", "awaiting_approval", "success", "error", "timeout", "denied"]
+
+SPINNER_FRAMES: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+SPINNER_INTERVAL_SECONDS = 0.1
+
+_STATUS_CLASSES: dict[ToolCardState, str] = {
+    "running": "status-running",
+    "awaiting_approval": "status-awaiting-approval",
+    "success": "status-success",
+    "error": "status-error",
+    "timeout": "status-timeout",
+    "denied": "status-denied",
+}
+_STATUS_ICONS: dict[ToolCardState, str] = {
+    "awaiting_approval": "?",
+    "success": "✓",
+    "error": "✗",
+    "timeout": "⏱",
+    "denied": "⊘",
+}
+_STATUS_LABELS: dict[ToolCardState, str] = {
+    "awaiting_approval": "awaiting approval",
+    "success": "",
+    "error": "error",
+    "timeout": "timed out",
+    "denied": "denied",
+}
+
+
+class ToolCard(VerticalGroup):
+    """Structured tool-execution card with spinner, status, collapsible output, and diffs."""
+
+    DEFAULT_CSS = TOOL_CARD_CSS
+
+    BINDINGS: ClassVar[list[BindingType]] = [
+        ("enter", "toggle_output", "Toggle output"),
+        ("space", "toggle_output", "Toggle output"),
+    ]
+
+    def __init__(
+        self,
+        event: ToolCallStart,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._tool_call_id = event.tool_call_id
+        self._tool_name = event.name
+        self._raw_arguments = event.arguments
+        self._target = extract_tool_target(event.name, event.arguments)
+        self._clock = clock
+        self._started_at = clock()
+        self._elapsed_seconds: float | None = None
+        self._state: ToolCardState = "running"
+        self._spinner_index = 0
+        self._spinner_timer: Timer | None = None
+        self._result_text = ""
+        self._approval_reason: str | None = None
+        self._parsed_diff: ParsedUnifiedDiff | None = None
+        self._created_content: str | None = None
+        self._collapsible = False
+        self._expanded = False
+        self._mounted = False
+        super().__init__(classes="tool-card status-running")
+        self.can_focus = False
+
+    def compose(self) -> ComposeResult:
+        """Render header, body, and toggle control slots."""
+        yield Static(self._format_header(), classes="tool-card-header", markup=False)
+        yield Static("", classes="tool-card-body hidden", markup=False)
+        yield Static("", classes="tool-card-toggle hidden", markup=False)
+
+    def on_mount(self) -> None:
+        """Sync initial card contents and start the running spinner timer."""
+        self._mounted = True
+        self._sync_view()
+        if self._state == "running":
+            self._start_spinner()
+
+    def on_unmount(self) -> None:
+        """Stop any active spinner timer when the card is removed."""
+        self._mounted = False
+        self._stop_spinner()
+
+    def on_click(self) -> None:
+        """Toggle collapsible output when the card is clicked."""
+        if self._collapsible:
+            self.toggle_output()
+
+    @property
+    def tool_call_id(self) -> str:
+        """Return the tool call identifier associated with this card."""
+        return self._tool_call_id
+
+    @property
+    def tool_name(self) -> str:
+        """Return the tool name displayed on this card."""
+        return self._tool_name
+
+    @property
+    def target(self) -> str:
+        """Return the extracted target summary shown in the card header."""
+        return self._target
+
+    @property
+    def state(self) -> ToolCardState:
+        """Return the current lifecycle state of this card."""
+        return self._state
+
+    @property
+    def elapsed_seconds(self) -> float | None:
+        """Return elapsed execution time in seconds once completed."""
+        return self._elapsed_seconds
+
+    @property
+    def is_collapsible(self) -> bool:
+        """Return whether the card body supports expanding and collapsing."""
+        return self._collapsible
+
+    @property
+    def expanded(self) -> bool:
+        """Return whether collapsible output is currently expanded."""
+        return self._expanded
+
+    @property
+    def is_diff(self) -> bool:
+        """Return whether this card renders a parsed unified diff."""
+        return self._parsed_diff is not None
+
+    @property
+    def result_text(self) -> str:
+        """Return the raw tool result string recorded upon completion."""
+        return self._result_text
+
+    def set_awaiting_approval(self, reason: str | None = None) -> None:
+        """Transition the card into the awaiting-approval state."""
+        self._stop_spinner()
+        self._approval_reason = reason
+        self._set_state("awaiting_approval")
+        self._sync_view()
+
+    def set_running(self) -> None:
+        """Transition the card back into the active running state."""
+        self._approval_reason = None
+        self._set_state("running")
+        if self._mounted:
+            self._start_spinner()
+        self._sync_view()
+
+    def complete(self, event: ToolCallResult) -> None:
+        """Finalize the card with the outcome, elapsed duration, and formatted body."""
+        self._stop_spinner()
+        self._elapsed_seconds = max(0.0, self._clock() - self._started_at)
+        self._result_text = event.result
+        self._approval_reason = None
+        self._set_state(event.status)
+        self._configure_output(event)
+        self.can_focus = self._collapsible
+        self._sync_view()
+
+    def toggle_output(self) -> None:
+        """Flip the expanded state of collapsible card output."""
+        if not self._collapsible:
+            return
+        self._expanded = not self._expanded
+        self._sync_view()
+
+    def action_toggle_output(self) -> None:
+        """Toggle collapsible output in response to keyboard activation."""
+        self.toggle_output()
+
+    def _set_state(self, state: ToolCardState) -> None:
+        self._state = state
+        for css_class in _STATUS_CLASSES.values():
+            self.remove_class(css_class)
+        self.add_class(_STATUS_CLASSES[state])
+
+    def _configure_output(self, event: ToolCallResult) -> None:
+        self._parsed_diff = None
+        self._created_content = None
+        if event.status == "success" and event.name in {"Edit", "Write"}:
+            diff = parse_unified_diff(event.result)
+            if diff is not None:
+                self._parsed_diff = diff
+                self._collapsible = len(diff.diff_lines) > DIFF_COLLAPSE_LINE_THRESHOLD
+                self._expanded = not self._collapsible
+                return
+        if event.status == "success" and is_created_write_result(event.name, event.result):
+            self._created_content = extract_write_content(self._raw_arguments)
+            self._collapsible = bool(self._created_content)
+            self._expanded = False
+            return
+        if event.status == "success" and is_noop_write_result(event.name, event.result):
+            self._collapsible = False
+            self._expanded = True
+            return
+        self._collapsible = is_long_output(event.result)
+        self._expanded = not self._collapsible
+
+    def _start_spinner(self) -> None:
+        if self._spinner_timer is not None:
+            return
+        self._spinner_timer = self.set_interval(SPINNER_INTERVAL_SECONDS, self._advance_spinner)
+
+    def _stop_spinner(self) -> None:
+        if self._spinner_timer is None:
+            return
+        self._spinner_timer.stop()
+        self._spinner_timer = None
+
+    def _advance_spinner(self) -> None:
+        if self._state != "running":
+            self._stop_spinner()
+            return
+        self._spinner_index = (self._spinner_index + 1) % len(SPINNER_FRAMES)
+        if self._mounted:
+            self.query_one(".tool-card-header", Static).update(self._format_header())
+
+    def _sync_view(self) -> None:
+        if not self._mounted:
+            return
+        self.query_one(".tool-card-header", Static).update(self._format_header())
+        body_widget = self.query_one(".tool-card-body", Static)
+        body = self._build_body()
+        body_widget.update("" if body is None else body)
+        body_widget.set_class(body is None, "hidden")
+
+        toggle_widget = self.query_one(".tool-card-toggle", Static)
+        toggle_label = self._build_toggle_label()
+        toggle_widget.update("" if toggle_label is None else toggle_label)
+        toggle_widget.set_class(toggle_label is None, "hidden")
+
+    def _format_header(self) -> str:
+        icon = (
+            SPINNER_FRAMES[self._spinner_index]
+            if self._state == "running"
+            else _STATUS_ICONS[self._state]
+        )
+        main = (
+            f"{icon} {self._tool_name} {self._target}"
+            if self._target
+            else f"{icon} {self._tool_name}"
+        )
+        meta: list[str] = []
+        if self._parsed_diff is not None:
+            meta.append(f"(+{self._parsed_diff.additions} -{self._parsed_diff.deletions})")
+        if self._state == "running":
+            meta.append("running")
+        elif self._state == "awaiting_approval":
+            meta.append("awaiting approval")
+        else:
+            status_parts = [p for p in (_STATUS_LABELS[self._state], self._elapsed_label()) if p]
+            if status_parts:
+                meta.append(" · ".join(status_parts))
+        return f"{main}  {' '.join(meta)}" if meta else main
+
+    def _elapsed_label(self) -> str:
+        return format_elapsed(self._elapsed_seconds) if self._elapsed_seconds is not None else ""
+
+    def _build_body(self) -> str | Text | None:
+        if self._state == "running":
+            return None
+        if self._state == "awaiting_approval":
+            return self._approval_reason or None
+        if self._parsed_diff is not None:
+            max_lines = None if self._expanded else DIFF_PREVIEW_LINES
+            return render_unified_diff(self._parsed_diff, max_lines=max_lines)
+        if self._state == "success" and is_created_write_result(self._tool_name, self._result_text):
+            return self._format_created_body()
+        return self._format_text_body()
+
+    def _format_text_body(self) -> str | None:
+        if not self._result_text:
+            return None
+        if self._collapsible and not self._expanded:
+            return build_preview(self._result_text)
+        return truncate_output(self._result_text, max_chars=MAX_DISPLAY_CHARS)
+
+    def _format_created_body(self) -> str:
+        if self._expanded and self._created_content:
+            preview = truncate_output(self._created_content, max_chars=MAX_DISPLAY_CHARS)
+            return f"{self._result_text}\n\n{preview}"
+        return self._result_text
+
+    def _build_toggle_label(self) -> str | None:
+        if not self._collapsible:
+            return None
+        if self._parsed_diff is not None:
+            lines = len(self._parsed_diff.diff_lines)
+            return (
+                f"▾ Hide diff ({lines} lines)"
+                if self._expanded
+                else f"▸ Show full diff ({lines} lines)"
+            )
+        if self._created_content:
+            lines = count_lines(self._created_content)
+            return (
+                f"▾ Hide content ({lines} lines)"
+                if self._expanded
+                else f"▸ Preview content ({lines} lines)"
+            )
+        lines = count_lines(self._result_text)
+        return (
+            f"▾ Collapse output ({lines} lines)"
+            if self._expanded
+            else f"▸ Show full output ({lines} lines)"
+        )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -8,6 +9,7 @@ from the_harness.runtime.events import (
     ApprovalRequired,
     ToolCallResult,
     ToolCallStart,
+    ToolCallStatus,
 )
 from the_harness.runtime.permissions import (
     ApprovalRequest,
@@ -23,6 +25,18 @@ if TYPE_CHECKING:
 
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools import Tool, ToolContext, ToolRegistry
+
+
+_TIMEOUT_PREFIXES: tuple[str, ...] = (
+    "Error: command timed out after ",
+    "Error: grep timed out",
+    "Error: glob search timed out",
+)
+_BASH_NON_ZERO_EXIT_RE = re.compile(r"^Command exited with code -?\d+(?::|$)")
+_NON_COLON_ERROR_PREFIXES: tuple[str, ...] = (
+    "Error reading file ",
+    "Error executing command:",
+)
 
 
 @dataclass(frozen=True)
@@ -52,6 +66,7 @@ async def execute_tool_call(
                 name=tool_call.type,
                 result=err,
                 is_error=True,
+                status="error",
             ),
         )
         return
@@ -72,6 +87,7 @@ async def execute_tool_call(
                 name=tool_call.name,
                 result=prep_error,
                 is_error=True,
+                status="error",
             ),
         )
         return
@@ -87,6 +103,7 @@ async def execute_tool_call(
                 name=tool_call.name,
                 result=evaluation.reason,
                 is_error=True,
+                status="denied",
             ),
         )
         return
@@ -102,11 +119,13 @@ async def execute_tool_call(
                     name=tool_call.name,
                     result=denial,
                     is_error=True,
+                    status="denied",
                 ),
             )
             return
 
     result = await exec_ctx.registry.execute_prepared(tool, args, exec_ctx.ctx)
+    is_error, status = _classify_execution_result(tool.name, result)
     yield _record_tool_result(
         exec_ctx.session,
         ToolCallResult(
@@ -114,7 +133,8 @@ async def execute_tool_call(
             tool_call_id=tool_call.id,
             name=tool_call.name,
             result=result,
-            is_error=result.startswith("Error:"),
+            is_error=is_error,
+            status=status,
         ),
     )
 
@@ -175,6 +195,22 @@ def _approval_event(
         session_scope=evaluation.session_scope,
         target_paths=tuple(str(p) for p in evaluation.target_paths),
     )
+
+
+def _classify_execution_result(tool_name: str, result: str) -> tuple[bool, ToolCallStatus]:
+    is_error = result.startswith("Error:")
+    if result.startswith(_TIMEOUT_PREFIXES):
+        return is_error, "timeout"
+    if is_error:
+        return True, "error"
+    if tool_name == "Read" and result.startswith(_NON_COLON_ERROR_PREFIXES[0]):
+        return False, "error"
+    if tool_name == "Bash" and (
+        _BASH_NON_ZERO_EXIT_RE.match(result) is not None
+        or result.startswith(_NON_COLON_ERROR_PREFIXES[1])
+    ):
+        return False, "error"
+    return False, "success"
 
 
 def _record_tool_result(session: Session, event: ToolCallResult) -> ToolCallResult:

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from the_harness.runtime.permissions import PermissionMode
     from the_harness.session.models import TokenUsage
     from the_harness.tools.protocol import RiskTier
+
+ToolCallStatus = Literal["success", "error", "timeout", "denied"]
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,11 @@ class ToolCallResult:
     name: str
     result: str
     is_error: bool = False
+    status: ToolCallStatus = "success"
+
+    def __post_init__(self) -> None:
+        if self.is_error and self.status == "success":
+            object.__setattr__(self, "status", "error")
 
 
 @dataclass(frozen=True)

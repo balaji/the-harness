@@ -22,7 +22,7 @@ from the_harness.logging import (
 )
 from the_harness.runtime import PermissionMode, PermissionPolicy, TurnError
 from the_harness.tools import ToolRegistry
-from the_harness.tui import HarnessTuiApp, StatusSnapshot
+from the_harness.tui import HarnessTuiApp, StatusSnapshot, ToolCard
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.status import (
     StatusBar,
@@ -373,9 +373,15 @@ class TestTuiPilot:
                 await pilot.pause()
 
                 assert writer.calls == []
+                cards = list(app.query(ToolCard))
+                assert len(cards) == 1
+                card = cards[0]
+                assert card.tool_name == "Write"
+                assert "a[1].txt" in card.target
+                assert card.state == "denied"
+                assert card.elapsed_seconds is not None
+
                 notices = [str(n.render()) for n in app.query(TranscriptNotice)]
-                assert any("[tool] Write" in text and "a[1].txt" in text for text in notices)
-                assert any("[tool error] Write:" in text for text in notices)
                 assert TRUNCATED_NOTICE in notices
 
                 # Trigger an API error rendered as a notice (turn error path)

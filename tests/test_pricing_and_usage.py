@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from the_harness import app
+from the_harness import harness as harness_module
 from the_harness.config import ModelSpec, load_config
 from the_harness.runtime import AgentEvent, AgentLoop, TurnUsage, format_usage_summary
 from the_harness.runtime.pricing import estimate_cost
@@ -203,7 +204,7 @@ class TestLoopAndCliUsageAccounting:
         mock_api_key: None,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 return_value=_async_stream(
                     [_chunk(content="hello", finish_reason="stop"), _usage_chunk(100, 20, 10)]
@@ -215,7 +216,7 @@ class TestLoopAndCliUsageAccounting:
         assert result == "hello"
         assert "[usage] input=100 output=20 cached=10 cost=$" in captured.err
 
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 return_value=_async_stream(
                     [_chunk(content="hello", finish_reason="stop"), _usage_chunk(100, 20, 0)]

@@ -5,7 +5,7 @@ from the_harness.session.models import (
     TokenUsage,
     ToolCallRecord,
 )
-from the_harness.session.projection import to_openai_messages
+from the_harness.session.projection import session_from_raw_messages, to_openai_messages
 
 __all__ = [
     "Message",
@@ -13,5 +13,6 @@ __all__ = [
     "Session",
     "TokenUsage",
     "ToolCallRecord",
+    "session_from_raw_messages",
     "to_openai_messages",
 ]

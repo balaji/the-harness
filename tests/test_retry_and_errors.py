@@ -18,7 +18,8 @@ from openai import (
     RateLimitError,
 )
 
-from the_harness import app
+from the_harness import app, harness as harness_module
+from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.runtime import (
     AgentEvent,
@@ -444,7 +445,7 @@ class TestRecoveryAndFinishReasons:
         )
         assert session.messages[-1].content == "Half answer"
 
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 return_value=_async_stream([_chunk(content="Partial text", finish_reason="length")])
             )

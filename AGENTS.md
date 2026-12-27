@@ -34,3 +34,4 @@
 - Whenever you add a new feature, tool, or user-facing capability to the harness, add corresponding live LLM eval tests under `evals/` (using `evals/harness.py`) alongside unit tests under `tests/`.
 - Keep `evals/` isolated from default offline `uv run pytest` (marked with `pytest.mark.eval` and run explicitly via `uv run pytest evals -v`).
 - Assert both deterministic outcomes (workspace state, exact ground-truth values) and tool trajectories (expected tool calls, no unintended side effects) rather than brittle prose matching.
+- Describe the goal, not the tool name, in capability and feature eval prompts so the eval verifies unprompted tool selection; name a specific tool or parameter only when testing a harness guarantee or tool-specific contract (permissions, sandboxing, hooks, fallbacks, or specific parameters) where an alternative tool would invalidate the test.

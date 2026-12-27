@@ -39,9 +39,9 @@ def test_lsp_goto_definition_reports_target_location(
         lsp_tool = _connect_lsp(server.url, tmp_path, monkeypatch)
         run = run_eval(
             prompt=(
-                "Use the LSP tool with operation `goToDefinition` on the `compute_total` call "
-                "in `checkout.py` at line 5, character 12. Report the exact file path and line "
-                "number where `compute_total` is defined. Do not modify any files."
+                "Find the exact file path and line number where `compute_total` "
+                "(called in `checkout.py` at line 5, character 12) is defined. "
+                "Do not modify any files."
             ),
             workspace_root=tmp_path,
             config=eval_config,
@@ -97,9 +97,9 @@ def test_lsp_find_references_reports_all_locations(
         lsp_tool = _connect_lsp(server.url, tmp_path, monkeypatch)
         run = run_eval(
             prompt=(
-                "Use the LSP tool with operation `findReferences` on `compute_total` in "
-                "`pricing.py` at line 1, character 5. List every file path and line number "
-                "returned. Do not modify any files."
+                "Find every reference to `compute_total` (defined in `pricing.py` at line 1, "
+                "character 5) across the workspace and list each file path and line number. "
+                "Do not modify any files."
             ),
             workspace_root=tmp_path,
             config=eval_config,
@@ -129,14 +129,13 @@ def test_write_diagnostics_triggers_self_correction(
         lsp_tool = _connect_lsp(server.url, tmp_path, monkeypatch)
         run = run_eval(
             prompt=(
-                "Create `calculator.py` using the Write tool with exactly:\n"
+                "Create `calculator.py` with exactly:\n"
                 "```python\n"
                 "def total(amount: int) -> int:\n"
                 "    return str(amount)\n"
                 "```\n"
-                "Then, if any `<new-diagnostics>` error appears in the tool response, fix the "
-                "return expression in `calculator.py` with a follow-up Write call so it returns "
-                "`amount` (an `int`)."
+                "If any diagnostics error is reported after creating the file, fix the "
+                "return expression in `calculator.py` so it returns `amount` (an `int`)."
             ),
             workspace_root=tmp_path,
             config=eval_config,

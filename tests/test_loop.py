@@ -8,6 +8,7 @@ import pytest
 from openai import APIError
 
 from the_harness import app
+from the_harness import harness as harness_module
 from the_harness.config import DEFAULT_REQUEST_TIMEOUT_SECONDS, load_config
 
 
@@ -37,7 +38,7 @@ class TestLoop:
     ) -> None:
         request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
         config = load_config(env={})
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 side_effect=APIError(
                     "boom",
@@ -69,9 +70,11 @@ class TestLoop:
             _stream([_chunk(content="do"), _chunk(content="ne", finish_reason="stop")]),
         ]
         config = load_config(env={})
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(side_effect=responses)
-            result = app.the_loop(argparse.Namespace(p="hi"), config=config)
+            result = app.the_loop(
+                argparse.Namespace(p="hi", permission_mode="full_auto"), config=config
+            )
 
         assert result == "done"
         captured = capsys.readouterr()
@@ -90,7 +93,7 @@ class TestLoop:
             _chunk(content="three", finish_reason="stop"),
         ]
         config = load_config(env={})
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 return_value=_stream(chunks)
             )

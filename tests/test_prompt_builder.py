@@ -9,6 +9,7 @@ import pytest
 
 from evals.harness import _build_session
 from the_harness import app
+from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.prompt import (
     WorkspaceEnvironment,
@@ -148,14 +149,14 @@ class TestSessionAndEvalWiring:
     ) -> None:
         (tmp_path / "AGENTS.md").write_text("RULE-ONCE", encoding="utf-8")
         build_calls = 0
-        real_builder = app.build_system_prompt
+        real_builder = harness_module.build_system_prompt
 
         def counting_builder(*args: Any, **kwargs: Any) -> Any:
             nonlocal build_calls
             build_calls += 1
             return real_builder(*args, **kwargs)
 
-        monkeypatch.setattr(app, "build_system_prompt", counting_builder)
+        monkeypatch.setattr(harness_module, "build_system_prompt", counting_builder)
 
         session = app.create_session(
             workspace_root=tmp_path,
@@ -207,7 +208,7 @@ class TestSessionAndEvalWiring:
         (tmp_path / "AGENTS.md").write_text("PROJECT-SENTINEL-123", encoding="utf-8")
         config = load_config(env={})
 
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             create = AsyncMock(return_value=_stream_text("ok"))
             mock_client.return_value.chat.completions.create = create
             app.the_loop(

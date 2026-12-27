@@ -82,7 +82,9 @@ class BashTool:
             return cwd_error
         assert cwd is not None
 
-        return await self._run_command(command, cwd, timeout, ctx.on_tool_output)
+        return await self._run_command(
+            command, cwd, timeout, ctx.on_tool_output, ctx.allowed_read_paths
+        )
 
     def _resolve_timeout(self, args: dict[str, Any]) -> tuple[int | None, str | None]:
         raw = args.get("timeout")
@@ -122,6 +124,7 @@ class BashTool:
         cwd: Path,
         timeout: int,
         on_tool_output: ToolOutputCallback | None,
+        allowed_read_paths: set[Path],
     ) -> str:
         try:
             proc = await asyncio.create_subprocess_shell(
@@ -148,10 +151,17 @@ class BashTool:
             return error
 
         combined = _combine_streams("".join(stdout_chunks), "".join(stderr_chunks))
-        return self._format_result(combined, proc.returncode)
+        return self._format_result(combined, proc.returncode, allowed_read_paths)
 
-    def _format_result(self, output: str, returncode: int | None) -> str:
-        formatted = _spill_and_truncate(output, self._max_output_chars) if output else ""
+    def _format_result(
+        self, output: str, returncode: int | None, allowed_read_paths: set[Path]
+    ) -> str:
+        if output:
+            formatted, spill_path = _spill_and_truncate(output, self._max_output_chars)
+            if spill_path is not None:
+                allowed_read_paths.add(spill_path)
+        else:
+            formatted = ""
         if returncode is not None and returncode != 0:
             return (
                 f"Command exited with code {returncode}: {formatted}".strip()
@@ -261,9 +271,9 @@ def _combine_streams(stdout: str, stderr: str) -> str:
     return stdout or stderr
 
 
-def _spill_and_truncate(output: str, max_chars: int) -> str:
+def _spill_and_truncate(output: str, max_chars: int) -> tuple[str, Path | None]:
     if len(output) <= max_chars:
-        return output
+        return output, None
     preview = truncate_output(output, max_chars=max_chars)
     try:
         with tempfile.NamedTemporaryFile(
@@ -276,8 +286,8 @@ def _spill_and_truncate(output: str, max_chars: int) -> str:
             spill_file.write(output)
             spill_path = spill_file.name
     except OSError as e:
-        return f"{preview}\n\n[Failed to save full output to temp file: {e}]"
+        return f"{preview}\n\n[Failed to save full output to temp file: {e}]", None
     return (
         f"{preview}\n\n"
         f"[Full output ({len(output)} chars) saved to {spill_path}. Use Read to inspect.]"
-    )
+    ), Path(spill_path).resolve()

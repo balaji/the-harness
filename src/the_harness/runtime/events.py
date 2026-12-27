@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from the_harness.runtime.permissions import PermissionMode
 from the_harness.session.models import TokenUsage
+from the_harness.tools.protocol import RiskTier
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,24 @@ class ToolCallStart:
     tool_call_id: str
     name: str
     arguments: str
+
+
+@dataclass(frozen=True)
+class ApprovalRequired:
+    """Emitted immediately before awaiting approval for a gated tool call."""
+
+    turn: int
+    tool_call_id: str
+    name: str
+    arguments: str
+    reason: str
+    risk_tier: RiskTier
+    mode: PermissionMode
+    is_sensitive: bool = False
+    is_external: bool = False
+    allow_session_allowed: bool = True
+    session_scope: str | None = None
+    target_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -82,6 +102,7 @@ AgentEvent = (
     | TextDelta
     | ReasoningDelta
     | ToolCallStart
+    | ApprovalRequired
     | ToolCallResult
     | TurnUsage
     | TurnError

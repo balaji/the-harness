@@ -1,0 +1,321 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from pathlib import Path
+
+from openai import AsyncOpenAI
+from openai.types.chat import ChatCompletionMessageParam
+
+from the_harness.config import Config, load_config
+from the_harness.lsp.lsp_client import LSPClient
+from the_harness.prompt import build_system_prompt, format_skills_section
+from the_harness.prompt.parser import slash_commands_in_prompt
+from the_harness.runtime import (
+    DEFAULT_MAX_TURNS,
+    AgentEvent,
+    AgentLoop,
+    PermissionMode,
+    PermissionPolicy,
+    TurnComplete,
+)
+from the_harness.session import Session, session_from_raw_messages
+from the_harness.skills.loader import identified_claude_skills
+from the_harness.skills.skill import AsyncSubagentRunner, Skill
+from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
+from the_harness.tools.lsp import LSPTool
+
+SUBAGENT_SYSTEM_PROMPT = (
+    "You are a subagent running a task on behalf of a parent agent. Complete the task "
+    "using the available tools. Your final message is returned verbatim to the parent "
+    "agent as the result, so end with a concise, self-contained answer."
+)
+
+logger = logging.getLogger(__name__)
+_DEFAULT_REGISTRY = build_default_registry()
+
+
+def build_async_client(config: Config) -> AsyncOpenAI:
+    """Create an ``AsyncOpenAI`` client configured from ``config``."""
+    api_key = config.resolve_api_key()
+    return AsyncOpenAI(
+        api_key=api_key,
+        base_url=config.base_url,
+        timeout=config.request_timeout_seconds,
+        max_retries=0,
+    )
+
+
+class Harness:
+    """Orchestrates sessions, tools, LSP state, subagents, and ``AgentLoop`` execution."""
+
+    def __init__(
+        self,
+        config: Config | None = None,
+        *,
+        workspace_root: Path | None = None,
+        registry: ToolRegistry | None = None,
+        max_turns: int = DEFAULT_MAX_TURNS,
+        permission_policy: PermissionPolicy | None = None,
+        lsp_tool: LSPTool | None = None,
+        client: AsyncOpenAI | None = None,
+    ) -> None:
+        self._config = config
+        self.workspace_root = (workspace_root or Path.cwd()).resolve()
+        self.registry = registry if registry is not None else _DEFAULT_REGISTRY
+        self.max_turns = max_turns
+        self.permission_policy = (
+            permission_policy
+            if permission_policy is not None
+            else PermissionPolicy(mode=PermissionMode.ask)
+        )
+        self._explicit_workspace_root = workspace_root
+        self._lsp_tool = lsp_tool
+        self._lsp_initialized = lsp_tool is not None
+        self._client = client
+
+    def create_session(
+        self,
+        *,
+        system_prompt: str | None = None,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> Session:
+        """Create a session initialized with the assembled system prompt and skills."""
+        skills = self._load_skills()
+        system_messages = self._build_system_messages(
+            skills=skills,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+        return session_from_raw_messages(system_messages, self.workspace_root)
+
+    def subagent_messages(self, body: str) -> list[ChatCompletionMessageParam]:
+        """Build the initial, isolated conversation for a forked skill subagent."""
+        skills = self._load_skills()
+        messages: list[ChatCompletionMessageParam] = [
+            {"role": "system", "content": SUBAGENT_SYSTEM_PROMPT}
+        ]
+        messages.extend(_skills_system_messages(skills))
+        messages.append({"role": "user", "content": body})
+        return messages
+
+    async def initialize_messages(
+        self,
+        content: str,
+        *,
+        subagent_runner: AsyncSubagentRunner | None = None,
+        system_prompt: str | None = None,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> list[ChatCompletionMessageParam]:
+        """Build initial system and user messages, expanding slash-command skills."""
+        skills = self._load_skills()
+        system_messages = self._build_system_messages(
+            skills=skills,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+        if skills:
+            slash_commands = slash_commands_in_prompt(content, skills)
+            if slash_commands:
+                skill_details = [
+                    await skills[cmd].resolve(args, subagent_runner=subagent_runner)
+                    for cmd, args in slash_commands.items()
+                ]
+                return system_messages + [{"role": "user", "content": "\n".join(skill_details)}]
+
+        return system_messages + [{"role": "user", "content": content}]
+
+    async def run(
+        self,
+        session: Session,
+        *,
+        on_event: Callable[[AgentEvent], None] | None = None,
+    ) -> str | None:
+        """Run ``AgentLoop`` over ``session`` and return the final assistant content."""
+        client = self._resolve_client()
+        allowed_read_paths: set[Path] = set()
+        runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
+        return await self._run_with_client(
+            session,
+            client=client,
+            runner=runner,
+            allowed_read_paths=allowed_read_paths,
+            on_event=on_event,
+        )
+
+    async def run_prompt(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+        on_event: Callable[[AgentEvent], None] | None = None,
+        on_complete: Callable[[Session], None] | None = None,
+    ) -> str | None:
+        """Initialize messages for ``prompt`` and run ``AgentLoop`` to completion."""
+        client = self._resolve_client()
+        allowed_read_paths: set[Path] = set()
+        runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
+        raw_messages = await self.initialize_messages(
+            prompt,
+            subagent_runner=runner,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+        session = session_from_raw_messages(raw_messages, self.workspace_root)
+        result = await self._run_with_client(
+            session,
+            client=client,
+            runner=runner,
+            allowed_read_paths=allowed_read_paths,
+            on_event=on_event,
+        )
+        if on_complete is not None:
+            on_complete(session)
+        return result
+
+    def run_sync(
+        self,
+        session: Session,
+        *,
+        on_event: Callable[[AgentEvent], None] | None = None,
+    ) -> str | None:
+        """Run ``session`` synchronously via ``asyncio.run``."""
+        return asyncio.run(self.run(session, on_event=on_event))
+
+    def make_subagent_runner(
+        self,
+        *,
+        client: AsyncOpenAI,
+        allowed_read_paths: set[Path] | None = None,
+        on_event: Callable[[AgentEvent], None] | None = None,
+    ) -> AsyncSubagentRunner:
+        """Build an async subagent runner sharing this harness's policy and tools."""
+        shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
+        lsp_tool = self._get_lsp_tool()
+
+        async def _runner(body: str) -> str | None:
+            sub_session = session_from_raw_messages(
+                self.subagent_messages(body),
+                self.workspace_root,
+            )
+            sub_ctx = ToolContext(
+                workspace_root=self.workspace_root,
+                lsp_tool=lsp_tool,
+                subagent_runner=_runner,
+                allowed_read_paths=shared_read_paths,
+            )
+            sub_loop = AgentLoop(
+                config=self._resolve_config(),
+                registry=self.registry,
+                ctx=sub_ctx,
+                client=client,
+                max_turns=self.max_turns,
+                permission_policy=self.permission_policy,
+            )
+            return await _drain_loop(sub_loop, sub_session, on_event=on_event)
+
+        return _runner
+
+    async def _run_with_client(
+        self,
+        session: Session,
+        *,
+        client: AsyncOpenAI,
+        runner: AsyncSubagentRunner,
+        allowed_read_paths: set[Path],
+        on_event: Callable[[AgentEvent], None] | None = None,
+    ) -> str | None:
+        ctx = ToolContext(
+            workspace_root=self.workspace_root,
+            lsp_tool=self._get_lsp_tool(),
+            subagent_runner=runner,
+            allowed_read_paths=allowed_read_paths,
+        )
+        loop = AgentLoop(
+            config=self._resolve_config(),
+            registry=self.registry,
+            ctx=ctx,
+            client=client,
+            max_turns=self.max_turns,
+            permission_policy=self.permission_policy,
+        )
+        return await _drain_loop(loop, session, on_event=on_event)
+
+    def _resolve_config(self) -> Config:
+        if self._config is None:
+            self._config = load_config()
+        return self._config
+
+    def _resolve_client(self) -> AsyncOpenAI:
+        return (
+            self._client if self._client is not None else build_async_client(self._resolve_config())
+        )
+
+    def _get_lsp_tool(self) -> LSPTool | None:
+        if self._lsp_initialized:
+            return self._lsp_tool
+        self._lsp_initialized = True
+        try:
+            lsp_client = LSPClient.from_environment()
+            if lsp_client is not None:
+                self._lsp_tool = LSPTool(lsp_client, workspace_root=self.workspace_root)
+                logger.info("LSP client connected")
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            logger.warning("Error initializing LSP client: %s", exc)
+        return self._lsp_tool
+
+    def _load_skills(self) -> dict[str, Skill]:
+        return (
+            identified_claude_skills()
+            if self._explicit_workspace_root is None
+            else identified_claude_skills(workspace_root=self._explicit_workspace_root)
+        )
+
+    def _build_system_messages(
+        self,
+        *,
+        skills: dict[str, Skill],
+        system_prompt: str | None,
+        user_config_dir: Path | None,
+        include_user_global: bool,
+    ) -> list[ChatCompletionMessageParam]:
+        if system_prompt is not None:
+            return [{"role": "system", "content": system_prompt}, *_skills_system_messages(skills)]
+        assembled = build_system_prompt(
+            workspace_root=self.workspace_root,
+            registry=self.registry,
+            skills=skills,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+        return [{"role": "system", "content": assembled.render()}]
+
+
+async def _drain_loop(
+    loop: AgentLoop,
+    session: Session,
+    *,
+    on_event: Callable[[AgentEvent], None] | None = None,
+) -> str | None:
+    final_content: str | None = None
+    async for event in loop.run(session):
+        if on_event is not None:
+            on_event(event)
+        if isinstance(event, TurnComplete):
+            final_content = event.content
+    return final_content
+
+
+def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMessageParam]:
+    section = format_skills_section(skills)
+    if not section:
+        return []
+    return [{"role": "system", "content": section}]

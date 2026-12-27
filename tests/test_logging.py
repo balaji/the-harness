@@ -13,6 +13,7 @@ import pytest
 from openai import RateLimitError
 
 from the_harness import app
+from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.logging import (
     DEFAULT_LOG_LEVEL,
@@ -236,30 +237,30 @@ class TestSecretRedaction:
 
 
 class TestOperationalLoggingAndCliInvariants:
-    def test_get_lsp_tool_logs_connect_and_error(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        monkeypatch.setattr(app, "_LSP_INITIALIZED", False)
-        monkeypatch.setattr(app, "_LSP_TOOL", None)
+    def test_get_lsp_tool_logs_connect_and_error(self, caplog: pytest.LogCaptureFixture) -> None:
+        harness = harness_module.Harness()
         with (
-            caplog.at_level(logging.INFO, logger=app.__name__),
-            patch.object(app.LSPClient, "from_environment", return_value=SimpleNamespace()),
-            patch.object(app, "LSPTool", return_value=object()),
+            caplog.at_level(logging.INFO, logger=harness_module.__name__),
+            patch.object(
+                harness_module.LSPClient, "from_environment", return_value=SimpleNamespace()
+            ),
+            patch.object(harness_module, "LSPTool", return_value=object()),
         ):
-            assert app._get_lsp_tool() is not None
+            assert harness._get_lsp_tool() is not None
         assert any(
             r.levelno == logging.INFO and r.getMessage() == "LSP client connected"
             for r in caplog.records
         )
 
         caplog.clear()
-        monkeypatch.setattr(app, "_LSP_INITIALIZED", False)
-        monkeypatch.setattr(app, "_LSP_TOOL", None)
+        harness = harness_module.Harness()
         with (
-            caplog.at_level(logging.INFO, logger=app.__name__),
-            patch.object(app.LSPClient, "from_environment", side_effect=RuntimeError("boom")),
+            caplog.at_level(logging.INFO, logger=harness_module.__name__),
+            patch.object(
+                harness_module.LSPClient, "from_environment", side_effect=RuntimeError("boom")
+            ),
         ):
-            assert app._get_lsp_tool() is None
+            assert harness._get_lsp_tool() is None
         assert any(
             r.levelno == logging.WARNING and "Error initializing LSP client: boom" in r.getMessage()
             for r in caplog.records
@@ -341,7 +342,7 @@ class TestOperationalLoggingAndCliInvariants:
     def test_cli_the_loop_keeps_clean_stdout_and_stderr(
         self, mock_api_key: None, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        with patch.object(app, "AsyncOpenAI") as mock_client:
+        with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 return_value=_async_stream([_chunk(content="hello", finish_reason="stop")])
             )

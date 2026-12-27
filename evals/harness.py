@@ -8,23 +8,21 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
-from the_harness.app import (
-    _initialize_messages_async,
-    _session_from_raw_messages,
-    subagent_messages,
-)
 from the_harness.config import Config
+from the_harness.harness import Harness
 from the_harness.prompt import build_system_prompt
 from the_harness.runtime import (
     AgentEvent,
     AgentLoop,
+    PermissionMode,
+    PermissionPolicy,
     ToolCallResult,
     ToolCallStart,
     TurnComplete,
     TurnError,
     TurnStart,
 )
-from the_harness.session import Message, Session, TokenUsage
+from the_harness.session import Message, Session, TokenUsage, session_from_raw_messages
 from the_harness.skills.skill import AsyncSubagentRunner
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
@@ -125,6 +123,7 @@ def run_eval(
     enable_skills: bool = True,
     user_config_dir: Path | None = None,
     include_user_global: bool = False,
+    permission_policy: PermissionPolicy | None = None,
 ) -> EvalRun:
     """Execute ``AgentLoop`` synchronously for an eval case and capture its trace."""
     return asyncio.run(
@@ -139,6 +138,7 @@ def run_eval(
             enable_skills=enable_skills,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            permission_policy=permission_policy,
         )
     )
 
@@ -155,9 +155,16 @@ async def _run_eval_async(
     enable_skills: bool,
     user_config_dir: Path | None,
     include_user_global: bool,
+    permission_policy: PermissionPolicy | None = None,
 ) -> EvalRun:
     resolved_root = workspace_root.resolve()
     active_registry = registry if registry is not None else build_default_registry()
+    active_policy = (
+        permission_policy
+        if permission_policy is not None
+        else PermissionPolicy(mode=PermissionMode.full_auto)
+    )
+    allowed_read_paths: set[Path] = set()
     events: list[AgentEvent] = []
     subagent_runs: list[SubagentTrace] = []
 
@@ -174,6 +181,8 @@ async def _run_eval_async(
             workspace_root=resolved_root,
             registry=active_registry,
             subagent_runs=subagent_runs,
+            permission_policy=active_policy,
+            allowed_read_paths=allowed_read_paths,
         )
         session = await _build_session(
             prompt=prompt,
@@ -189,9 +198,19 @@ async def _run_eval_async(
             (msg.content for msg in reversed(session.messages) if msg.role == "user"),
             None,
         )
-        ctx = ToolContext(workspace_root=resolved_root, lsp_tool=lsp_tool, subagent_runner=runner)
+        ctx = ToolContext(
+            workspace_root=resolved_root,
+            lsp_tool=lsp_tool,
+            subagent_runner=runner,
+            allowed_read_paths=allowed_read_paths,
+        )
         loop = AgentLoop(
-            config=config, registry=active_registry, ctx=ctx, client=client, max_turns=max_turns
+            config=config,
+            registry=active_registry,
+            ctx=ctx,
+            client=client,
+            max_turns=max_turns,
+            permission_policy=active_policy,
         )
         async for event in loop.run(session):
             events.append(event)
@@ -233,16 +252,15 @@ async def _build_session(
         session.add_user_message(prompt)
         return session
 
-    raw_messages = await _initialize_messages_async(
+    harness = Harness(workspace_root=workspace_root, registry=registry)
+    raw_messages = await harness.initialize_messages(
         prompt,
-        workspace_root=workspace_root,
         subagent_runner=subagent_runner,
-        registry=registry,
         system_prompt=system_prompt,
         user_config_dir=user_config_dir,
         include_user_global=include_user_global,
     )
-    return _session_from_raw_messages(raw_messages, workspace_root)
+    return session_from_raw_messages(raw_messages, workspace_root)
 
 
 def _make_subagent_runner(
@@ -253,19 +271,33 @@ def _make_subagent_runner(
     workspace_root: Path,
     registry: ToolRegistry,
     subagent_runs: list[SubagentTrace],
+    permission_policy: PermissionPolicy | None = None,
+    allowed_read_paths: set[Path] | None = None,
 ) -> AsyncSubagentRunner:
+    shared_policy = (
+        permission_policy
+        if permission_policy is not None
+        else PermissionPolicy(mode=PermissionMode.full_auto)
+    )
+    shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
+
     async def _runner(body: str) -> str | None:
-        sub_session = _session_from_raw_messages(
-            subagent_messages(body, workspace_root=workspace_root),
+        sub_session = session_from_raw_messages(
+            Harness(workspace_root=workspace_root).subagent_messages(body),
             workspace_root,
         )
-        sub_ctx = ToolContext(workspace_root=workspace_root, subagent_runner=_runner)
+        sub_ctx = ToolContext(
+            workspace_root=workspace_root,
+            subagent_runner=_runner,
+            allowed_read_paths=shared_read_paths,
+        )
         sub_loop = AgentLoop(
             config=config,
             registry=registry,
             ctx=sub_ctx,
             client=client,
             max_turns=max_turns,
+            permission_policy=shared_policy,
         )
         sub_events: list[AgentEvent] = []
         async for event in sub_loop.run(sub_session):

@@ -11,16 +11,16 @@ from the_harness.config import Config, ConfigError, ModelSpec
 from the_harness.runtime.errors import is_retryable_error, normalize_api_error
 from the_harness.runtime.events import (
     AgentEvent,
-    ToolCallResult,
-    ToolCallStart,
     TurnComplete,
     TurnError,
     TurnStart,
     TurnUsage,
 )
+from the_harness.runtime.permissions import PermissionMode, PermissionPolicy
 from the_harness.runtime.pricing import attach_estimated_cost
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
+from the_harness.runtime.tool_execution import execute_tool_call
 from the_harness.session import Session, ToolCallRecord, to_openai_messages
 from the_harness.tools import ToolContext, ToolRegistry
 from the_harness.tools.lsp import LSPTool
@@ -42,6 +42,7 @@ class AgentLoop:
         client: AsyncOpenAI | Any | None = None,
         max_turns: int = DEFAULT_MAX_TURNS,
         retry_policy: RetryPolicy | None = None,
+        permission_policy: PermissionPolicy | None = None,
     ) -> None:
         self._config = config
         self._registry = registry
@@ -49,7 +50,17 @@ class AgentLoop:
         self._client = client if client is not None else self._build_client(config)
         self._max_turns = max_turns
         self._retry_policy = retry_policy if retry_policy is not None else RetryPolicy()
+        self._permission_policy = (
+            permission_policy
+            if permission_policy is not None
+            else PermissionPolicy(mode=PermissionMode.ask)
+        )
         self._include_usage = True
+
+    @property
+    def permission_policy(self) -> PermissionPolicy:
+        """Return the active permission policy governing tool calls."""
+        return self._permission_policy
 
     async def run(
         self,
@@ -182,39 +193,15 @@ class AgentLoop:
         session: Session,
     ) -> AsyncIterator[AgentEvent]:
         for tool_call in tool_calls:
-            if tool_call.type != "function":
-                yield ToolCallStart(
-                    turn=turn,
-                    tool_call_id=tool_call.id,
-                    name=tool_call.type,
-                    arguments="",
-                )
-                result = f"Error: unsupported tool call type '{tool_call.type}'"
-                session.add_tool_message(tool_call.id, result)
-                yield ToolCallResult(
-                    turn=turn,
-                    tool_call_id=tool_call.id,
-                    name=tool_call.type,
-                    result=result,
-                    is_error=True,
-                )
-                continue
-
-            yield ToolCallStart(
-                turn=turn,
-                tool_call_id=tool_call.id,
-                name=tool_call.name,
-                arguments=tool_call.arguments,
-            )
-            result = await self._registry.dispatch(tool_call.name, tool_call.arguments, self._ctx)
-            session.add_tool_message(tool_call.id, result)
-            yield ToolCallResult(
-                turn=turn,
-                tool_call_id=tool_call.id,
-                name=tool_call.name,
-                result=result,
-                is_error=result.startswith("Error:"),
-            )
+            async for event in execute_tool_call(
+                turn,
+                tool_call,
+                registry=self._registry,
+                ctx=self._ctx,
+                policy=self._permission_policy,
+                session=session,
+            ):
+                yield event
 
     def _resolve_model_spec(self) -> ModelSpec | None:
         try:

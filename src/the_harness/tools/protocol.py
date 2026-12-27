@@ -25,6 +25,7 @@ class ToolContext:
     subagent_runner: SubagentRunner | None = None
     on_tool_output: ToolOutputCallback | None = None
     file_snapshots: dict[Path, FileSnapshot] = field(default_factory=dict)
+    allowed_read_paths: set[Path] = field(default_factory=set)
 
 
 class Tool(Protocol):

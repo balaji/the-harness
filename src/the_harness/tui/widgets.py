@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 SCROLL_BOTTOM_THRESHOLD = 1.0
 TRUNCATED_NOTICE = "[truncated: response reached max output length]"
+INTERRUPTED_NOTICE = "[Interrupted]"
 
 
 def format_turn_error(event: TurnError) -> str:

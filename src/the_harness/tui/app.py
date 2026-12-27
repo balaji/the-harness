@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
+import time
+from contextlib import ExitStack, aclosing
 from typing import TYPE_CHECKING, ClassVar
 
 from textual import work
@@ -32,6 +33,7 @@ from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_wi
 from the_harness.tui.styles import APP_CSS
 from the_harness.tui.tool_card import ToolCard
 from the_harness.tui.widgets import (
+    INTERRUPTED_NOTICE,
     TRUNCATED_NOTICE,
     AssistantMessage,
     TranscriptNotice,
@@ -46,6 +48,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from textual.binding import BindingType
+    from textual.timer import Timer
+    from textual.worker import Worker
 
     from the_harness.harness import Harness
     from the_harness.runtime import ApprovalCallback, ApprovalRequest
@@ -53,6 +57,9 @@ if TYPE_CHECKING:
 
 CLEAR_COMMAND = "/clear"
 EXIT_COMMAND = "/exit"
+EXIT_CONFIRM_WINDOW_SECONDS = 1.5
+EXIT_HINT_MESSAGE = "Press Ctrl+C again to exit"
+CANCELLED_TOOL_RESULT = "Cancelled by user"
 
 
 class HarnessTuiApp(App[None]):
@@ -62,6 +69,8 @@ class HarnessTuiApp(App[None]):
     TITLE = "the-harness"
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("shift+tab", "cycle_permission_mode", "Cycle mode", priority=True),
+        Binding("escape", "cancel_active", "Cancel", show=False, priority=True),
+        Binding("ctrl+c", "handle_ctrl_c", "Interrupt / Exit", show=False, priority=True),
     ]
 
     def __init__(
@@ -71,17 +80,22 @@ class HarnessTuiApp(App[None]):
         session: Session | None = None,
         include_user_global: bool = True,
         git_branch_detector: Callable[[Path], str | None] = detect_git_branch,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__()
         self._harness = harness
         self._session = session
         self._include_user_global = include_user_global
         self._git_branch_detector = git_branch_detector
+        self._clock = clock
         self._active_assistant: AssistantMessage | None = None
         self._tool_cards: dict[str, ToolCard] = {}
         self._approval_lock = asyncio.Lock()
         self._active_approval: ApprovalPrompt | None = None
         self._previous_approval_callback: ApprovalCallback | None = None
+        self._turn_worker: Worker[None] | None = None
+        self._last_ctrl_c_at: float | None = None
+        self._exit_hint_timer: Timer | None = None
         self._logging_stack = ExitStack()
         self._initial_snapshot = self._build_initial_snapshot()
 
@@ -104,10 +118,39 @@ class HarnessTuiApp(App[None]):
 
     def on_unmount(self) -> None:
         """Restore stderr logging and any previous approval callback on exit."""
+        self._stop_exit_hint_timer()
         if self._active_approval is not None:
             self._active_approval.cancel()
         self._harness.permission_policy.approval_callback = self._previous_approval_callback
         self._logging_stack.close()
+
+    def action_cancel_active(self) -> None:
+        """Deny an open approval prompt or cancel the active turn on Escape."""
+        if self._active_approval is not None:
+            self._reset_exit_prompt()
+            self._active_approval.cancel()
+            return
+        if self._cancel_active_turn():
+            self._reset_exit_prompt()
+
+    def action_handle_ctrl_c(self) -> None:
+        """Deny approval, cancel the active turn, or confirm exit on double Ctrl+C."""
+        if self._active_approval is not None:
+            self._reset_exit_prompt()
+            self._active_approval.cancel()
+            return
+        if self._cancel_active_turn():
+            self._reset_exit_prompt()
+            return
+        now = self._clock()
+        if (
+            self._last_ctrl_c_at is not None
+            and (now - self._last_ctrl_c_at) <= EXIT_CONFIRM_WINDOW_SECONDS
+        ):
+            self._reset_exit_prompt()
+            self.exit()
+            return
+        self._arm_exit_prompt(now)
 
     def action_cycle_permission_mode(self) -> None:
         """Cycle ``PermissionPolicy.mode`` across all four modes unless approving."""
@@ -138,9 +181,11 @@ class HarnessTuiApp(App[None]):
         if composer.is_busy:
             return
         if text == CLEAR_COMMAND:
+            self._reset_exit_prompt()
             self._run_clear()
             return
-        self._run_turn(text)
+        self._reset_exit_prompt()
+        self._turn_worker = self._run_turn(text)
 
     @property
     def session(self) -> Session | None:
@@ -219,13 +264,19 @@ class HarnessTuiApp(App[None]):
             await transcript.mount(UserMessage(prompt))
             transcript.follow_if_enabled(force=True)
             self._session.add_user_message(prompt)
-            async for event in self._harness.stream(self._session):
-                await self._handle_event(event)
+            async with aclosing(self._harness.stream(self._session)) as events:
+                async for event in events:
+                    await self._handle_event(event)
+        except asyncio.CancelledError:
+            if self.is_mounted:
+                await self._handle_turn_cancelled(transcript)
+            raise
         except ConfigError as exc:
             await self._finalize_active_assistant()
             await transcript.mount(TranscriptNotice(f"[error] {exc}", classes="notice-error"))
             transcript.follow_if_enabled()
         finally:
+            self._turn_worker = None
             if self.is_mounted:
                 await self._finalize_active_assistant()
                 composer.set_busy(busy=False)
@@ -356,3 +407,47 @@ class HarnessTuiApp(App[None]):
         self._active_assistant = None
         await assistant.finalize()
         self.query_one("#transcript", TranscriptView).follow_if_enabled()
+
+    async def _handle_turn_cancelled(self, transcript: TranscriptView) -> None:
+        await self._finalize_active_assistant()
+        for tool_call_id, card in list(self._tool_cards.items()):
+            card.complete(
+                ToolCallResult(
+                    turn=0,
+                    tool_call_id=tool_call_id,
+                    name=card.tool_name,
+                    result=CANCELLED_TOOL_RESULT,
+                    is_error=True,
+                    status="denied",
+                )
+            )
+        self._tool_cards.clear()
+        await transcript.mount(TranscriptNotice(INTERRUPTED_NOTICE, classes="notice-warning"))
+        transcript.follow_if_enabled()
+
+    def _cancel_active_turn(self) -> bool:
+        if self._turn_worker is None or self._turn_worker.is_finished:
+            return False
+        self._turn_worker.cancel()
+        return True
+
+    def _arm_exit_prompt(self, now: float) -> None:
+        self._last_ctrl_c_at = now
+        self._stop_exit_hint_timer()
+        self.query_one("#composer", PromptComposer).show_hint(EXIT_HINT_MESSAGE)
+        self._exit_hint_timer = self.set_timer(
+            EXIT_CONFIRM_WINDOW_SECONDS,
+            self._reset_exit_prompt,
+        )
+
+    def _reset_exit_prompt(self) -> None:
+        self._last_ctrl_c_at = None
+        self._stop_exit_hint_timer()
+        if self.is_mounted:
+            self.query_one("#composer", PromptComposer).clear_hint()
+
+    def _stop_exit_hint_timer(self) -> None:
+        if self._exit_hint_timer is None:
+            return
+        self._exit_hint_timer.stop()
+        self._exit_hint_timer = None

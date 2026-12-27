@@ -102,6 +102,22 @@ class PromptComposer(Vertical):
         """Focus the underlying prompt editor."""
         self.query_one("#prompt-input", PromptInput).focus()
 
+    def show_hint(self, text: str) -> None:
+        """Display a transient hint message in the indicator bar when idle."""
+        if self._busy:
+            return
+        indicator = self.query_one("#busy-indicator", Static)
+        indicator.update(text)
+        indicator.add_class("visible")
+
+    def clear_hint(self) -> None:
+        """Hide any transient hint message when the composer is idle."""
+        if self._busy:
+            return
+        indicator = self.query_one("#busy-indicator", Static)
+        indicator.update("")
+        indicator.remove_class("visible")
+
     def on_prompt_input_submitted(self, message: PromptInput.Submitted) -> None:
         """Forward submitted text from ``PromptInput`` as ``PromptComposer.Submitted``."""
         message.stop()

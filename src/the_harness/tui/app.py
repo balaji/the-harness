@@ -18,6 +18,7 @@ from the_harness.runtime import (
     TextDelta,
     ToolCallResult,
     ToolCallStart,
+    ToolOutputDelta,
     TurnComplete,
     TurnError,
     TurnStart,
@@ -238,6 +239,8 @@ class HarnessTuiApp(App[None]):
             await self._handle_assistant_delta(transcript, event)
         elif isinstance(event, ToolCallStart):
             await self._handle_tool_start(transcript, event)
+        elif isinstance(event, ToolOutputDelta):
+            self._handle_tool_output(transcript, event)
         elif isinstance(event, ApprovalRequired):
             self._handle_approval_required(transcript, event)
         elif isinstance(event, ToolCallResult):
@@ -278,6 +281,17 @@ class HarnessTuiApp(App[None]):
         card = ToolCard(event)
         self._tool_cards[event.tool_call_id] = card
         await transcript.mount(card)
+        transcript.follow_if_enabled()
+
+    def _handle_tool_output(
+        self,
+        transcript: TranscriptView,
+        event: ToolOutputDelta,
+    ) -> None:
+        card = self._tool_cards.get(event.tool_call_id)
+        if card is None:
+            return
+        card.append_output(event.chunk)
         transcript.follow_if_enabled()
 
     def _handle_approval_required(

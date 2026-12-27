@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import re
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.events import (
@@ -10,6 +13,7 @@ from the_harness.runtime.events import (
     ToolCallResult,
     ToolCallStart,
     ToolCallStatus,
+    ToolOutputDelta,
 )
 from the_harness.runtime.permissions import (
     ApprovalRequest,
@@ -25,6 +29,7 @@ if TYPE_CHECKING:
 
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools import Tool, ToolContext, ToolRegistry
+    from the_harness.tools.protocol import ToolOutputStream
 
 
 _TIMEOUT_PREFIXES: tuple[str, ...] = (
@@ -124,7 +129,12 @@ async def execute_tool_call(
             )
             return
 
-    result = await exec_ctx.registry.execute_prepared(tool, args, exec_ctx.ctx)
+    result = ""
+    async for item in _execute_with_output_events(turn, tool_call, tool, args, exec_ctx):
+        if isinstance(item, ToolOutputDelta):
+            yield item
+        else:
+            result = item
     is_error, status = _classify_execution_result(tool.name, result)
     yield _record_tool_result(
         exec_ctx.session,
@@ -216,3 +226,53 @@ def _classify_execution_result(tool_name: str, result: str) -> tuple[bool, ToolC
 def _record_tool_result(session: Session, event: ToolCallResult) -> ToolCallResult:
     session.add_tool_message(event.tool_call_id, event.result)
     return event
+
+
+async def _execute_with_output_events(
+    turn: int,
+    tool_call: ToolCallRecord,
+    tool: Tool,
+    args: dict[str, Any],
+    exec_ctx: ToolExecutionContext,
+) -> AsyncIterator[ToolOutputDelta | str]:
+    queue: asyncio.Queue[ToolOutputDelta | None] = asyncio.Queue()
+    prior_callback = exec_ctx.ctx.on_tool_output
+
+    async def _on_output(stream: ToolOutputStream, chunk: str) -> None:
+        if chunk:
+            queue.put_nowait(
+                ToolOutputDelta(
+                    turn=turn,
+                    tool_call_id=tool_call.id,
+                    stream=stream,
+                    chunk=chunk,
+                )
+            )
+        if prior_callback is not None:
+            result = prior_callback(stream, chunk)
+            if inspect.isawaitable(result):
+                await result
+
+    call_ctx = replace(exec_ctx.ctx, on_tool_output=_on_output)
+
+    async def _run() -> str:
+        try:
+            return await exec_ctx.registry.execute_prepared(tool, args, call_ctx)
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(_run())
+    try:
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            yield item
+        result = await task
+    except BaseException:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        raise
+    yield result

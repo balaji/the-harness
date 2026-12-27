@@ -18,7 +18,12 @@ from the_harness.headless import (
     validate_headless_limits,
     write_stderr_line,
 )
-from the_harness.logging import configure_logging, is_logging_configured, suppress_stderr_logging
+from the_harness.logging import (
+    configure_logging,
+    is_logging_configured,
+    resolve_cli_log_level,
+    suppress_stderr_logging,
+)
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
     PermissionMode,
@@ -51,8 +56,16 @@ def the_loop(  # noqa: PLR0913
     read_stdin: bool = False,
 ) -> str | None:
     """Run the headless CLI agent loop and emit output in the selected format."""
-    if not is_logging_configured():
-        configure_logging()
+    verbose = bool(getattr(args, "verbose", False))
+    debug = bool(getattr(args, "debug", False))
+    log_file = getattr(args, "log_file", None)
+    try:
+        _ensure_cli_logging(verbose=verbose, debug=debug, log_file=log_file)
+    except OSError as exc:
+        write_stderr_line(f"Error: Unable to open log file '{log_file}': {exc}")
+        if exit_on_nonzero:
+            raise SystemExit(EXIT_INVALID_ARGS) from exc
+        return None
     output_format: OutputFormat = getattr(args, "output_format", None) or "text"
     raw_turns = max_turns if max_turns is not None else getattr(args, "max_turns", None)
     raw_budget = (
@@ -80,7 +93,7 @@ def the_loop(  # noqa: PLR0913
         lsp_tool=lsp_tool_override,
     )
     tracker = HeadlessEventTracker()
-    on_event, on_complete = make_event_handlers(output_format, tracker)
+    on_event, on_complete = make_event_handlers(output_format, tracker, verbose=verbose or debug)
     completed_session: list[Session] = []
 
     def _finish(session: Session) -> None:
@@ -114,8 +127,14 @@ def run_tui(  # noqa: PLR0913
     permission_policy: PermissionPolicy | None = None,
 ) -> None:
     """Launch the interactive Textual TUI with resolved CLI configuration."""
-    if not is_logging_configured():
-        configure_logging()
+    verbose = bool(getattr(args, "verbose", False))
+    debug = bool(getattr(args, "debug", False))
+    log_file = getattr(args, "log_file", None)
+    try:
+        _ensure_cli_logging(verbose=verbose, debug=debug, log_file=log_file)
+    except OSError as exc:
+        write_stderr_line(f"Error: Unable to open log file '{log_file}': {exc}")
+        raise SystemExit(EXIT_INVALID_ARGS) from exc
     resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
     active_policy = _resolve_permission_policy(args, permission_policy)
     harness = Harness(
@@ -209,6 +228,16 @@ def _resolve_permission_policy(
     raw_mode = getattr(args, "permission_mode", None)
     mode = PermissionMode(raw_mode) if raw_mode is not None else PermissionMode.ask
     return PermissionPolicy(mode=mode)
+
+
+def _ensure_cli_logging(*, verbose: bool, debug: bool, log_file: str | None) -> None:
+    if verbose or debug or log_file is not None:
+        configure_logging(
+            level=resolve_cli_log_level(verbose=verbose, debug=debug),
+            log_file=log_file,
+        )
+    elif not is_logging_configured():
+        configure_logging()
 
 
 def _cli_overrides(args: Any) -> dict[str, Any]:

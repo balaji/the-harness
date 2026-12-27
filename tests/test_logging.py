@@ -21,6 +21,8 @@ from the_harness.logging import (
     SecretRedactionFilter,
     configure_logging,
     is_logging_configured,
+    resolve_cli_log_level,
+    suppress_stderr_logging,
 )
 from the_harness.runtime import AgentLoop, RetryPolicy, TurnComplete
 from the_harness.session import Session
@@ -147,6 +149,37 @@ class TestConfigureLogging:
         configure_logging(level="warning")
         logging.getLogger("the_harness.stderr").warning("via stderr")
         assert "via stderr" in capsys.readouterr().err
+
+    def test_resolve_cli_log_level_precedence(self) -> None:
+        assert resolve_cli_log_level() == logging.WARNING
+        assert resolve_cli_log_level(verbose=True) == logging.INFO
+        assert resolve_cli_log_level(debug=True) == logging.DEBUG
+        assert resolve_cli_log_level(verbose=True, debug=True) == logging.DEBUG
+
+    def test_log_file_creation_redaction_and_tui_stderr_suppression(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        log_path = tmp_path / "nested" / "dir" / "harness.log"
+        configure_logging(
+            level="debug",
+            log_file=log_path,
+            secrets=("custom-file-secret",),
+        )
+        child = logging.getLogger("the_harness.file_test")
+
+        with suppress_stderr_logging():
+            child.debug("tui debug sk-1234567890 custom-file-secret")
+
+        assert capsys.readouterr().err == ""
+        content = log_path.read_text(encoding="utf-8")
+        assert "DEBUG the_harness.file_test: tui debug" in content
+        assert "sk-1234567890" not in content
+        assert "custom-file-secret" not in content
+        assert "[REDACTED]" in content
+
+        configure_logging(level="warning", log_file=None)
+        child.info("after removal")
+        assert "after removal" not in log_path.read_text(encoding="utf-8")
 
 
 class TestSecretRedaction:

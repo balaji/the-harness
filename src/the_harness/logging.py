@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
 from the_harness.runtime.errors import redact_secrets
@@ -118,10 +119,26 @@ class _HarnessStreamHandler(logging.StreamHandler):
         self.setStream(sys.stderr if stream is None else stream)
 
 
+class _HarnessFileHandler(logging.FileHandler):
+    def __init__(self, path: Path) -> None:
+        self.target_path = path
+        super().__init__(path, encoding="utf-8")
+
+
+def resolve_cli_log_level(*, verbose: bool = False, debug: bool = False) -> int:
+    """Resolve the package log level from ``--verbose`` and ``--debug`` CLI flags."""
+    if debug:
+        return logging.DEBUG
+    if verbose:
+        return logging.INFO
+    return DEFAULT_LOG_LEVEL
+
+
 def configure_logging(  # noqa: PLR0913
     level: int | str = DEFAULT_LOG_LEVEL,
     *,
     stream: TextIO | None = None,
+    log_file: str | Path | None = None,
     secrets: Iterable[str] = (),
     third_party_level: int | str | None = None,
     fmt: str = DEFAULT_LOG_FORMAT,
@@ -134,13 +151,17 @@ def configure_logging(  # noqa: PLR0913
         if third_party_level is None
         else _resolve_level(third_party_level)
     )
+    formatter = logging.Formatter(fmt, datefmt=datefmt)
     package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
     package_logger.setLevel(resolved_level)
 
-    handler = _get_or_create_handler(package_logger, stream)
-    handler.setLevel(logging.NOTSET)
-    handler.setFormatter(logging.Formatter(fmt, datefmt=datefmt))
-    _set_redaction_filter(handler, secrets)
+    file_handler = _sync_file_handler(package_logger, log_file, formatter, secrets)
+    stream_handler = _get_or_create_handler(package_logger, stream)
+    stream_handler.setLevel(logging.NOTSET)
+    stream_handler.setFormatter(formatter)
+    _set_redaction_filter(stream_handler, secrets)
+    if file_handler is not None:
+        file_handler.setLevel(logging.NOTSET)
     _configure_third_party_loggers(resolved_third_party)
     return package_logger
 
@@ -209,6 +230,30 @@ def _get_or_create_handler(
     handler = _HarnessStreamHandler(stream)
     package_logger.addHandler(handler)
     return handler
+
+
+def _sync_file_handler(
+    package_logger: logging.Logger,
+    log_file: str | Path | None,
+    formatter: logging.Formatter,
+    secrets: Iterable[str],
+) -> _HarnessFileHandler | None:
+    existing = [h for h in package_logger.handlers if isinstance(h, _HarnessFileHandler)]
+    if log_file is None:
+        for handler in existing:
+            package_logger.removeHandler(handler)
+            handler.close()
+        return None
+    target_path = Path(log_file)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    new_handler = _HarnessFileHandler(target_path)
+    new_handler.setFormatter(formatter)
+    _set_redaction_filter(new_handler, secrets)
+    for handler in existing:
+        package_logger.removeHandler(handler)
+        handler.close()
+    package_logger.addHandler(new_handler)
+    return new_handler
 
 
 def _set_redaction_filter(handler: logging.Handler, secrets: Iterable[str]) -> None:

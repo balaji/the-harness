@@ -5,8 +5,8 @@ import sys
 from typing import TYPE_CHECKING
 
 from the_harness.app import run_tui, the_loop
-from the_harness.headless import EXIT_INVALID_ARGS, OUTPUT_FORMATS
-from the_harness.logging import configure_logging
+from the_harness.headless import EXIT_INVALID_ARGS, OUTPUT_FORMATS, write_stderr_line
+from the_harness.logging import configure_logging, resolve_cli_log_level
 from the_harness.runtime import PermissionMode
 
 if TYPE_CHECKING:
@@ -22,8 +22,13 @@ def run() -> None:
 
 def main(argv: Sequence[str] | None = None) -> None:
     """Parse CLI arguments and run headless mode (``-p``) or interactive TUI."""
-    configure_logging()
     args = _build_parser().parse_args(argv)
+    level = resolve_cli_log_level(verbose=args.verbose, debug=args.debug)
+    try:
+        configure_logging(level=level, log_file=args.log_file)
+    except OSError as exc:
+        write_stderr_line(f"Error: Unable to open log file '{args.log_file}': {exc}")
+        raise SystemExit(EXIT_INVALID_ARGS) from exc
     if args.p is not None:
         the_loop(args, exit_on_nonzero=True, read_stdin=True)
         return
@@ -69,5 +74,23 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Maximum estimated USD spend in headless mode (skipped for unpriced models)",
+    )
+    p.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        default=False,
+        help="Enable INFO logs on stderr and verbose CLI progress output",
+    )
+    p.add_argument(
+        "--debug",
+        action="store_true",
+        default=False,
+        help="Enable DEBUG logs (overrides --verbose); third-party loggers stay quiet",
+    )
+    p.add_argument(
+        "--log-file",
+        default=None,
+        help="Write formatted logs to the given file path (creates parent directories)",
     )
     return p

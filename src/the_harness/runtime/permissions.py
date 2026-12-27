@@ -32,6 +32,20 @@ class PermissionMode(StrEnum):
     full_auto = "full_auto"
 
 
+PERMISSION_MODE_CYCLE: tuple[PermissionMode, ...] = (
+    PermissionMode.plan,
+    PermissionMode.ask,
+    PermissionMode.auto_edit,
+    PermissionMode.full_auto,
+)
+
+
+def next_permission_mode(mode: PermissionMode) -> PermissionMode:
+    """Return the next permission mode in the interactive cycling order."""
+    idx = PERMISSION_MODE_CYCLE.index(mode)
+    return PERMISSION_MODE_CYCLE[(idx + 1) % len(PERMISSION_MODE_CYCLE)]
+
+
 @dataclass(frozen=True)
 class ApprovalDecision:
     """User or handler decision returned for a gated tool invocation."""
@@ -115,6 +129,11 @@ class PermissionPolicy:
     def approval_callback(self) -> ApprovalCallback | None:
         """Return the configured async approval callback, if any."""
         return self._approval_callback
+
+    @approval_callback.setter
+    def approval_callback(self, callback: ApprovalCallback | None) -> None:
+        """Attach or clear the async approval callback for gated tool calls."""
+        self._approval_callback = callback
 
     def evaluate(
         self,

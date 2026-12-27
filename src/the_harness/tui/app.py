@@ -6,11 +6,13 @@ from typing import TYPE_CHECKING, ClassVar
 
 from textual import work
 from textual.app import App, ComposeResult
+from textual.binding import Binding
 
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
 from the_harness.runtime import (
     AgentEvent,
+    ApprovalDecision,
     ApprovalRequired,
     ReasoningDelta,
     TextDelta,
@@ -20,7 +22,10 @@ from the_harness.runtime import (
     TurnError,
     TurnStart,
     TurnUsage,
+    next_permission_mode,
 )
+from the_harness.tui.approval import ApprovalPrompt
+from the_harness.tui.approval_preview import build_approval_preview
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
@@ -39,7 +44,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from textual.binding import BindingType
+
     from the_harness.harness import Harness
+    from the_harness.runtime import ApprovalCallback, ApprovalRequest
     from the_harness.session import Session
 
 CLEAR_COMMAND = "/clear"
@@ -51,6 +59,9 @@ class HarnessTuiApp(App[None]):
 
     CSS: ClassVar[str] = APP_CSS
     TITLE = "the-harness"
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("shift+tab", "cycle_permission_mode", "Cycle mode", priority=True),
+    ]
 
     def __init__(
         self,
@@ -67,6 +78,9 @@ class HarnessTuiApp(App[None]):
         self._git_branch_detector = git_branch_detector
         self._active_assistant: AssistantMessage | None = None
         self._tool_cards: dict[str, ToolCard] = {}
+        self._approval_lock = asyncio.Lock()
+        self._active_approval: ApprovalPrompt | None = None
+        self._previous_approval_callback: ApprovalCallback | None = None
         self._logging_stack = ExitStack()
         self._initial_snapshot = self._build_initial_snapshot()
 
@@ -77,16 +91,31 @@ class HarnessTuiApp(App[None]):
         yield StatusBar(self._initial_snapshot, id="status-bar")
 
     async def on_mount(self) -> None:
-        """Suppress stderr logs, initialize the session, and detect git branch off-thread."""
+        """Suppress stderr logs, wire approvals, initialize session, and detect git branch."""
         self._logging_stack.enter_context(suppress_stderr_logging())
+        policy = self._harness.permission_policy
+        self._previous_approval_callback = policy.approval_callback
+        policy.approval_callback = self._request_approval
         self.query_one("#composer", PromptComposer).focus_input()
         if self._session is None:
             self._session = await asyncio.to_thread(self._create_session)
         self._refresh_git_branch()
 
     def on_unmount(self) -> None:
-        """Restore stderr logging when the TUI exits."""
+        """Restore stderr logging and any previous approval callback on exit."""
+        if self._active_approval is not None:
+            self._active_approval.cancel()
+        self._harness.permission_policy.approval_callback = self._previous_approval_callback
         self._logging_stack.close()
+
+    def action_cycle_permission_mode(self) -> None:
+        """Cycle ``PermissionPolicy.mode`` across all four modes unless approving."""
+        if self._active_approval is not None:
+            return
+        policy = self._harness.permission_policy
+        new_mode = next_permission_mode(policy.mode)
+        policy.mode = new_mode
+        self.query_one("#status-bar", StatusBar).update_fields(permission_mode=new_mode)
 
     def on_prompt_input_scroll_requested(self, message: PromptInput.ScrollRequested) -> None:
         """Forward PageUp/PageDown from an unscrollable composer to the transcript."""
@@ -135,6 +164,30 @@ class HarnessTuiApp(App[None]):
     def _create_session(self) -> Session:
         return self._harness.create_session(include_user_global=self._include_user_global)
 
+    async def _request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
+        async with self._approval_lock:
+            transcript = self.query_one("#transcript", TranscriptView)
+            preview = await asyncio.to_thread(
+                build_approval_preview,
+                request,
+                self._harness.workspace_root,
+            )
+            prompt = ApprovalPrompt(request, preview=preview)
+            self._active_approval = prompt
+            await transcript.mount(prompt)
+            transcript.follow_if_enabled(force=True)
+            try:
+                decision = await prompt.wait_for_decision()
+            finally:
+                self._active_approval = None
+                if prompt.is_mounted:
+                    await prompt.remove()
+            if decision.action in {"allow_once", "allow_session"}:
+                card = self._tool_cards.get(request.tool_call_id)
+                if card is not None:
+                    card.set_running()
+            return decision
+
     @work(exclusive=True, group="git")
     async def _refresh_git_branch(self) -> None:
         branch = await asyncio.to_thread(self._git_branch_detector, self._harness.workspace_root)
@@ -172,9 +225,10 @@ class HarnessTuiApp(App[None]):
             await transcript.mount(TranscriptNotice(f"[error] {exc}", classes="notice-error"))
             transcript.follow_if_enabled()
         finally:
-            await self._finalize_active_assistant()
-            composer.set_busy(busy=False)
-            self._refresh_git_branch()
+            if self.is_mounted:
+                await self._finalize_active_assistant()
+                composer.set_busy(busy=False)
+                self._refresh_git_branch()
 
     async def _handle_event(self, event: AgentEvent) -> None:
         transcript = self.query_one("#transcript", TranscriptView)

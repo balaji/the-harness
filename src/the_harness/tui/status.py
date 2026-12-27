@@ -2,14 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from textual.widgets import Static
 
 from the_harness.config import Config, ConfigError
-
-if TYPE_CHECKING:
-    from the_harness.runtime import PermissionMode
+from the_harness.runtime import PermissionMode
 
 MISSING_VALUE = "—"
 
@@ -84,6 +81,7 @@ class StatusBar(Static):
     def __init__(self, snapshot: StatusSnapshot, *, id: str | None = None) -> None:  # noqa: A002
         self._snapshot = snapshot
         super().__init__(format_status_bar(snapshot), id=id, markup=False)
+        self._sync_mode_class(snapshot.permission_mode)
 
     @property
     def snapshot(self) -> StatusSnapshot:
@@ -94,7 +92,11 @@ class StatusBar(Static):
         """Replace the displayed status snapshot and re-render the bar."""
         self._snapshot = snapshot
         self.update(format_status_bar(snapshot))
+        self._sync_mode_class(snapshot.permission_mode)
 
     def update_fields(self, **changes: object) -> None:
         """Update selected fields on the current snapshot and re-render."""
         self.update_snapshot(replace(self._snapshot, **changes))  # type: ignore[arg-type]
+
+    def _sync_mode_class(self, mode: PermissionMode) -> None:
+        self.set_class(mode is PermissionMode.full_auto, "mode-full-auto")

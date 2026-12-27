@@ -4,13 +4,13 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from the_harness.config import Config, ConfigError
 from the_harness.harness import Harness
 from the_harness.runtime import PermissionMode, PermissionPolicy
-from the_harness.tui import HarnessTuiApp, ToolCard
-from the_harness.tui.composer import PromptComposer
+from the_harness.tui import ApprovalPrompt, HarnessTuiApp, ToolCard
+from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.status import StatusBar
 from the_harness.tui.widgets import AssistantMessage, UserMessage
 
@@ -222,5 +222,75 @@ def test_tui_denied_and_error_tool_cards(
             states = {card.state for card in cards}
             assert "denied" in states, f"Expected denied card, got states {states}"
             assert "error" in states, f"Expected error card, got states {states}"
+
+    asyncio.run(_run())
+
+
+async def _wait_for_prompt_or_idle(
+    app: HarnessTuiApp,
+    *,
+    timeout_seconds: float = 45.0,
+) -> bool:
+    composer = app.query_one("#composer", PromptComposer)
+    elapsed = 0.0
+    step = 0.1
+    while elapsed < timeout_seconds:
+        if app.query(ApprovalPrompt):
+            return True
+        if not composer.is_busy and elapsed >= 0.3:
+            return False
+        await asyncio.sleep(step)
+        elapsed += step
+    raise TimeoutError("Timed out waiting for approval prompt or idle turn")
+
+
+def test_tui_deny_with_feedback_revise_and_approve(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify deny-with-feedback -> revised edit -> approve trajectory in ask mode."""
+    target = tmp_path / "greeting.txt"
+    target.write_text("greeting = hello\n", encoding="utf-8")
+
+    async def _run() -> None:
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.ask)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+            composer.post_message(
+                PromptComposer.Submitted(
+                    "Update `greeting.txt` so it says `greeting = hi` instead of `greeting = hello`."
+                )
+            )
+
+            assert await _wait_for_prompt_or_idle(app), "Expected first approval prompt"
+            app.query_one(
+                "#approval-feedback", Input
+            ).value = "Actually use `greeting = welcome` instead of `greeting = hi`."
+            await pilot.click("#approval-deny")
+            await pilot.pause()
+
+            assert "greeting = hello" in target.read_text(encoding="utf-8")
+
+            assert await _wait_for_prompt_or_idle(app), "Expected revised approval prompt"
+            await pilot.click("#approval-allow-once")
+            await _wait_for_idle(app, timeout_seconds=60.0)
+            await pilot.pause()
+
+            updated = target.read_text(encoding="utf-8")
+            assert "greeting = welcome" in updated
+
+            # Verify Shift+Tab cycles modes reliably with prompt input focused.
+            app.query_one("#prompt-input", PromptInput).focus()
+            await pilot.pause()
+            for expected_mode in (
+                PermissionMode.auto_edit,
+                PermissionMode.full_auto,
+                PermissionMode.plan,
+                PermissionMode.ask,
+            ):
+                await pilot.press("shift+tab")
+                await pilot.pause()
+                assert app.status_snapshot.permission_mode is expected_mode
 
     asyncio.run(_run())

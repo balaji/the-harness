@@ -21,6 +21,7 @@ from the_harness.runtime.permissions import (
     PermissionEvaluation,
     PermissionMode,
     PermissionPolicy,
+    next_permission_mode,
 )
 from the_harness.runtime.pricing import format_usage_summary
 from the_harness.runtime.retry import RetryPolicy
@@ -49,4 +50,5 @@ __all__ = [
     "TurnStart",
     "TurnUsage",
     "format_usage_summary",
+    "next_permission_mode",
 ]

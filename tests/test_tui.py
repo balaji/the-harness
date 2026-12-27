@@ -362,7 +362,7 @@ class TestTuiPilot:
             app = _make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.ask,
+                permission_mode=PermissionMode.plan,
                 registry=ToolRegistry([writer]),
             )
             async with app.run_test() as pilot:

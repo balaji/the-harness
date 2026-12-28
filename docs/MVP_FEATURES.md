@@ -2,14 +2,14 @@
 
 > **Role:** Product Owner Specification (v1.0 Parity Baseline)
 > **Scope:** Minimum viable feature set to bring `the-harness` from a single-shot Python script to daily-driver TUI parity with modern terminal coding harnesses.
-> **Runtime Constraint:** Python (`>=3.14`), user-supplied API keys, and OpenAI-compatible endpoints accessed via the `openai` Python SDK.
+> **Runtime Constraint:** Python (`>=3.14`), user-supplied API keys for OpenAI-compatible endpoints accessed via the `openai` Python SDK, plus optional local CLI agent runtimes (`claude`, `agy`) driven over native stdio protocols for subscription-plan users.
 > **Reference Parity Targets:** `claude` (Claude Code), `codex` (OpenAI Codex CLI), `opencode`, `pi`, `maki`, `agy`.
 
 ---
 
 ## 1. Product Overview & Legend
 
-`the-harness` already has a clean toy agent loop (`th -p "<prompt>"`), basic file/shell tools, a Claude-style `SKILL.md` loader with forked subagent execution, and a prototype LSP client. To reach credible TUI parity while staying lean and API-key driven, this specification defines the **bare-minimum feature set** organized into **8 product pillars**.
+`the-harness` has an interactive Textual TUI, streaming headless CLI (`th -p "<prompt>"`), layered TOML configuration, core coding tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `Skill`, `LSP`), dynamic system prompt assembly with `AGENTS.md`/`CLAUDE.md` discovery, permission modes with inline approvals, and retry/pricing telemetry. To reach full daily-driver TUI parity while staying lean—supporting both OpenAI-compatible API keys and optional subscription-backed local CLI agent backends (`claude`, `agy`)—this specification defines the **bare-minimum feature set** organized into **8 product pillars**.
 
 ### Priority Legend
 
@@ -31,16 +31,16 @@
 
 | Product Pillar | Current Status | Grounded Codebase Reality |
 | :--- | :--- | :--- |
-| **1. Interactive TUI & CLI Ergonomics** | `Partial` / `Missing` | Single-shot `th -p "<prompt>"` via `argparse` ([`src/the_harness/__init__.py`](../src/the_harness/__init__.py)). No interactive TUI, streaming, Markdown rendering, or graceful cancellation. |
-| **2. Agent Loop, Providers & Model Runtime** | `Partial` | Synchronous `OpenAI(api_key=..., base_url=..., timeout=120)` calling `client.chat.completions.create(...)` non-streaming ([`src/the_harness/app.py`](../src/the_harness/app.py)). Hardcoded OpenRouter env defaults (`OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`), `max_turns=30`, sequential tool dispatch, no retries, no usage/cost tracking. |
-| **3. Core Coding Toolset** | `Partial` | Has `Read`, `Write`, `Bash`, `Skill`, and prototype `LSP` ([`src/the_harness/tools/`](../src/the_harness/tools/)). Missing surgical `Edit`, `Glob`, `Grep`, paginated/line-numbered `Read`, stale-read protection, and streaming `Bash`. |
-| **4. Context Engineering & Memory** | `Missing` | No dynamic system prompt, no `AGENTS.md`/`CLAUDE.md` discovery (even though [`AGENTS.md`](../AGENTS.md) exists in the repo root), no token budgeting, no pruning, no compaction. |
-| **5. Safety, Permissions & Sandboxing** | `Missing` | Tools execute immediately without confirmation, permission modes, workspace boundary enforcement, secret guards, undo checkpoints, or OS sandboxing. |
-| **6. Session Persistence & State** | `Missing` | Conversation `messages` live only in memory for one CLI invocation. No storage, continue, resume, fork, or export. |
-| **7. Extensibility & Configuration** | `Partial` | `.claude/skills/<name>/SKILL.md` discovery with YAML frontmatter (`name`, `description`, `arguments`, `context: fork`), leading slash-command parsing, and synchronous forked subagents ([`src/the_harness/skills/skill.py`](../src/the_harness/skills/skill.py), [`src/the_harness/prompt/parser.py`](../src/the_harness/prompt/parser.py), [`src/the_harness/utils/skill_utils.py`](../src/the_harness/utils/skill_utils.py)). No layered config, general `Subagent` tool, MCP client, or hooks. |
-| **8. Verification, Observability & Quality** | `Partial` | Unit tests exist under [`tests/`](../tests/), but no `/diff` viewer, structured debug logging, or streaming/provider replay tests. |
+| **1. Interactive TUI & CLI Ergonomics** | `Implemented` / `Partial` | Textual TUI ([`src/the_harness/tui/`](../src/the_harness/tui/)) with live Markdown streaming, collapsible reasoning, `ToolCard` diffs/spinners, status bar, `Esc`/`Ctrl+C` cancellation, and slash-command autocomplete (`/clear`, `/cost`, `/diff`, `/exit`, `/model`, `/reasoning`, skills). Upgraded headless `th -p` ([`src/the_harness/headless.py`](../src/the_harness/headless.py)) with stdin piping, `text`/`json`/`stream-json`, `--max-turns`, `--max-budget-usd`, and deterministic exit codes. Missing composer history, `@file` picker, `!command` shell, mid-turn queuing, and multimodal images. |
+| **2. Agent Loop, Providers & Model Runtime** | `Partial` | Async streaming `AgentLoop` ([`src/the_harness/runtime/`](../src/the_harness/runtime/)) with tool-call chunk reassembly, reasoning normalization, `RetryPolicy` backoff+jitter, error normalization, `stream_options.include_usage` with HTTP `400` fallback, local token estimation fallback, USD cost tracking, `/cost` breakdown, `/model` switcher ([`src/the_harness/config/switching.py`](../src/the_harness/config/switching.py)), and reasoning-effort control (`off`/`low`/`medium`/`high`, `/reasoning`, `Ctrl+T` in [`src/the_harness/runtime/reasoning.py`](../src/the_harness/runtime/reasoning.py)). Built-in profiles for `openrouter`, `openai`, `gemini`, `ollama` plus custom TOML/`--base-url`. Missing built-in profiles for vLLM/LM Studio/DeepSeek/Fireworks/Groq, parallel read-only tool calls, prompt caching hints, interactive max-turns/`finish_reason="length"` continue prompts, doom-loop detection, and CLI agent backends (`claude`, `agy`). |
+| **3. Core Coding Toolset** | `Implemented` / `Partial` | Full `Read` (line-numbered, paginated, binary detection, dir listing, snapshots; no vision image handling), `Write` (stale-read guard, permissions, unified diff, LSP notify), `Edit` (unique search/replace, `replace_all`, CRLF, stale-read guard, unified diff), `Glob` (`rg` + Python fallback, mtime-sorted, `.gitignore`), `Grep` (`rg` + Python fallback, modes, context), and streaming `Bash` (`cwd`, configurable timeout, temp spill files) in [`src/the_harness/tools/`](../src/the_harness/tools/). `LSP` still uses `CODECRAFTERS_LSP_URL`. Missing background shell tasks, `Todo` tool, and `WebFetch`/`WebSearch`. |
+| **4. Context Engineering & Memory** | `Partial` | Static-first dynamic system prompt ([`src/the_harness/prompt/builder.py`](../src/the_harness/prompt/builder.py)) with OS/shell/cwd/git status and hierarchical `AGENTS.md`/`CLAUDE.md` discovery ([`src/the_harness/prompt/instructions.py`](../src/the_harness/prompt/instructions.py)). Status bar displays `tokens/window (%)`. Configurable `context_safety_reserve`, local token estimation fallback, and automatic stale-tool-output pruning are implemented in [`src/the_harness/runtime/context_budget.py`](../src/the_harness/runtime/context_budget.py). Missing `/compact`/auto-compact and `@file[:line-range]` mentions. |
+| **5. Safety, Permissions & Sandboxing** | `Partial` | `PermissionPolicy` ([`src/the_harness/runtime/permissions.py`](../src/the_harness/runtime/permissions.py)) with risk tiers, 4 modes (`plan`, `ask`, `auto_edit`, `full_auto`) cycled via `Shift+Tab`, inline `ApprovalPrompt` with diff/new-file previews and deny feedback, workspace boundaries, sensitive file guards (`.env*`, `*.pem`, `*.key`, `~/.ssh`), and secret redaction in logs/errors. Missing TUI tool-output redaction, declarative allow/deny rules, checkpoints/`/undo`, and OS-level sandboxing. |
+| **6. Session Persistence & State** | `Partial` | In-memory `Session` domain model with `to_dict()`/`from_dict()` serialization and OpenAI projection ([`src/the_harness/session/`](../src/the_harness/session/)), plus workspace-keyed append-only JSONL persistence and atomic `index.json` ([`src/the_harness/session/storage.py`](../src/the_harness/session/storage.py)). Missing `th -c`/`-r`, `/resume`, `/fork`, `/rewind`, and `/export`. |
+| **7. Extensibility & Configuration** | `Partial` | Layered TOML config ([`src/the_harness/config/`](../src/the_harness/config/)) with precedence CLI > env > `.harness/config.toml` > `~/.config/the-harness/config.toml` > defaults and embedded-secret rejection. `.claude/skills/<name>/SKILL.md` loader ([`src/the_harness/skills/loader.py`](../src/the_harness/skills/loader.py)) with async forked subagents and TUI slash autocomplete. Missing `.agents/skills`/global skills, `allowed-tools`/`model` frontmatter, standalone `Subagent` tool, MCP client, and lifecycle hooks. |
+| **8. Verification, Observability & Quality** | `Partial` | Offline unit tests under [`tests/`](../tests/) covering tools, streaming, retries, pricing, headless CLI, config, permissions, prompts, logging, sessions, and TUI, plus live LLM evals under [`evals/`](../evals/). Redacted logging with `--verbose`, `--debug`, `--log-file` ([`src/the_harness/logging.py`](../src/the_harness/logging.py)) and in-TUI `/diff` review ([`src/the_harness/tui/session_diff.py`](../src/the_harness/tui/session_diff.py)). Missing structured JSONL API payload/timing logs. |
 
-> **Alignment with [`README.md`](../README.md):** The six existing milestones (*Multi-Turn Loops & CLI Ergonomics*, *Tools*, *Context Management*, *Safety & Permissions*, *Persistence*, *Verification*) map cleanly onto Pillars 1–8 below, with Provider Runtime and Extensibility separated out for clearer product ownership.
+> **Alignment with [`README.md`](../README.md) & [`REFERENCE.md`](REFERENCE.md):** The six existing milestones (*Multi-Turn Loops & CLI Ergonomics*, *Tools*, *Context Management*, *Safety & Permissions*, *Persistence*, *Verification*) map cleanly onto Pillars 1–8 below, with Provider Runtime and Extensibility separated out for clearer product ownership. For the living, code-verified record of currently implemented user-facing behavior, see [`REFERENCE.md`](REFERENCE.md).
 
 ---
 
@@ -50,12 +50,12 @@
 
 | Priority | Feature | Status | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `P0` | **Interactive Multi-Turn TUI** | `Missing` | Launching `th` with no `-p` opens a persistent terminal UI with: (1) scrollable conversation pane, (2) sticky multi-line input composer, (3) live status bar showing active model, provider, `cwd`, git branch, context usage (`tokens` / `%`), estimated session cost, and permission mode. |
-| `P0` | **Streaming Output & Rich Rendering** | `Missing` | Assistant text streams token-by-token (`stream=True`) with live Markdown rendering and syntax-highlighted code blocks. Reasoning/thinking tokens render in a distinct, collapsible block instead of polluting final prose. |
-| `P0` | **Structured Tool Execution Display** | `Missing` | Each tool call displays a compact header (tool name + target path or command), a live running indicator/elapsed time, colored unified diffs for file writes/edits, and collapsible output blocks for long results. |
-| `P0` | **Graceful Cancellation (`Esc` / `Ctrl+C`)** | `Missing` | Pressing `Esc` or `Ctrl+C` mid-turn cancels the active HTTP stream and terminates any running subprocess cleanly, leaving the conversation valid for the next prompt. Double `Ctrl+C` exits the app without tracebacks or orphaned child processes. |
-| `P0` | **Headless / Non-Interactive & Piped Mode** | `Partial` | Upgrade `th -p` ([`src/the_harness/__init__.py`](../src/the_harness/__init__.py)) to accept stdin piping (`cat diff.txt \| th -p "review"`), `--output-format text\|json\|stream-json`, `--max-turns`, `--max-budget-usd`, and deterministic non-zero exit codes on API/tool/budget failure for CI and shell automation. |
-| `P1` | **Composer Ergonomics** | `Missing` | Multi-line editing (`Shift+Enter`/`Alt+Enter`), persistent prompt history (up/down arrows across sessions), slash-command autocomplete (`/help`, `/clear`, `/compact`, `/model`, `/resume`, `/diff`, `/undo`, `/cost`, `/exit`), `@file` fuzzy path picker, and `!command` inline shell execution (optionally attaching output to context). |
+| `P0` | **Interactive Multi-Turn TUI** | `Implemented` | Launching `th` with no `-p` opens a persistent terminal UI with: (1) scrollable conversation pane, (2) sticky multi-line input composer, (3) live status bar showing active model, provider, `cwd`, git branch, context usage (`tokens` / `%`), estimated session cost, and permission mode. |
+| `P0` | **Streaming Output & Rich Rendering** | `Implemented` | Assistant text streams token-by-token (`stream=True`) with live Markdown rendering and syntax-highlighted code blocks. Reasoning/thinking tokens render in a distinct, collapsible block instead of polluting final prose. |
+| `P0` | **Structured Tool Execution Display** | `Implemented` | Each tool call displays a compact header (tool name + target path or command), a live running indicator/elapsed time, colored unified diffs for file writes/edits, and collapsible output blocks for long results. |
+| `P0` | **Graceful Cancellation (`Esc` / `Ctrl+C`)** | `Implemented` | Pressing `Esc` or `Ctrl+C` mid-turn cancels the active HTTP stream and terminates any running subprocess cleanly, leaving the conversation valid for the next prompt. Double `Ctrl+C` exits the app without tracebacks or orphaned child processes. |
+| `P0` | **Headless / Non-Interactive & Piped Mode** | `Implemented` | Upgrade `th -p` ([`src/the_harness/__init__.py`](../src/the_harness/__init__.py), [`src/the_harness/headless.py`](../src/the_harness/headless.py)) to accept stdin piping (`cat diff.txt \| th -p "review"`), `--output-format text\|json\|stream-json`, `--max-turns`, `--max-budget-usd`, and deterministic non-zero exit codes on API/tool/budget failure for CI and shell automation. |
+| `P1` | **Composer Ergonomics** | `Partial` | Multi-line editing (`Shift+Enter`/`Alt+Enter`/`Ctrl+J`) and slash-command autocomplete (`/clear`, `/cost`, `/diff`, `/exit`, `/model`, `/reasoning`, discovered skills) are implemented in [`src/the_harness/tui/composer.py`](../src/the_harness/tui/composer.py) and [`src/the_harness/tui/autocomplete.py`](../src/the_harness/tui/autocomplete.py). Still missing persistent prompt history (up/down arrows across sessions), remaining slash commands (`/help`, `/compact`, `/resume`, `/undo`), `@file` fuzzy path picker, and `!command` inline shell execution. |
 | `P1` | **Prompt Queuing / Mid-Turn Steering** | `Missing` | Users can type and queue a follow-up prompt or steering correction while the agent is mid-turn, injected at the next safe turn boundary (parity with `pi`, `claude`, `opencode`). |
 | `P2` | **Image / Multimodal Input** | `Missing` | Attach local image paths or pasted clipboard images as base64 image content blocks when the active model declares vision support; show a clear warning if the model is text-only. |
 
@@ -63,17 +63,18 @@
 
 ## 3. Pillar 2: Agent Loop, Providers & Model Runtime
 
-**User Value:** Reliable, cost-transparent agent execution across any API-key-backed OpenAI-compatible provider—local or hosted—without brittle hangs or surprise bills.
+**User Value:** Reliable, cost-transparent agent execution across any API-key-backed OpenAI-compatible provider (local or hosted) or subscription-backed local CLI agent runtime (`claude`, `agy`)—without brittle hangs, OAuth token scraping, or surprise bills.
 
 | Priority | Feature | Status | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `P0` | **Multi-Provider OpenAI-Compatible Registry** | `Partial` | Currently hardcoded to OpenRouter env vars in [`src/the_harness/app.py`](../src/the_harness/app.py). Replace with named provider profiles (OpenRouter, OpenAI, Gemini OpenAI-compat, Ollama, vLLM, LM Studio, DeepSeek, Fireworks, Groq, custom `base_url`) mapped to env-var API keys, plus per-model metadata: context window size, tool-calling flag, vision flag, reasoning support, and input/output/cache pricing. |
-| `P0` | **Resilient Turn Loop & Retries** | `Partial` | Basic loop and invalid-JSON handling exist ([`src/the_harness/app.py`](../src/the_harness/app.py)). Add exponential backoff with jitter on `429`, `5xx`, and transient network/timeout errors; surface tool schema/argument errors back to the model so it can self-correct; handle empty `choices` and `finish_reason="length"` gracefully (offer continuation instead of dropping content). |
-| `P0` | **Token Usage & Cost Accounting** | `Missing` | Capture per-turn and cumulative input, output, and cached token counts (via `stream_options={"include_usage": True}` with safe fallback when unsupported). Compute estimated USD cost from model metadata and display in the status bar and `/cost`. |
-| `P0` | **Runtime Model & Reasoning Controls** | `Missing` | Support CLI `--model` / `--provider` flags and an in-session `/model` switcher that preserves conversation history. Expose a reasoning-effort toggle (`off` / `low` / `medium` / `high`) mapped to `reasoning_effort` or provider-specific `extra_body`. |
-| `P1` | **Parallel Safe Tool Execution** | `Missing` | Currently strictly sequential in `run_agent()`. When the model emits multiple tool calls in a single turn, run concurrent read-only calls (`Read`, `Glob`, `Grep`, `LSP`) in parallel while serializing mutating calls (`Edit`, `Write`, `Bash`) and preserving tool-call response order. |
+| `P0` | **Multi-Provider OpenAI-Compatible Registry** | `Partial` | Named `ProviderProfile` and `ModelSpec` registry implemented in [`src/the_harness/config/`](../src/the_harness/config/) with built-in defaults for `openrouter`, `openai`, `gemini`, and `ollama`, TOML-defined custom providers/models, env-var API keys, context window, tool/vision/reasoning flags, and input/output/cache pricing. Still missing built-in default profiles for vLLM, LM Studio, DeepSeek, Fireworks, and Groq (and broader default model metadata). |
+| `P0` | **Resilient Turn Loop & Retries** | `Partial` | Exponential backoff with jitter and `Retry-After` on `429`, `5xx`, and transient network/timeout errors ([`src/the_harness/runtime/retry.py`](../src/the_harness/runtime/retry.py), [`src/the_harness/runtime/errors.py`](../src/the_harness/runtime/errors.py)); tool schema/argument errors returned to the model; empty `choices` handled cleanly; `finish_reason="length"` preserves content and emits a truncation notice. Still missing interactive/automatic continuation prompt on `finish_reason="length"`. |
+| `P0` | **Token Usage & Cost Accounting** | `Implemented` | Captures per-turn and cumulative input, output, and cached token counts via `stream_options={"include_usage": True}` with HTTP `400` fallback ([`src/the_harness/runtime/loop.py`](../src/the_harness/runtime/loop.py), [`src/the_harness/runtime/pricing.py`](../src/the_harness/runtime/pricing.py)), plus local token estimation fallback when usage is omitted ([`src/the_harness/runtime/context_budget.py`](../src/the_harness/runtime/context_budget.py)). Computes estimated USD cost and displays it in the status bar, `/cost` breakdown, and headless JSON/verbose summaries. |
+| `P0` | **Runtime Model & Reasoning Controls** | `Implemented` | CLI `--model`, `--provider`, and `--base-url` flags ([`src/the_harness/__init__.py`](../src/the_harness/__init__.py)), in-session `/model` switcher ([`src/the_harness/config/switching.py`](../src/the_harness/config/switching.py), [`src/the_harness/tui/commands.py`](../src/the_harness/tui/commands.py)), and reasoning-effort control (`off` / `low` / `medium` / `high` via `/reasoning` and `Ctrl+T`, mapped to `reasoning_effort` or OpenRouter `extra_body` in [`src/the_harness/runtime/reasoning.py`](../src/the_harness/runtime/reasoning.py)). |
+| `P1` | **Parallel Safe Tool Execution** | `Missing` | Currently strictly sequential in `AgentLoop._run_tool_calls()`. When the model emits multiple tool calls in a single turn, run concurrent read-only calls (`Read`, `Glob`, `Grep`, `LSP`) in parallel while serializing mutating calls (`Edit`, `Write`, `Bash`) and preserving tool-call response order. |
 | `P1` | **Prompt Caching Support** | `Missing` | Emit provider-compatible cache control hints where supported (e.g., Anthropic-via-OpenRouter cache breakpoints on system prompts and stable history prefixes) and report cache hit ratio in usage telemetry. |
-| `P1` | **Loop & Doom-Loop Safeguards** | `Partial` | Replace hardcoded `max_turns=30` returning `None` with a configurable turn limit that pauses with an interactive *Continue?* prompt in TUI mode. Detect repeated identical failing tool calls (e.g., 3 consecutive identical errors) and pause for user guidance. |
+| `P1` | **Loop & Doom-Loop Safeguards** | `Partial` | Configurable `--max-turns` emits `TurnError(cause="max_turns")` with exit code `3` instead of returning `None`. Still missing an interactive *Continue?* prompt in TUI mode and doom-loop detection for repeated identical failing tool calls. |
+| `P1` | **CLI Agent Backends (`claude`, `agy`)** | `Missing` | Extensible `AgentBackend` runtime interface alongside `AgentLoop` yielding the same typed `AgentEvent` stream to TUI and headless CLI (allowing future runtimes such as `codex` or generic ACP agents to plug in cleanly). Selected via unified `--provider` / `[providers.<name>]` transport discriminator (`openai_compat` \| `claude_cli` \| `agy_acp`) with built-in `claude` and `agy` profiles (`requires_api_key = false`, optional custom binary `command` / extra `args`). Delegated runtime via native zero-SDK subprocess adapters: `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio --verbose` and `agy acp` (JSON-RPC 2.0 over stdio). Bridge `PermissionMode` (`plan`, `ask`, `auto_edit`, `full_auto`) and approval callbacks (`can_use_tool` / `session/request_permission`) through `PermissionPolicy` and inline `ApprovalPrompt` (fail-closed in headless unless `full_auto`; document trust boundary for CLI-internal auto-allowed tools). Strip conflicting metered API-key env vars by default (e.g., `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` for `claude`) with explicit `inherit_api_key_env = true` opt-in, and run binary/auth preflight checks with actionable login hints (`claude auth login`, `agy login`). Maintain one persistent stdio subprocess per TUI session, persist native CLI `session_id`/`conversation_id` in `Session` metadata for `th -c`/`th -r`/`/resume`, require `/clear` or `/fork` when switching between API-key and CLI-agent backends, show subscription/quota/token info in the status bar instead of USD cost, and warn/skip `--max-budget-usd`. |
 
 ---
 
@@ -83,12 +84,12 @@
 
 | Priority | Feature | Status | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `P0` | **`Edit` (Surgical Patching)** | `Missing` | *Critical gap.* Targeted search-and-replace (`file_path`, `old_string`, `new_string`, optional `replace_all`) enforcing unique match when `replace_all=false` and returning actionable mismatch errors, **or** unified-diff `apply_patch` mode. Must return a unified diff of the change and notify LSP if active. |
-| `P0` | **`Read` (Upgraded)** | `Partial` | [`src/the_harness/tools/read.py`](../src/the_harness/tools/read.py) reads raw bytes capped at `MAX_READ_BYTES = 1_000_000` and `MAX_OUTPUT_CHARS = 20_000` ([`src/the_harness/utils/string_utils.py`](../src/the_harness/utils/string_utils.py)). Add 1-based line numbers, `offset` and `limit` pagination, binary file detection (skip dumping garbage), image handling for vision models, and directory listing fallback. |
-| `P0` | **`Write` (Upgraded)** | `Partial` | [`src/the_harness/tools/write.py`](../src/the_harness/tools/write.py) creates parent directories and notifies LSP, but overwrites unconditionally. Add stale-read protection (reject/warn if file changed on disk since last `Read`), emit a unified diff against previous contents, and preserve file permissions. |
-| `P0` | **`Glob` (Fast File Discovery)** | `Missing` | *Critical gap.* Match glob patterns relative to `cwd` or explicit `path`, sorted by modification time (newest first), respecting `.gitignore` and excluding noisy dirs (`.git`, `node_modules`, `.venv`, `__pycache__`) with capped result counts. |
-| `P0` | **`Grep` (Fast Content Search)** | `Missing` | *Critical gap.* Regex/literal search backed by `ripgrep` (`rg`) with a pure-Python fallback when `rg` is absent. Support `path`, `glob`, `type`, context lines (`-C`), `files_with_matches` / `count` / `content` modes, case sensitivity toggle, and bounded output. |
-| `P0` | **`Bash` (Upgraded Shell Tool)** | `Partial` | [`src/the_harness/tools/bash.py`](../src/the_harness/tools/bash.py) already uses `start_new_session=True`, 60s timeout, process-group `SIGKILL`, and head+tail truncation. Upgrade with: live stdout/stderr streaming to TUI, working-directory continuity (or explicit `cwd` parameter), configurable timeout, and spilling truncated output to a temp file whose path is returned so the model can inspect the full log. |
+| `P0` | **`Edit` (Surgical Patching)** | `Implemented` | Targeted search-and-replace ([`src/the_harness/tools/edit.py`](../src/the_harness/tools/edit.py)) with `file_path`, `old_string`, `new_string`, optional `replace_all`, unique-match enforcement, actionable mismatch/ambiguity errors, CRLF preservation, stale-read guard, permission preservation, unified diff output, and LSP notification. |
+| `P0` | **`Read` (Upgraded)** | `Partial` | [`src/the_harness/tools/read.py`](../src/the_harness/tools/read.py) supports 1-based line numbers, `offset`/`limit` pagination, binary file detection, directory listing fallback, line truncation, and SHA-256 snapshot tracking. Still missing image handling for vision models. |
+| `P0` | **`Write` (Upgraded)** | `Implemented` | [`src/the_harness/tools/write.py`](../src/the_harness/tools/write.py) creates parent directories, notifies LSP, enforces stale-read protection (rejects overwriting unread or externally modified files), emits a unified diff against previous contents, preserves file permissions, and writes atomically. |
+| `P0` | **`Glob` (Fast File Discovery)** | `Implemented` | [`src/the_harness/tools/glob.py`](../src/the_harness/tools/glob.py) matches glob patterns relative to `cwd` or explicit `path`, sorted newest mtime first, using `rg --files` with pure-Python fallback, respecting `.gitignore`, skipping noisy dirs (`.git`, `node_modules`, `.venv`, `__pycache__`), and capping results. |
+| `P0` | **`Grep` (Fast Content Search)** | `Implemented` | [`src/the_harness/tools/grep.py`](../src/the_harness/tools/grep.py) performs regex/literal search backed by `ripgrep` (`rg`) with a pure-Python fallback, supporting `path`, `glob`, `type`, `context`, `files_with_matches` / `count` / `content` modes, case sensitivity toggle, and bounded output. |
+| `P0` | **`Bash` (Upgraded Shell Tool)** | `Implemented` | [`src/the_harness/tools/bash.py`](../src/the_harness/tools/bash.py) uses `start_new_session=True`, process-group `SIGKILL`, live async stdout/stderr streaming via `ToolOutputDelta`, explicit `cwd` parameter, configurable timeout (default 60s, max 600s), and spilling truncated output to a temp file (`the-harness-bash-*.log`) whose path is returned and allow-listed for `Read`. |
 | `P1` | **Background Shell Tasks** | `Missing` | Start long-running commands (dev servers, watchers, large test suites) asynchronously without blocking the agent loop; expose tools/commands to list status, read incremental logs, and terminate by task ID. |
 | `P1` | **`Todo` / Plan State Tool** | `Missing` | Structured in-session task checklist tool (`pending` / `in_progress` / `done`) rendered live in the TUI and preserved verbatim across conversation compaction. |
 | `P1` | **`LSP` (Standard Stdio Servers)** | `Partial` | [`src/the_harness/tools/lsp.py`](../src/the_harness/tools/lsp.py) and [`src/the_harness/lsp/lsp_client.py`](../src/the_harness/lsp/lsp_client.py) support `goToDefinition`, `findReferences`, and passive `<new-diagnostics>` injection, but require the `CODECRAFTERS_LSP_URL` HTTP adapter. Generalize to spawn/manage standard local stdio JSON-RPC LSP servers (`pyright`, `typescript-language-server`, `rust-analyzer`, `gopls`), add `hover` and `documentSymbol`, and gracefully disable when no server binary is installed. |
@@ -102,9 +103,9 @@
 
 | Priority | Feature | Status | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `P0` | **Dynamic System Prompt** | `Missing` | Assemble the system prompt at session start (and update dynamic sections cleanly) with OS, shell, `cwd`, git branch/clean-status summary, available tools, concise coding discipline, and safety/verification instructions. Keep the static prefix stable for prompt caching. |
-| `P0` | **Instruction File Discovery (`AGENTS.md` / `CLAUDE.md`)** | `Missing` | Hierarchically discover and inject user-global (`~/.config/the-harness/AGENTS.md`) and project/nested subdirectory `AGENTS.md` files (with `CLAUDE.md` compatibility fallback). Note: [`AGENTS.md`](../AGENTS.md) already exists in this repo and is currently ignored by the agent loop. |
-| `P0` | **Context Budget Tracking & Pruning** | `Missing` | Track live token utilization against the active model's context window (with a configurable safety reserve). Before hitting the compaction threshold, automatically prune/stub bulky outputs from stale tool calls (e.g., old full-file reads or test logs) while keeping recent turns intact. |
+| `P0` | **Dynamic System Prompt** | `Implemented` | Assembled at session start ([`src/the_harness/prompt/builder.py`](../src/the_harness/prompt/builder.py), [`src/the_harness/prompt/environment.py`](../src/the_harness/prompt/environment.py)) with OS, shell, workspace root, git branch/clean-dirty status, registered tools and guidance, coding discipline, and verification instructions, keeping a deterministic static prefix first for prompt caching. |
+| `P0` | **Instruction File Discovery (`AGENTS.md` / `CLAUDE.md`)** | `Implemented` | Hierarchically discovers and injects user-global (`~/.config/the-harness/AGENTS.md` or `CLAUDE.md`) and `git_root`-to-`workspace_root` `AGENTS.md`/`CLAUDE.md` files with outermost-to-innermost precedence, deduplication, and size caps ([`src/the_harness/prompt/instructions.py`](../src/the_harness/prompt/instructions.py)). Nested subdirectories below `workspace_root` are not yet loaded dynamically on file access. |
+| `P0` | **Context Budget Tracking & Pruning** | `Implemented` | Live token utilization against the active model's `context_window` is tracked and displayed in the TUI status bar (`ctx:tokens/window (%)`). Configurable `context_safety_reserve`, local token estimation fallback, and automatic pruning/stubbing of bulky stale tool outputs are implemented in [`src/the_harness/runtime/context_budget.py`](../src/the_harness/runtime/context_budget.py). |
 | `P0` | **Conversation Compaction (`/compact` + Auto-Compact)** | `Missing` | Support manual `/compact [focus]` and automatic compaction near context limit (e.g., ~85–90% capacity). Summarization must preserve: active user goal, architectural decisions, modified/inspected file paths, verification status, and active todo items. Keep the raw pre-compaction transcript in session storage. |
 | `P1` | **Explicit `@file` & Line-Range Mentions** | `Missing` | Deterministically resolve `@path/to/file` and `@path/to/file:10-80` in user prompts and attach their contents as structured context blocks with line numbers (respecting secret guardrails and size limits). |
 
@@ -116,9 +117,9 @@
 
 | Priority | Feature | Status | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `P0` | **Interactive Approval Prompts** | `Missing` | Risk-tier every tool call: read-only operations (`Read`, `Glob`, `Grep`, `LSP`) auto-allow inside workspace; mutating/executing calls (`Edit`, `Write`, `Bash`) prompt with **Allow once**, **Allow for session**, and **Deny (with optional feedback returned to model)**. |
-| `P0` | **Permission Modes** | `Missing` | Cycle modes rapidly (e.g., `Shift+Tab`) and display active mode in the status bar: **Plan / Read-Only** (no writes/mutating commands), **Default (Ask)**, **Auto-Edit** (auto-approve workspace file edits, prompt on bash), and **Full-Auto / YOLO** (explicit CLI flag only, never default). |
-| `P0` | **Workspace Boundary & Secret Guardrails** | `Missing` | Confine file writes/edits to the workspace root by default (prompting for external paths). Guard sensitive files (`.env*`, `*.pem`, `*.key`, `~/.ssh`, credential stores) from accidental reads/writes and ensure secret values are redacted from TUI output and logs. |
+| `P0` | **Interactive Approval Prompts** | `Implemented` | Every tool call is risk-tiered (`read_only`, `write`, `execute`): workspace read-only calls auto-allow; mutating/executing calls prompt inline ([`src/the_harness/tui/approval.py`](../src/the_harness/tui/approval.py), [`src/the_harness/tui/approval_preview.py`](../src/the_harness/tui/approval_preview.py)) with pre-approval diff/new-file preview and **Allow once**, **Allow for session**, and **Deny (with optional feedback returned to model)**. Headless mode fails closed without a handler. |
+| `P0` | **Permission Modes** | `Implemented` | `PermissionMode` (`plan`, `ask`, `auto_edit`, `full_auto`) cycled via `Shift+Tab`, displayed in the status bar, and configurable via `--permission-mode` (defaults to `ask`). |
+| `P0` | **Workspace Boundary & Secret Guardrails** | `Partial` | External paths prompt (or deny in Plan mode; session Bash spill files are exempt for `Read`). Sensitive files (`.env`, `.env.*` except example/sample/template, `*.pem`, `*.key`, `~/.ssh/*`) require explicit per-call approval (no session grants) and redact approval previews ([`src/the_harness/runtime/guardrails.py`](../src/the_harness/runtime/guardrails.py)). Secrets are redacted in logs and API errors. Still missing broader credential-store guards and secret redaction on arbitrary rendered TUI tool output. |
 | `P1` | **Declarative Allow / Deny Rules** | `Missing` | Support glob and command-prefix allow/deny lists in both global and project config (e.g., auto-allow `pytest`, `ruff`, `git status`, `git diff`; hard-deny `rm -rf /`, `git push --force`). Deny rules always override allow rules and permission modes. |
 | `P1` | **Checkpoints & `/undo` (File + Turn Rollback)** | `Missing` | Snapshot touched files before each mutating turn (e.g., lightweight shadow git index or content-addressed per-turn backups) so `/undo` cleanly reverts the last turn's edits without clobbering the user's own git history. |
 | `P1` | **OS-Level Command Sandboxing** | `Missing` | Optional native wrapper (`sandbox-exec` on macOS, `bubblewrap` on Linux) for `Bash` restricting filesystem writes to workspace + `/tmp` and disabling network by default, with explicit per-command escalation prompt when needed. |
@@ -131,7 +132,7 @@
 
 | Priority | Feature | Status | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `P0` | **Local Session Storage** | `Missing` | Persist sessions under `~/.local/share/the-harness/sessions/` (append-only JSONL or SQLite) keyed by canonical workspace path. Store messages, tool calls/results, model/provider metadata, timestamps, compaction markers, and cumulative token/cost totals. |
+| `P0` | **Local Session Storage** | `Implemented` | Crash-safe, workspace-keyed local persistence under `~/.local/share/the-harness/sessions/<sha256(canonical_workspace_root)>/` using append-only JSONL transcripts and an atomic `index.json` ([`src/the_harness/session/storage.py`](../src/the_harness/session/storage.py), `delta.py`, `index.py`, `transcript.py`). Preserves uncompacted raw history via compaction view records. |
 | `P0` | **Continue, Resume & List** | `Missing` | Support `th -c` / `--continue` (reopen latest session for `cwd`), `th -r` / `--resume` (interactive picker showing title/first prompt, updated time, turn count, and cost), and `/resume` inside an active TUI session. |
 | `P1` | **Session Forking & Rewind** | `Missing` | `/fork` clones the current conversation (or an earlier turn) into a new session ID without mutating the original. `/rewind` steps back to a prior user turn, optionally rolling back file checkpoints to match. |
 | `P2` | **Transcript Export** | `Missing` | `/export [md\|json] [path]` exports a clean, shareable transcript (with secret redaction) for bug reports, code reviews, or personal notes. |
@@ -144,9 +145,9 @@
 
 | Priority | Feature | Status | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `P0` | **Layered Configuration System** | `Missing` | Predictable config precedence: **CLI flags > env vars > project config (`.harness/config.toml`) > global config (`~/.config/the-harness/config.toml`) > defaults**. API keys are read strictly from environment / `.env`—never written to or echoed from config files. |
-| `P1` | **Skills & Custom Slash Commands (Upgraded)** | `Partial` | Extend existing `.claude/skills` loader ([`src/the_harness/utils/skill_utils.py`](../src/the_harness/utils/skill_utils.py)) to also scan `.agents/skills` and user-global skills (`~/.config/the-harness/skills/`). Add optional `allowed-tools` and `model` frontmatter overrides, plus live TUI slash-command autocomplete. |
-| `P1` | **General-Purpose `Subagent` Tool** | `Partial` | Forked execution already works inside `Skill._run_subagent()` ([`src/the_harness/skills/skill.py`](../src/the_harness/skills/skill.py)). Generalize into a first-class `Subagent` / `Task` tool supporting an explicit task prompt, isolated message history, optional read-only tool allowlist, and cheaper/faster model profile override. |
+| `P0` | **Layered Configuration System** | `Implemented` | Precedence implemented in [`src/the_harness/config/loader.py`](../src/the_harness/config/loader.py): **CLI flags > env vars > project config (`.harness/config.toml`) > global config (`~/.config/the-harness/config.toml`) > defaults**. Rejects embedded `api_key` fields in TOML; resolves API keys strictly from environment / `.env`. |
+| `P1` | **Skills & Custom Slash Commands (Upgraded)** | `Partial` | `.claude/skills` loader ([`src/the_harness/skills/loader.py`](../src/the_harness/skills/loader.py)) now has live TUI slash-command autocomplete ([`src/the_harness/tui/autocomplete.py`](../src/the_harness/tui/autocomplete.py)). Still missing `.agents/skills` and user-global skills (`~/.config/the-harness/skills/`), plus `allowed-tools` and `model` frontmatter overrides. |
+| `P1` | **General-Purpose `Subagent` Tool** | `Partial` | Async forked execution works via `Harness.make_subagent_runner()` and `Skill.resolve()` ([`src/the_harness/skills/skill.py`](../src/the_harness/skills/skill.py)). Still needs generalization into a standalone `Subagent` / `Task` tool with explicit task prompt, isolated message history, optional read-only tool allowlist, and model profile override. |
 | `P1` | **MCP (Model Context Protocol) Client** | `Missing` | Connect to `stdio` and Streamable HTTP MCP servers declared in layered config. Dynamically register discovered tools into the OpenAI tool catalog with clear namespacing (`mcp__<server>__<tool>`), enforce Pillar 5 permissions, and handle server disconnects gracefully. |
 | `P2` | **Lifecycle Hooks** | `Missing` | Configurable shell hooks for `PreToolUse`, `PostToolUse`, `SessionStart`, and `TurnComplete` (e.g., auto-run `ruff format` after edits, custom safety gates, desktop notification when a long task completes). |
 
@@ -158,9 +159,9 @@
 
 | Priority | Feature | Status | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `P0` | **Session Diff Review (`/diff`)** | `Missing` | Running `/diff` in the TUI displays current uncommitted workspace changes (plus untracked files created during the session) as syntax-colored unified diffs with summary stats (`+added / -removed`). |
-| `P1` | **Debug Logging & API Payload Redaction** | `Missing` | `--debug` writes structured JSONL logs capturing request/response metadata, latencies, retries, finish reasons, and tool timings. `Authorization` headers, API keys, and detected secret patterns are always scrubbed. |
-| `P1` | **Deterministic Replay / Mock Test Suite** | `Partial` | [`tests/`](../tests/) covers current tools, dispatch, diagnostics, messages, slash commands, and skills. Expand with offline mock/replay tests for streaming tool-call chunk reassembly, provider quirks, `Edit` patching edge cases, compaction, and permission rule evaluation. |
+| `P0` | **Session Diff Review (`/diff`)** | `Implemented` | Running `/diff` in the TUI displays current uncommitted workspace changes (plus untracked files created during the session) as syntax-colored unified diffs with summary stats (`+added / -removed`) via [`src/the_harness/tui/session_diff.py`](../src/the_harness/tui/session_diff.py) and [`src/the_harness/tui/commands.py`](../src/the_harness/tui/commands.py). *(Per-call diff rendering also exists in [`src/the_harness/tui/diff.py`](../src/the_harness/tui/diff.py) for `Edit`/`Write` cards and approval previews.)* |
+| `P1` | **Debug Logging & API Payload Redaction** | `Partial` | `--verbose`, `--debug`, and `--log-file` with `SecretRedactionFilter` (scrubs API keys, `Bearer` tokens, and common secret patterns) are implemented in [`src/the_harness/logging.py`](../src/the_harness/logging.py). Still missing structured JSONL request/response metadata logs with latencies, finish reasons, and tool timings. |
+| `P1` | **Deterministic Replay / Mock Test Suite** | `Implemented` | Offline unit/mock tests under [`tests/`](../tests/) cover streaming tool-call chunk reassembly, provider errors/retries, pricing/usage, headless CLI, config layering, permissions/guardrails, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, diagnostics, skills, system prompt/instructions, logging, session projection, and TUI widgets/approvals/cancellation. Live LLM evals live under [`evals/`](../evals/). |
 
 ---
 
@@ -177,26 +178,55 @@ Because `the-harness` targets arbitrary OpenAI-compatible endpoints via the `ope
 
 ---
 
-## 11. Feature Parity Matrix
+## 11. CLI Agent Backend Integration Realities
+
+To let Claude Pro/Max and Google AI Pro/Ultra users run `the-harness` without extracting consumer OAuth tokens or installing vendor SDKs/Node runtimes, CLI agent backends spawn the user's already-authenticated official CLI as a delegated runtime subprocess. Implementations **must** respect these protocol, security, and lifecycle boundaries:
+
+- **Delegated runtime architecture & native wire protocols:** Introduce an extensible `AgentBackend` interface beside `AgentLoop` that yields the exact same typed `AgentEvent` stream (`TurnStart`, `TextDelta`, `ReasoningDelta`, `ToolCallStart`, `ApprovalRequired`, `ToolCallResult`, `TurnUsage`, `TurnComplete`, `TurnError`), keeping TUI rendering and headless `th -p` largely backend-agnostic. Use native zero-SDK stdio adapters:
+  - `claude_cli`: `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio --verbose` (bidirectional NDJSON with `control_request` / `control_response`).
+  - `agy_acp`: `agy acp` (official Agent Client Protocol JSON-RPC 2.0 over stdio).
+  - Future CLI or ACP-compliant agents (e.g., `codex`) plug in as additional transport adapters without changing the UI layer.
+- **Unified config, preflight checks & billing-safe env isolation:** Extend `[providers.<name>]` with a backend/transport discriminator (`openai_compat` | `claude_cli` | `agy_acp`), `requires_api_key = false`, and optional `command` / `args` overrides so `th --provider claude` and `th --provider agy` work alongside OpenAI-compatible profiles. Before starting a session, run binary discovery and login/status preflight checks emitting actionable guidance (`claude auth login`, `agy login`). Strip conflicting metered API-key environment variables by default (e.g., `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` when launching `claude` in subscription mode) so shell exports never silently flip subscription traffic onto metered API billing; offer an explicit `inherit_api_key_env = true` opt-in for users who intentionally want API billing.
+- **Permission bridging & trust boundary:** Map `the-harness`'s 4 modes (`plan`, `ask`, `auto_edit`, `full_auto`) onto each CLI's flags and approval callbacks (`claude` `can_use_tool`, `agy acp` `session/request_permission`), routing gated requests through `PermissionPolicy` (applying workspace-boundary and sensitive-file checks whenever target paths are inspectable) and the inline TUI `ApprovalPrompt`. Headless mode fails closed when approval is required unless `--permission-mode full_auto` is set. *Trust boundary:* tools the underlying CLI auto-allows internally without consulting the host cannot be intercepted by `the-harness`.
+- **Subprocess lifecycle, cancellation & session continuity:** Keep one persistent stdio subprocess per active TUI session launched with `start_new_session=True`. On `Esc` / `Ctrl+C`, send the backend's cooperative cancel/interrupt signal (e.g., ACP `session/cancel`) with bounded timeout fallback to process-group termination, leaving zero orphaned child processes on exit or crash. Persist each CLI's native `session_id` / `conversation_id` inside `the-harness`'s `Session` metadata so `th -c`, `th -r`, and `/resume` reconnect natively (`claude --resume <id>`, ACP `session/load`). Switching between API-key and CLI-agent backends requires `/clear` or `/fork` (no blind mid-thread transcript hot-swap).
+- **Offline verification & live evals:** Ship deterministic fake stdio subprocess fixtures under `tests/` covering NDJSON/JSON-RPC streaming, permission round-trips, cancellation/teardown, env-var sanitization, and missing-binary/auth errors. Keep live CLI-backend evals under `evals/` (`pytest.mark.eval`) and auto-skip them when the local binary or subscription login is absent.
+
+### Subscription Telemetry & Capability Boundaries
+
+| Surface | Ownership | Behavior with CLI Agent Backends |
+| :--- | :--- | :--- |
+| Textual TUI rendering, headless `-p` (`text`/`json`/`stream-json`, exit codes) | **Harness-Owned** | Consumes adapted `AgentEvent` streams unchanged. |
+| `Esc`/`Ctrl+C` cancellation & process teardown | **Harness-Owned** | Cooperative cancel signal with bounded process-group cleanup. |
+| Bridged `ApprovalPrompt` & `PermissionMode` | **Harness-Owned** | Intercepts host-consulted callbacks via `PermissionPolicy`; CLI-internal auto-allows bypass host. |
+| Git-based `/diff` & local session index/listing | **Harness-Owned** | Inspects workspace git state and indexes native CLI session/conversation IDs. |
+| Internal turn loop, retries & built-in tools (`Read`/`Edit`/`Write`/`Bash`/search) | **Delegated to CLI** | Executed natively inside `claude` / `agy`; `the-harness` renders streamed tool events. |
+| Context pruning, `/compact`, native `AGENTS.md`/`CLAUDE.md`, skills & MCP | **Delegated to CLI** | Managed by the underlying CLI's own context and extension mechanisms. |
+| Per-token USD cost tracking & `--max-budget-usd` | **Gracefully Degraded / N/A** | Display subscription/quota or CLI-reported token info instead of fake USD cost; warn and skip `--max-budget-usd`. |
+| Harness-local stale-read snapshots, passive LSP diagnostics & per-turn checkpoints | **Gracefully Degraded / N/A** | Not populated for delegated CLI tool calls; rely on the CLI's guards and git/`/diff`. |
+
+---
+
+## 12. Feature Parity Matrix
 
 Legend: `✓` Native / mature · `◐` Partial / basic / plugin-dependent · `✗` Absent or out of scope
 
 | Capability | `claude` | `codex` | `opencode` | `pi` | `maki` | `agy` | `the-harness` (Now) | `the-harness` (MVP Target) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Interactive streaming TUI | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✗` | `✓` (`P0`) |
-| Headless `-p` / piped JSON mode | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` | `◐` | `✓` (`P0`) |
+| Interactive streaming TUI | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` (`P0`) |
+| Headless `-p` / piped JSON mode | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` | `✓` (`P0`) |
 | Multi-provider OpenAI-compat API keys | `◐` | `◐` | `✓` | `✓` | `✓` | `◐` | `◐` | `✓` (`P0`) |
-| Cost & token usage tracking | `✓` | `✓` | `✓` | `✓` | `✓` | `◐` | `✗` | `✓` (`P0`) |
-| Surgical `Edit` / patch tool | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✗` | `✓` (`P0`) |
-| `Glob` + `Grep` (`rg`) | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✗` | `✓` (`P0`) |
-| Paginated / line-numbered `Read` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` (`P0`) |
-| Streaming `Bash` + timeout | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` (`P0`) |
-| `AGENTS.md` / `CLAUDE.md` discovery | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✗` | `✓` (`P0`) |
-| Context budget + `/compact` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✗` | `✓` (`P0`) |
-| Interactive permissions & modes | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` | `✗` | `✓` (`P0`) |
-| Session persistence (`-c` / `-r`) | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✗` | `✓` (`P0`) |
-| Layered config file (TOML) | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✗` | `✓` (`P0`) |
-| `/diff` review in TUI | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` | `✗` | `✓` (`P0`) |
+| Local CLI / subscription agent backends | `✗` | `✗` | `✓` | `✗` | `✗` | `✗` | `✗` | `✓` (`P1`) |
+| Cost & token usage tracking | `✓` | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` (`P0`) |
+| Surgical `Edit` / patch tool | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` (`P0`) |
+| `Glob` + `Grep` (`rg`) | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` (`P0`) |
+| Paginated / line-numbered `Read` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` (`P0`) |
+| Streaming `Bash` + timeout | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` (`P0`) |
+| `AGENTS.md` / `CLAUDE.md` discovery | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` (`P0`) |
+| Context budget + `/compact` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` (`P0`) |
+| Interactive permissions & modes | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` | `✓` | `✓` (`P0`) |
+| Session persistence (`-c` / `-r`) | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` (`P0`) |
+| Layered config file (TOML) | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` | `✓` (`P0`) |
+| `/diff` review in TUI | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` | `✓` | `✓` (`P0`) |
 | Prompt queuing / mid-turn steering | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` | `✗` | `✓` (`P1`) |
 | Checkpoints / `/undo` | `✓` | `◐` | `✓` | `◐` | `◐` | `✓` | `✗` | `✓` (`P1`) |
 | OS command sandbox (`sandbox-exec`/`bwrap`) | `✓` | `✓` | `✗` | `✗` | `◐` | `✓` | `✗` | `✓` (`P1`) |
@@ -211,42 +241,43 @@ Legend: `✓` Native / mature · `◐` Partial / basic / plugin-dependent · `�
 
 ---
 
-## 12. Phased MVP Delivery Roadmap
+## 13. Phased MVP Delivery Roadmap
 
 ### Phase 1 — Daily-Driver Core (`P0` Foundation)
 **Exit Criterion:** A developer can open `th` in any repo, have a multi-turn streaming conversation, inspect and patch code safely, obey `AGENTS.md`, and interrupt cleanly.
-- Streaming agent loop with tool-call chunk reassembly, retries/backoff, and token/cost accounting.
-- Layered config (`config.toml` + env API keys) + multi-provider OpenAI-compatible registry.
-- `Edit` (surgical search/replace or patch), `Glob`, `Grep` (`rg` + fallback), upgraded line-numbered/paginated `Read`, stale-read-guarded `Write`, and upgraded `Bash`.
-- Dynamic system prompt + hierarchical `AGENTS.md` / `CLAUDE.md` loading.
-- Interactive multi-turn TUI (scrollable log, sticky composer, status bar, Markdown/diff rendering, `Esc`/`Ctrl+C` cancellation) + upgraded headless `-p` flags.
-- Interactive approval prompts, permission modes (`Plan`, `Ask`, `Auto-Edit`, explicit `Full-Auto`), and workspace/secret guardrails.
+- [x] Streaming agent loop with tool-call chunk reassembly, retries/backoff, and token/cost accounting (`Partial`: no `finish_reason="length"` continuation prompt).
+- [x] Layered config (`config.toml` + env API keys) + multi-provider OpenAI-compatible registry (`Partial`: 4 built-in provider profiles; custom providers via TOML/`--base-url`).
+- [x] `Edit` (surgical search/replace), `Glob`, `Grep` (`rg` + fallback), upgraded line-numbered/paginated `Read` (`Partial`: no vision image handling), stale-read-guarded `Write`, and upgraded streaming `Bash`.
+- [x] Dynamic system prompt + hierarchical `AGENTS.md` / `CLAUDE.md` loading.
+- [x] Interactive multi-turn TUI (scrollable log, sticky composer, status bar, Markdown/diff rendering, `Esc`/`Ctrl+C` cancellation) + upgraded headless `-p` flags.
+- [x] Interactive approval prompts, permission modes (`Plan`, `Ask`, `Auto-Edit`, explicit `Full-Auto`), and workspace/secret guardrails (`Partial`: no arbitrary TUI tool-output redaction).
 
 ### Phase 2 — Context, Persistence & Safety (`P0`/`P1`)
 **Exit Criterion:** Long multi-hour tasks survive context limits, restarts, and bad turns without losing work.
-- Local session storage (JSONL/SQLite) with `th -c`, `th -r`, and `/resume`.
-- Context utilization meter, automatic stale-output pruning, and manual/auto `/compact`.
-- Per-turn file checkpoints and `/undo` rollback.
-- Declarative allow/deny command and path rules.
-- Composer ergonomics: multi-line input, history, slash-command autocomplete, `@file[:line-range]` mentions, and `!command` inline shell.
-- `/diff` viewer and `/model` runtime switcher + reasoning-effort control.
+- [ ] Local session storage (`Implemented`: append-only JSONL + atomic index) with `th -c`, `th -r`, and `/resume` remaining.
+- [ ] Context utilization meter (`Implemented` in status bar), automatic stale-output pruning (`Implemented`), and manual/auto `/compact` remaining.
+- [ ] Per-turn file checkpoints and `/undo` rollback.
+- [ ] Declarative allow/deny command and path rules.
+- [ ] Composer ergonomics: multi-line input (`Implemented`), slash-command autocomplete (`Partial`: `/clear`, `/cost`, `/diff`, `/exit`, `/model`, `/reasoning`, skills), persistent history, `@file[:line-range]` mentions, and `!command` inline shell.
+- [x] `/diff` viewer and `/model` runtime switcher + reasoning-effort control.
 
 ### Phase 3 — Ecosystem & Power-User Parity (`P1`/`P2`)
 **Exit Criterion:** Full parity with leading terminal coding harnesses for extensibility, isolation, and throughput.
-- General-purpose `Subagent` tool (generalized from forked skills) and upgraded skill discovery (`.agents/skills`, global skills, `allowed-tools`, `model`).
-- Parallel execution for read-only tool calls and doom-loop detection.
-- MCP client (`stdio` + Streamable HTTP) with dynamic namespaced tool registration.
-- Standard stdio JSON-RPC LSP integration (`pyright`, `tsserver`, `rust-analyzer`, `gopls`) replacing `CODECRAFTERS_LSP_URL`-only coupling.
-- OS-level command sandboxing (`sandbox-exec` / `bubblewrap`).
-- Background shell tasks, `Todo` tool, prompt queuing/steering, `/fork` & `/rewind`, `--debug` redacted logs, lifecycle hooks, transcript `/export`, and multimodal image input.
+- [ ] General-purpose `Subagent` tool (generalized from forked skills) and upgraded skill discovery (`.agents/skills`, global skills, `allowed-tools`, `model`).
+- [ ] Parallel execution for read-only tool calls and doom-loop detection.
+- [ ] MCP client (`stdio` + Streamable HTTP) with dynamic namespaced tool registration.
+- [ ] Standard stdio JSON-RPC LSP integration (`pyright`, `tsserver`, `rust-analyzer`, `gopls`) replacing `CODECRAFTERS_LSP_URL`-only coupling.
+- [ ] OS-level command sandboxing (`sandbox-exec` / `bubblewrap`).
+- [ ] Extensible CLI agent backend (`AgentBackend`) with unified `--provider` transport profiles (`claude_cli` via `stream-json` + `--permission-prompt-tool stdio`, `agy_acp` via `agy acp`), bridged interactive permissions, billing-safe env-var stripping, persistent subprocess lifecycle with native session ID resume, subscription telemetry, and fake-subprocess replay tests.
+- [ ] Background shell tasks, `Todo` tool, prompt queuing/steering, `/fork` & `/rewind`, `--debug` redacted JSONL logs (basic redacted `--debug` logging `Implemented`), lifecycle hooks, transcript `/export`, and multimodal image input.
 
 ---
 
-## 13. Explicit Non-Goals for MVP
+## 14. Explicit Non-Goals for MVP
 
 To protect shipping velocity and keep `the-harness` lightweight and hackable, the following are **explicitly out of scope** for MVP:
 
-- **OAuth / subscription login flows** — API keys via environment / `.env` and OpenAI-compatible endpoints only.
+- **In-harness OAuth / consumer token extraction** — `the-harness` never implements embedded OAuth login flows or scrapes/replays consumer subscription tokens against private APIs. API-key endpoints use environment / `.env` keys, and subscription-plan users (Claude Pro/Max, Google AI Pro/Ultra) are supported exclusively via Phase 3 local CLI agent backends (`claude`, `agy`) driving already-authenticated official CLIs over documented stdio protocols.
 - **IDE extensions, GUI, or web frontends** — Terminal UI and headless CLI only.
 - **Cloud session sync, hosted accounts, or telemetry** — 100% local state and zero background phone-home.
 - **Multi-agent git-worktree swarms or orchestration dashboards** — Single-session primary loop plus bounded forked `Subagent` delegation only.

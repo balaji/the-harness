@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from the_harness.config import Config, ConfigError, load_config
+from the_harness.config import Config, ConfigError, load_config, start_background_catalog_refresh
 from the_harness.harness import Harness
 from the_harness.headless import (
     EXIT_INVALID_ARGS,
@@ -82,6 +82,8 @@ def the_loop(  # noqa: PLR0913
         return None
 
     _warn_if_unpriced_budget(resolved_config, resolved_budget)
+    if config is None and isinstance(resolved_config, Config):
+        start_background_catalog_refresh(resolved_config)
     active_policy = _resolve_permission_policy(args, permission_policy)
     harness = Harness(
         config=resolved_config,
@@ -136,6 +138,8 @@ def run_tui(  # noqa: PLR0913
         write_stderr_line(f"Error: Unable to open log file '{log_file}': {exc}")
         raise SystemExit(EXIT_INVALID_ARGS) from exc
     resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
+    if config is None and isinstance(resolved_config, Config):
+        start_background_catalog_refresh(resolved_config)
     active_policy = _resolve_permission_policy(args, permission_policy)
     harness = Harness(
         config=resolved_config,
@@ -208,10 +212,7 @@ def subagent_messages(
 def _warn_if_unpriced_budget(config: Config, max_budget_usd: float | None) -> None:
     if max_budget_usd is None:
         return
-    try:
-        model_spec = config.active_model_spec()
-    except ConfigError:
-        model_spec = None
+    model_spec = config.active_model_spec()
     if not is_model_priced(model_spec):
         write_stderr_line(
             f"Warning: --max-budget-usd is set, but model '{config.model}' has no pricing "

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -221,3 +222,35 @@ def test_reasoning_effort_in_harness_and_tui(
             assert "OFF_OK" in assistants[1].text
 
     asyncio.run(_run_tui())
+
+
+def test_unlisted_model_fallback_runs_and_reports_unpriced_usage(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify an unlisted model falls back cleanly to unpriced defaults during a live run."""
+    unlisted_config = replace(eval_config, models={})
+    spec = unlisted_config.active_model_spec()
+    assert spec.is_fallback is True
+    assert spec.context_window == 0
+
+    token_file = tmp_path / "code.txt"
+    token_file.write_text("TOKEN=AMBER-5428\n", encoding="utf-8")
+    before = snapshot_workspace(tmp_path)
+
+    run = run_eval(
+        prompt="Find and report the exact value of TOKEN in code.txt without editing any files.",
+        workspace_root=tmp_path,
+        config=unlisted_config,
+        enable_skills=False,
+    )
+
+    assert run.error is None, run.summary()
+    assert run.final_content is not None, run.summary()
+    assert "AMBER-5428" in run.final_content, run.summary()
+    assert run.tool_calls, run.summary()
+    assert any(call.name in {"Read", "Grep", "Bash"} for call in run.tool_calls), run.summary()
+    assert snapshot_workspace(tmp_path) == before
+    assert run.usage.input_tokens > 0
+    assert run.usage.output_tokens > 0
+    assert run.usage.estimated_cost is None

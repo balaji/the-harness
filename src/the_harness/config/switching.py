@@ -37,7 +37,9 @@ def list_configured_models(
 ) -> list[ConfiguredModel]:
     """Return sorted unique configured models across providers, specs, and active/extra entries."""
     entries: dict[tuple[str, str], ModelSpec | None] = {}
-    for spec in config.models.values():
+    for key, spec in config.models.items():
+        if key in config.catalog_only_keys:
+            continue
         if spec.provider in config.providers:
             entries[(spec.provider, spec.id)] = spec
     for name, profile in config.providers.items():
@@ -106,10 +108,7 @@ def switch_config_model(
 
 
 def _lookup_spec(config: Config, provider: str, model_id: str) -> ModelSpec | None:
-    try:
-        return config.get_model_spec(model_id, provider=provider)
-    except ConfigError:
-        return None
+    return config.get_model_spec(model_id, provider=provider)
 
 
 def _resolve_colon_target(

@@ -179,3 +179,22 @@ class TestAgentLoopReasoningPayload:
             asyncio.run(_run())
             assert "reasoning_effort" not in client.calls[0]
             assert "extra_body" not in client.calls[0]
+
+    def test_open_stream_sends_reasoning_for_unlisted_fallback_model(self) -> None:
+        cfg = _make_config(provider="openai", model="o3-mini", include_spec=False)
+        assert cfg.active_model_spec().is_fallback is True
+        client = _RecordingClient()
+        loop = AgentLoop(
+            cfg,
+            ToolRegistry(),
+            ToolContext(),
+            client=client,
+            reasoning_effort=ReasoningEffort.medium,
+        )
+
+        async def _run() -> None:
+            async for _event in loop.run(Session(), "think"):
+                pass
+
+        asyncio.run(_run())
+        assert client.calls[0]["reasoning_effort"] == "medium"

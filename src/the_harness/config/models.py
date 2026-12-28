@@ -6,6 +6,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 DEFAULT_CONTEXT_SAFETY_RESERVE = 4_096
+DEFAULT_CATALOG_TTL_SECONDS = 86_400
 
 
 class ConfigError(ValueError):
@@ -26,6 +27,7 @@ class ModelSpec:
     supports_vision: bool = False
     supports_reasoning: bool = False
     context_safety_reserve: int | None = None
+    is_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,8 @@ class Config:
     providers: dict[str, ProviderProfile] = field(default_factory=dict)
     models: dict[str, ModelSpec] = field(default_factory=dict)
     context_safety_reserve: int = DEFAULT_CONTEXT_SAFETY_RESERVE
+    model_catalog_ttl_seconds: int = DEFAULT_CATALOG_TTL_SECONDS
+    catalog_only_keys: frozenset[str] = field(default_factory=frozenset)
 
     def active_provider(self) -> ProviderProfile:
         """Return the active provider profile or raise ConfigError."""
@@ -64,18 +68,18 @@ class Config:
         return profile
 
     def active_model_spec(self) -> ModelSpec:
-        """Return metadata for the active model or raise ConfigError."""
+        """Return metadata for the active model, falling back to conservative defaults."""
         return self.get_model_spec(self.model, provider=self.provider)
 
     def get_model_spec(self, model_id: str, provider: str | None = None) -> ModelSpec:
-        """Look up metadata for a model by provider-qualified or bare identifier."""
+        """Look up metadata for a model, falling back to conservative unpriced defaults."""
         target_provider = provider or self.provider
         qualified_key = f"{target_provider}:{model_id}"
         if qualified_key in self.models:
             return self.models[qualified_key]
         if model_id in self.models:
             return self.models[model_id]
-        raise ConfigError(f"Unknown model '{model_id}' for provider '{target_provider}'")
+        return fallback_model_spec(model_id, target_provider)
 
     def resolve_api_key(self, env: Mapping[str, str] | None = None) -> str:
         """Resolve the active provider API key strictly from environment variables."""
@@ -94,3 +98,20 @@ class Config:
             f"Missing API key for provider '{self.provider}': "
             f"environment variable '{self.api_key_env}' is not set"
         )
+
+
+def fallback_model_spec(model_id: str, provider: str) -> ModelSpec:
+    """Return conservative unpriced fallback metadata for an unlisted model."""
+    return ModelSpec(
+        id=model_id,
+        provider=provider,
+        context_window=0,
+        input_cost_per_million=None,
+        output_cost_per_million=None,
+        cache_read_cost_per_million=None,
+        supports_tools=True,
+        supports_vision=False,
+        supports_reasoning=False,
+        context_safety_reserve=None,
+        is_fallback=True,
+    )

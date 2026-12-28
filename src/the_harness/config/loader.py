@@ -5,7 +5,9 @@ from typing import TYPE_CHECKING, Any
 
 from dotenv import load_dotenv
 
+from the_harness.config.catalog import load_cached_catalog_models
 from the_harness.config.defaults import (
+    DEFAULT_CATALOG_TTL_SECONDS,
     DEFAULT_CONTEXT_SAFETY_RESERVE,
     DEFAULT_MODELS,
     DEFAULT_PROVIDER,
@@ -14,7 +16,7 @@ from the_harness.config.defaults import (
     PROJECT_CONFIG_RELATIVE_PATH,
     USER_CONFIG_PATH,
 )
-from the_harness.config.models import Config, ConfigError, ProviderProfile
+from the_harness.config.models import Config, ConfigError, ModelSpec, ProviderProfile
 from the_harness.config.toml_loader import (
     merge_models,
     merge_providers,
@@ -35,6 +37,7 @@ class _ConfigState:
     base_url: str | None
     timeout: int
     context_safety_reserve: int
+    model_catalog_ttl_seconds: int
 
 
 def load_config(  # noqa: PLR0913
@@ -45,6 +48,7 @@ def load_config(  # noqa: PLR0913
     env: Mapping[str, str] | None = None,
     cli_overrides: Mapping[str, Any] | None = None,
     dotenv: bool = False,
+    catalog_cache_dir: Path | None = None,
 ) -> Config:
     """Load layered configuration with precedence CLI > env > project > user > defaults."""
     if dotenv:
@@ -60,25 +64,31 @@ def load_config(  # noqa: PLR0913
     )
     providers = dict(DEFAULT_PROVIDERS)
     models = dict(DEFAULT_MODELS)
+    explicit_keys = set(models)
+    cached_models = load_cached_catalog_models(cache_dir=catalog_cache_dir)
+    models.update(cached_models)
     state = _ConfigState(
         DEFAULT_PROVIDER,
         None,
         None,
         DEFAULT_REQUEST_TIMEOUT_SECONDS,
         DEFAULT_CONTEXT_SAFETY_RESERVE,
+        DEFAULT_CATALOG_TTL_SECONDS,
     )
 
     for path in paths:
-        state = _apply_toml_layer(path, providers, models, state)
+        state = _apply_toml_layer(path, providers, models, explicit_keys, state)
     state = _apply_env_overrides(source_env, providers, state)
     state = _apply_cli_overrides(cli_overrides, state)
-    return _build_config(providers, models, state)
+    catalog_only_keys = frozenset(key for key in cached_models if key not in explicit_keys)
+    return _build_config(providers, models, catalog_only_keys, state)
 
 
 def _apply_toml_layer(
     path: Path,
     providers: dict[str, ProviderProfile],
-    models: dict[str, Any],
+    models: dict[str, ModelSpec],
+    explicit_keys: set[str],
     state: _ConfigState,
 ) -> _ConfigState:
     data = read_toml(path)
@@ -86,7 +96,7 @@ def _apply_toml_layer(
         return state
     reject_embedded_secrets(data, path)
     merge_providers(providers, data.get("providers"), path)
-    merge_models(models, data.get("models"), path)
+    explicit_keys.update(merge_models(models, data.get("models"), path))
     return _ConfigState(
         provider=optional_str(data, "provider", path) or state.provider,
         model=optional_str(data, "model", path) or state.model,
@@ -94,6 +104,9 @@ def _apply_toml_layer(
         timeout=optional_positive_int(data, "request_timeout_seconds", path, state.timeout),
         context_safety_reserve=optional_positive_int(
             data, "context_safety_reserve", path, state.context_safety_reserve
+        ),
+        model_catalog_ttl_seconds=optional_positive_int(
+            data, "model_catalog_ttl_seconds", path, state.model_catalog_ttl_seconds
         ),
     )
 
@@ -104,10 +117,35 @@ def _apply_env_overrides(
     state: _ConfigState,
 ) -> _ConfigState:
     provider = env.get("HARNESS_PROVIDER", "").strip() or state.provider
-    model = state.model
-    base_url = state.base_url
-    timeout = state.timeout
+    model, base_url = _apply_openrouter_env_overrides(
+        env, providers, provider, state.model, state.base_url
+    )
+    model = env.get("HARNESS_MODEL", "").strip() or model
+    base_url = env.get("HARNESS_BASE_URL", "").strip() or base_url
+    timeout = _env_positive_int(env, "HARNESS_REQUEST_TIMEOUT_SECONDS", state.timeout)
+    context_safety_reserve = _env_positive_int(
+        env, "HARNESS_CONTEXT_SAFETY_RESERVE", state.context_safety_reserve
+    )
+    catalog_ttl = _env_positive_int(
+        env, "HARNESS_MODEL_CATALOG_TTL_SECONDS", state.model_catalog_ttl_seconds
+    )
+    return _ConfigState(
+        provider=provider,
+        model=model,
+        base_url=base_url,
+        timeout=timeout,
+        context_safety_reserve=context_safety_reserve,
+        model_catalog_ttl_seconds=catalog_ttl,
+    )
 
+
+def _apply_openrouter_env_overrides(
+    env: Mapping[str, str],
+    providers: dict[str, ProviderProfile],
+    provider: str,
+    model: str | None,
+    base_url: str | None,
+) -> tuple[str | None, str | None]:
     openrouter_base = env.get("OPENROUTER_BASE_URL", "").strip()
     if openrouter_base and "openrouter" in providers:
         old = providers["openrouter"]
@@ -120,28 +158,15 @@ def _apply_env_overrides(
         )
         if provider == "openrouter":
             base_url = openrouter_base
-
     openrouter_model = env.get("OPENROUTER_MODEL", "").strip()
     if openrouter_model and provider == "openrouter":
         model = openrouter_model
+    return model, base_url
 
-    model = env.get("HARNESS_MODEL", "").strip() or model
-    base_url = env.get("HARNESS_BASE_URL", "").strip() or base_url
 
-    raw_timeout = env.get("HARNESS_REQUEST_TIMEOUT_SECONDS", "").strip()
-    if raw_timeout:
-        timeout = _parse_positive_int(raw_timeout, "HARNESS_REQUEST_TIMEOUT_SECONDS")
-    context_safety_reserve = state.context_safety_reserve
-    raw_reserve = env.get("HARNESS_CONTEXT_SAFETY_RESERVE", "").strip()
-    if raw_reserve:
-        context_safety_reserve = _parse_positive_int(raw_reserve, "HARNESS_CONTEXT_SAFETY_RESERVE")
-    return _ConfigState(
-        provider=provider,
-        model=model,
-        base_url=base_url,
-        timeout=timeout,
-        context_safety_reserve=context_safety_reserve,
-    )
+def _env_positive_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name, "").strip()
+    return _parse_positive_int(raw, name) if raw else default
 
 
 def _apply_cli_overrides(
@@ -161,12 +186,16 @@ def _apply_cli_overrides(
     context_safety_reserve = _cli_positive_int(
         cli_overrides, "context_safety_reserve", state.context_safety_reserve
     )
+    catalog_ttl = _cli_positive_int(
+        cli_overrides, "model_catalog_ttl_seconds", state.model_catalog_ttl_seconds
+    )
     return _ConfigState(
         provider=provider,
         model=model,
         base_url=base_url,
         timeout=timeout,
         context_safety_reserve=context_safety_reserve,
+        model_catalog_ttl_seconds=catalog_ttl,
     )
 
 
@@ -191,7 +220,8 @@ def _parse_positive_int(raw: str, name: str) -> int:
 
 def _build_config(
     providers: dict[str, ProviderProfile],
-    models: dict[str, Any],
+    models: dict[str, ModelSpec],
+    catalog_only_keys: frozenset[str],
     state: _ConfigState,
 ) -> Config:
     if state.provider not in providers:
@@ -208,4 +238,6 @@ def _build_config(
         providers=providers,
         models=models,
         context_safety_reserve=state.context_safety_reserve,
+        model_catalog_ttl_seconds=state.model_catalog_ttl_seconds,
+        catalog_only_keys=catalog_only_keys,
     )

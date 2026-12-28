@@ -148,11 +148,8 @@ def _format_model_list(models: list[ConfiguredModel]) -> str:
 def _unsupported_reasoning_note(config: Config, effort: ReasoningEffort) -> str | None:
     if effort is ReasoningEffort.off:
         return None
-    try:
-        spec = config.active_model_spec()
-    except ConfigError:
-        return None
-    if not spec.supports_reasoning:
+    spec = config.active_model_spec()
+    if not spec.is_fallback and not spec.supports_reasoning:
         return (
             f"Note: {config.provider}/{config.model} reports supports_reasoning=false; "
             "reasoning parameter will be omitted."

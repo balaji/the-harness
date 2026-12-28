@@ -48,7 +48,7 @@ def build_reasoning_request_kwargs(
     """Map ``effort`` to OpenAI-compatible or OpenRouter chat-completion kwargs."""
     if effort is ReasoningEffort.off:
         return {}
-    if model_spec is not None and not model_spec.supports_reasoning:
+    if model_spec is not None and not model_spec.is_fallback and not model_spec.supports_reasoning:
         return {}
     if config.provider == "openrouter" or "openrouter.ai" in config.base_url.lower():
         return {"extra_body": {"reasoning": {"effort": effort.value}}}

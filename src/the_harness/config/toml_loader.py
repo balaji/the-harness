@@ -53,16 +53,24 @@ def merge_providers(providers: dict[str, ProviderProfile], raw_providers: Any, p
         providers[name] = _build_provider(name, raw, providers.get(name), path)
 
 
-def merge_models(models: dict[str, ModelSpec], raw_models: Any, path: Path) -> None:
+def merge_models(models: dict[str, ModelSpec], raw_models: Any, path: Path) -> set[str]:
     """Merge model metadata definitions from a TOML table into ``models``."""
+    updated_keys: set[str] = set()
     if raw_models is None:
-        return
+        return updated_keys
     if not isinstance(raw_models, Mapping):
         raise ConfigError(f"'models' in '{path}' must be a table")
     for key, raw in raw_models.items():
         if not isinstance(raw, Mapping):
             raise ConfigError(f"Model '{key}' in '{path}' must be a table")
-        models[key] = _build_model(key, raw, models.get(key), path)
+        existing = _find_existing_model(models, key, raw, path)
+        spec = _build_model(key, raw, existing, path)
+        canonical_key = f"{spec.provider}:{spec.id}"
+        models[canonical_key] = spec
+        if key != canonical_key:
+            models.pop(key, None)
+        updated_keys.add(canonical_key)
+    return updated_keys
 
 
 def optional_str(data: Mapping[str, Any], key: str, path: Path) -> str | None:
@@ -179,6 +187,18 @@ def _build_model(
         ),
         context_safety_reserve=context_safety_reserve,
     )
+
+
+def _find_existing_model(
+    models: Mapping[str, ModelSpec],
+    key: str,
+    raw: Mapping[str, Any],
+    path: Path,
+) -> ModelSpec | None:
+    if key in models:
+        return models[key]
+    provider, model_id = _split_model_key(key, raw, None, path)
+    return models.get(f"{provider}:{model_id}")
 
 
 def _split_model_key(

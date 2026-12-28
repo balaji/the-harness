@@ -128,7 +128,10 @@ class HarnessTuiApp(App[None]):
         self.query_one("#composer", PromptComposer).focus_input()
         if self._session is None:
             self._session = await asyncio.to_thread(self._create_session)
-        skills = await asyncio.to_thread(identified_claude_skills, self._harness.workspace_root)
+        skills = await asyncio.to_thread(
+            identified_claude_skills,
+            workspace_root=self._harness.workspace_root,
+        )
         self.query_one("#composer", PromptComposer).set_slash_commands(build_slash_commands(skills))
         self._refresh_git_branch()
 

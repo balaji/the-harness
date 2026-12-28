@@ -15,17 +15,19 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from the_harness.config.models import DEFAULT_CATALOG_TTL_SECONDS, ModelSpec
-from the_harness.config.openrouter_catalog import (
-    DEFAULT_OPENROUTER_BASE_URL,
-    OpenRouterCatalogSource,
+from the_harness.config.defaults import DEFAULT_PROVIDERS
+from the_harness.config.models import DEFAULT_CATALOG_TTL_SECONDS, ModelSpec, ProviderProfile
+from the_harness.config.models_dev_catalog import (
+    build_models_dev_sources,
+    catalog_source_names_for_providers,
+    map_catalog_models_for_providers,
 )
 
 if TYPE_CHECKING:
     from the_harness.config.models import Config
 
 DEFAULT_CATALOG_CACHE_SUBDIR = Path(".cache") / "the-harness"
-DEFAULT_CATALOG_SOURCES: tuple[str, ...] = ("openrouter",)
+DEFAULT_CATALOG_SOURCES: tuple[str, ...] = catalog_source_names_for_providers(DEFAULT_PROVIDERS)
 
 _CACHE_SCHEMA_VERSION = 1
 _SAFE_SOURCE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -100,7 +102,7 @@ class ModelCatalogCache:
             )
             tmp_path = Path(tmp_name)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=2, sort_keys=True)
+                json.dump(payload, handle, separators=(",", ":"), sort_keys=True)
             tmp_path.replace(path)
         except OSError as exc:
             logger.warning("Failed to write model catalog cache %s: %s", path, exc)
@@ -150,22 +152,35 @@ def default_catalog_cache_dir() -> Path:
 def load_cached_catalog_models(
     *,
     cache_dir: Path | None = None,
-    source_names: Sequence[str] = DEFAULT_CATALOG_SOURCES,
+    source_names: Sequence[str] | None = None,
+    providers: Mapping[str, ProviderProfile] | None = None,
     ttl_seconds: int = DEFAULT_CATALOG_TTL_SECONDS,
     clock: Callable[[], float] = time.time,
 ) -> dict[str, ModelSpec]:
     """Read locally cached catalog metadata without performing any network calls."""
     cache = ModelCatalogCache(cache_dir=cache_dir, ttl_seconds=ttl_seconds, clock=clock)
+    active_names: Sequence[str] = (
+        source_names
+        if source_names is not None
+        else (
+            catalog_source_names_for_providers(providers)
+            if providers is not None
+            else DEFAULT_CATALOG_SOURCES
+        )
+    )
     merged: dict[str, ModelSpec] = {}
-    for name in source_names:
+    for name in active_names:
         cached, _is_fresh = cache.read(name)
         merged.update(cached)
+    if providers is not None:
+        return map_catalog_models_for_providers(merged, providers)
     return merged
 
 
 def refresh_model_catalog(
     sources: Sequence[ModelCatalogSource] | None = None,
     *,
+    providers: Mapping[str, ProviderProfile] | None = None,
     cache_dir: Path | None = None,
     ttl_seconds: int = DEFAULT_CATALOG_TTL_SECONDS,
     clock: Callable[[], float] = time.time,
@@ -173,7 +188,9 @@ def refresh_model_catalog(
     """Refresh stale or missing catalog cache entries with offline fallback."""
     cache = ModelCatalogCache(cache_dir=cache_dir, ttl_seconds=ttl_seconds, clock=clock)
     active_sources: Sequence[ModelCatalogSource] = (
-        sources if sources is not None else (OpenRouterCatalogSource(),)
+        sources
+        if sources is not None
+        else build_models_dev_sources(providers if providers is not None else DEFAULT_PROVIDERS)
     )
     merged: dict[str, ModelSpec] = {}
     for source in active_sources:
@@ -187,6 +204,7 @@ def start_background_catalog_refresh(
     cache_dir: Path | None = None,
     sources: Sequence[ModelCatalogSource] | None = None,
     clock: Callable[[], float] = time.time,
+    on_refresh: Callable[[dict[str, ModelSpec]], None] | None = None,
 ) -> threading.Thread | None:
     """Refresh stale model catalogs in a daemon thread without blocking startup."""
     cache = ModelCatalogCache(
@@ -194,32 +212,24 @@ def start_background_catalog_refresh(
         ttl_seconds=config.model_catalog_ttl_seconds,
         clock=clock,
     )
-    if sources is not None:
-        active_sources: tuple[ModelCatalogSource, ...] = tuple(sources)
-    elif config.provider == "openrouter" or "openrouter.ai" in config.base_url.lower():
-        active_sources = (_default_openrouter_source(config),)
-    else:
-        return None
+    target_providers = config.active_providers()
+    active_sources: tuple[ModelCatalogSource, ...] = (
+        tuple(sources) if sources is not None else build_models_dev_sources(target_providers)
+    )
     stale_sources = [src for src in active_sources if not _has_fresh_cache(cache, src.name)]
     if not stale_sources:
         return None
 
     def _run() -> None:
+        refreshed: dict[str, ModelSpec] = {}
         for src in stale_sources:
-            cache.load_models(src, refresh=True)
+            refreshed.update(cache.load_models(src, refresh=True))
+        if on_refresh is not None and refreshed:
+            on_refresh(map_catalog_models_for_providers(refreshed, target_providers))
 
     thread = threading.Thread(target=_run, name="model-catalog-refresh", daemon=True)
     thread.start()
     return thread
-
-
-def _default_openrouter_source(config: Config) -> OpenRouterCatalogSource:
-    if config.provider == "openrouter":
-        base_url = config.base_url
-    else:
-        profile = config.providers.get("openrouter")
-        base_url = profile.base_url if profile is not None else DEFAULT_OPENROUTER_BASE_URL
-    return OpenRouterCatalogSource(base_url=base_url)
 
 
 def _has_fresh_cache(cache: ModelCatalogCache, source_name: str) -> bool:

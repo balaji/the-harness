@@ -11,6 +11,7 @@ ADRs record the **why** behind non-obvious architectural choices and rejected al
 | [0003](0003-openai-compat-sdk-over-vendor-wrappers.md) | Direct `openai` SDK with explicit compatibility normalization | Accepted |
 | [0004](0004-permission-policy-and-fail-closed-guardrails.md) | Centralized `PermissionPolicy` and fail-closed guardrails | Accepted |
 | [0005](0005-append-only-jsonl-session-storage.md) | Append-only JSONL session storage with atomic workspace index | Accepted |
+| [0006](0006-models-dev-catalog-over-toml-model-registry.md) | Delegate model metadata to `models.dev` instead of TOML registries | Accepted |
 
 ## Template
 

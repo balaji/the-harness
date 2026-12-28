@@ -3,14 +3,12 @@ from pathlib import Path
 from the_harness.config.models import (
     DEFAULT_CATALOG_TTL_SECONDS,
     DEFAULT_CONTEXT_SAFETY_RESERVE,
-    ModelSpec,
     ProviderProfile,
 )
 
 __all__ = [
     "DEFAULT_CATALOG_TTL_SECONDS",
     "DEFAULT_CONTEXT_SAFETY_RESERVE",
-    "DEFAULT_MODELS",
     "DEFAULT_PROVIDER",
     "DEFAULT_PROVIDERS",
     "DEFAULT_REQUEST_TIMEOUT_SECONDS",
@@ -27,23 +25,26 @@ DEFAULT_PROVIDERS: dict[str, ProviderProfile] = {
     "openrouter": ProviderProfile(
         name="openrouter",
         base_url="https://openrouter.ai/api/v1",
-        default_model="anthropic/claude-haiku-4.5",
+        default_model="deepseek/deepseek-v4.1-flash-1214",
         api_key_env="OPENROUTER_API_KEY",
         requires_api_key=True,
+        catalog_provider="openrouter",
     ),
     "openai": ProviderProfile(
         name="openai",
         base_url="https://api.openai.com/v1",
-        default_model="gpt-4o",
+        default_model="gpt-6-luna",
         api_key_env="OPENAI_API_KEY",
         requires_api_key=True,
+        catalog_provider="openai",
     ),
-    "gemini": ProviderProfile(
-        name="gemini",
+    "google": ProviderProfile(
+        name="google",
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        default_model="gemini-2.5-flash",
+        default_model="gemini-helium",
         api_key_env="GEMINI_API_KEY",
         requires_api_key=True,
+        catalog_provider="google",
     ),
     "ollama": ProviderProfile(
         name="ollama",
@@ -51,19 +52,6 @@ DEFAULT_PROVIDERS: dict[str, ProviderProfile] = {
         default_model="llama3.2",
         api_key_env="OLLAMA_API_KEY",
         requires_api_key=False,
-    ),
-}
-
-DEFAULT_MODELS: dict[str, ModelSpec] = {
-    "openrouter:anthropic/claude-haiku-4.5": ModelSpec(
-        id="anthropic/claude-haiku-4.5",
-        provider="openrouter",
-        context_window=200_000,
-        input_cost_per_million=1.0,
-        output_cost_per_million=5.0,
-        cache_read_cost_per_million=0.1,
-        supports_tools=True,
-        supports_vision=True,
-        supports_reasoning=True,
+        catalog_provider=None,
     ),
 }

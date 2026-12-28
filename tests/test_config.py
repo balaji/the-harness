@@ -46,13 +46,38 @@ class TestConfigDefaults:
             project_config_path=tmp_path / "missing-project.toml",
             env={},
         )
-        assert set(config.providers) >= {"openrouter", "openai", "gemini", "ollama"}
+        assert set(config.providers) >= {"openrouter", "openai", "google", "ollama"}
+        assert config.providers["openrouter"].catalog_provider == "openrouter"
+        assert config.providers["openai"].catalog_provider == "openai"
+        assert config.providers["google"].catalog_provider == "google"
+        assert config.providers["ollama"].catalog_provider is None
         assert config.provider == "openrouter"
         assert config.base_url == "https://openrouter.ai/api/v1"
-        assert config.model == "anthropic/claude-haiku-4.5"
+        assert config.model == "deepseek/deepseek-v4.1-flash-1214"
+        assert config.providers["openai"].default_model == "gpt-6-luna"
+        assert config.providers["google"].default_model == "gemini-helium"
+        assert config.enabled_providers == frozenset({"openrouter"})
+        assert set(config.active_providers()) == {"openrouter"}
         assert config.context_safety_reserve == DEFAULT_CONTEXT_SAFETY_RESERVE
         assert isinstance(config.active_provider(), ProviderProfile)
-        assert isinstance(config.active_model_spec(), ModelSpec)
+        spec = config.active_model_spec()
+        assert isinstance(spec, ModelSpec)
+        assert spec.is_fallback is True
+        assert spec.context_window == 0
+        assert spec.input_cost_per_million is None
+
+    def test_enabled_providers_include_toml_active_and_env_keyed(self, tmp_path: Path) -> None:
+        project_cfg = tmp_path / "project.toml"
+        project_cfg.write_text("[providers.ollama]\n", encoding="utf-8")
+        config = load_config(
+            cwd=tmp_path,
+            user_config_path=tmp_path / "missing-user.toml",
+            project_config_path=project_cfg,
+            env={"GEMINI_API_KEY": "g-key"},
+            cli_overrides={"provider": "openai"},
+        )
+        assert config.enabled_providers == frozenset({"openai", "google", "ollama"})
+        assert set(config.active_providers()) == {"openai", "google", "ollama"}
 
     def test_ollama_allows_missing_api_key(self, tmp_path: Path) -> None:
         config = load_config(
@@ -87,7 +112,7 @@ class TestConfigPrecedence:
             encoding="utf-8",
         )
         project_cfg.write_text(
-            'provider = "gemini"\nmodel = "gemini-2.5-pro"\nrequest_timeout_seconds = 90\n',
+            'provider = "google"\nmodel = "gemini-2.5-pro"\nrequest_timeout_seconds = 90\n',
             encoding="utf-8",
         )
 
@@ -97,7 +122,7 @@ class TestConfigPrecedence:
             project_config_path=project_cfg,
             env={},
         )
-        assert from_project.provider == "gemini"
+        assert from_project.provider == "google"
         assert from_project.model == "gemini-2.5-pro"
         assert from_project.request_timeout_seconds == 90
 
@@ -137,56 +162,68 @@ class TestConfigPrecedence:
         assert from_cli.base_url == "https://cli.example.com/v1"
         assert from_cli.request_timeout_seconds == 30
 
-    def test_custom_provider_and_model_spec_via_toml(self, tmp_path: Path) -> None:
-        project_cfg = tmp_path / "config.toml"
-        project_cfg.write_text(
+    def test_custom_provider_allowlist_and_catalog_provider_via_toml(self, tmp_path: Path) -> None:
+        user_cfg = tmp_path / "user.toml"
+        project_cfg = tmp_path / "project.toml"
+        user_cfg.write_text(
             """
-provider = "custom"
-
 [providers.custom]
 base_url = "https://custom.example.com/v1"
 api_key_env = "CUSTOM_API_KEY"
 default_model = "my-model"
+catalog_provider = "openai"
+models = ["gpt-4o", "gpt-4.1", "gpt-4o", "  my-model  "]
 
-[models."custom:my-model"]
-context_window = 64000
-input_cost_per_million = 0.5
-output_cost_per_million = 1.5
-supports_tools = true
-supports_vision = true
-supports_reasoning = false
+[providers.openrouter]
+models = ["anthropic/claude-haiku-4.5"]
+""",
+            encoding="utf-8",
+        )
+        project_cfg.write_text(
+            """
+provider = "custom"
 """,
             encoding="utf-8",
         )
         config = load_config(
             cwd=tmp_path,
-            user_config_path=tmp_path / "missing.toml",
+            user_config_path=user_cfg,
             project_config_path=project_cfg,
-            env={"CUSTOM_API_KEY": "secret"},
+            env={
+                "CUSTOM_API_KEY": "secret",
+                "OPENROUTER_BASE_URL": "https://proxy.openrouter.example/v1",
+            },
         )
-        spec = config.active_model_spec()
         assert config.base_url == "https://custom.example.com/v1"
-        assert spec.id == "my-model"
-        assert spec.provider == "custom"
-        assert spec.context_window == 64000
-        assert spec.supports_vision is True
-        assert spec.context_safety_reserve is None
+        assert config.providers["custom"].catalog_provider == "openai"
+        assert config.providers["custom"].models == ("gpt-4o", "gpt-4.1", "my-model")
+        assert config.providers["openrouter"].base_url == "https://proxy.openrouter.example/v1"
+        assert config.providers["openrouter"].models == ("anthropic/claude-haiku-4.5",)
+        assert config.providers["openrouter"].catalog_provider == "openrouter"
         assert config.resolve_api_key(env={"CUSTOM_API_KEY": "secret"}) == "secret"
 
-    def test_context_safety_reserve_precedence_and_model_override(self, tmp_path: Path) -> None:
-        user_cfg = tmp_path / "user.toml"
-        project_cfg = tmp_path / "project.toml"
-        user_cfg.write_text("context_safety_reserve = 2048\n", encoding="utf-8")
-        project_cfg.write_text(
+        override_cfg = tmp_path / "override.toml"
+        override_cfg.write_text(
             """
-context_safety_reserve = 1024
-
-[models."openrouter:anthropic/claude-haiku-4.5"]
-context_window = 50000
-context_safety_reserve = 3000
+[providers.custom]
+models = []
 """,
             encoding="utf-8",
         )
+        cleared = load_config(
+            cwd=tmp_path,
+            user_config_path=user_cfg,
+            project_config_path=override_cfg,
+            env={},
+        )
+        assert cleared.providers["custom"].models == ()
+        assert cleared.providers["custom"].catalog_provider == "openai"
+
+    def test_context_safety_reserve_precedence(self, tmp_path: Path) -> None:
+        user_cfg = tmp_path / "user.toml"
+        project_cfg = tmp_path / "project.toml"
+        user_cfg.write_text("context_safety_reserve = 2048\n", encoding="utf-8")
+        project_cfg.write_text("context_safety_reserve = 1024\n", encoding="utf-8")
         from_user = load_config(
             cwd=tmp_path,
             user_config_path=user_cfg,
@@ -202,7 +239,6 @@ context_safety_reserve = 3000
             env={},
         )
         assert from_project.context_safety_reserve == 1024
-        assert from_project.active_model_spec().context_safety_reserve == 3000
 
         from_env = load_config(
             cwd=tmp_path,
@@ -353,18 +389,60 @@ class TestConfigErrors:
                 cli_overrides={"context_safety_reserve": cli_value},
             )
 
-    def test_model_context_safety_reserve_must_be_smaller_than_window(self, tmp_path: Path) -> None:
-        bad_cfg = tmp_path / "bad_model_reserve.toml"
-        bad_cfg.write_text(
-            """
-[models."custom:tiny"]
-provider = "custom"
-context_window = 1000
-context_safety_reserve = 1000
-""",
-            encoding="utf-8",
-        )
-        with pytest.raises(ConfigError, match="must be less than 'context_window'"):
+    @pytest.mark.parametrize(
+        "content",
+        [
+            '[models]\nfoo = "bar"\n',
+            '[models."custom:tiny"]\nprovider = "custom"\ncontext_window = 1000\n',
+        ],
+    )
+    def test_models_table_in_toml_is_rejected(self, tmp_path: Path, content: str) -> None:
+        bad_cfg = tmp_path / "models_table.toml"
+        bad_cfg.write_text(content, encoding="utf-8")
+        with pytest.raises(ConfigError, match=r"\[models\]"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=bad_cfg,
+                env={},
+            )
+
+    @pytest.mark.parametrize(
+        "models_toml",
+        [
+            'models = "gpt-4o"',
+            'models = ["gpt-4o", ""]',
+            'models = ["   "]',
+            "models = [123]",
+        ],
+    )
+    def test_invalid_provider_models_allowlist_rejected(
+        self, tmp_path: Path, models_toml: str
+    ) -> None:
+        bad_cfg = tmp_path / "bad_allowlist.toml"
+        bad_cfg.write_text(f"[providers.openai]\n{models_toml}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="list of non-empty strings"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=bad_cfg,
+                env={},
+            )
+
+    @pytest.mark.parametrize(
+        "catalog_provider_toml",
+        [
+            'catalog_provider = ""',
+            'catalog_provider = "   "',
+            "catalog_provider = 42",
+        ],
+    )
+    def test_invalid_provider_catalog_provider_rejected(
+        self, tmp_path: Path, catalog_provider_toml: str
+    ) -> None:
+        bad_cfg = tmp_path / "bad_catalog_provider.toml"
+        bad_cfg.write_text(f"[providers.openai]\n{catalog_provider_toml}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="catalog_provider"):
             load_config(
                 cwd=tmp_path,
                 user_config_path=tmp_path / "missing.toml",

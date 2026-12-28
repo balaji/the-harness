@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -79,12 +80,28 @@ def _usage_chunk(prompt_tokens: int, completion_tokens: int, cached_tokens: int 
 
 
 def _config(model: str | None = None):
-    overrides = {"model": model} if model else None
-    return load_config(
+    overrides = {"model": model or "anthropic/claude-haiku-4.5"}
+    base = load_config(
         env={"OPENROUTER_API_KEY": "test-key"},
         user_config_path=Path("/nonexistent/user.toml"),
         project_config_path=Path("/nonexistent/project.toml"),
         cli_overrides=overrides,
+    )
+    return replace(
+        base,
+        models={
+            "openrouter:anthropic/claude-haiku-4.5": ModelSpec(
+                id="anthropic/claude-haiku-4.5",
+                provider="openrouter",
+                context_window=200_000,
+                input_cost_per_million=1.0,
+                output_cost_per_million=5.0,
+                cache_read_cost_per_million=0.1,
+                supports_tools=True,
+                supports_vision=True,
+                supports_reasoning=True,
+            ),
+        },
     )
 
 

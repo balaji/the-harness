@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -9,7 +9,6 @@ from the_harness.config.catalog import load_cached_catalog_models
 from the_harness.config.defaults import (
     DEFAULT_CATALOG_TTL_SECONDS,
     DEFAULT_CONTEXT_SAFETY_RESERVE,
-    DEFAULT_MODELS,
     DEFAULT_PROVIDER,
     DEFAULT_PROVIDERS,
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
@@ -18,12 +17,12 @@ from the_harness.config.defaults import (
 )
 from the_harness.config.models import Config, ConfigError, ModelSpec, ProviderProfile
 from the_harness.config.toml_loader import (
-    merge_models,
     merge_providers,
     optional_positive_int,
     optional_str,
     read_toml,
     reject_embedded_secrets,
+    reject_models_table,
 )
 
 if TYPE_CHECKING:
@@ -63,10 +62,7 @@ def load_config(  # noqa: PLR0913
         else project_config_path,
     )
     providers = dict(DEFAULT_PROVIDERS)
-    models = dict(DEFAULT_MODELS)
-    explicit_keys = set(models)
-    cached_models = load_cached_catalog_models(cache_dir=catalog_cache_dir)
-    models.update(cached_models)
+    declared_providers: set[str] = set()
     state = _ConfigState(
         DEFAULT_PROVIDER,
         None,
@@ -77,26 +73,46 @@ def load_config(  # noqa: PLR0913
     )
 
     for path in paths:
-        state = _apply_toml_layer(path, providers, models, explicit_keys, state)
+        state = _apply_toml_layer(path, providers, declared_providers, state)
     state = _apply_env_overrides(source_env, providers, state)
     state = _apply_cli_overrides(cli_overrides, state)
-    catalog_only_keys = frozenset(key for key in cached_models if key not in explicit_keys)
-    return _build_config(providers, models, catalog_only_keys, state)
+    enabled_providers = _resolve_enabled_providers(
+        providers, declared_providers, source_env, state.provider
+    )
+    enabled_map = {
+        name: profile for name, profile in providers.items() if name in enabled_providers
+    }
+    models = load_cached_catalog_models(cache_dir=catalog_cache_dir, providers=enabled_map)
+    return _build_config(providers, models, enabled_providers, state)
+
+
+def _resolve_enabled_providers(
+    providers: Mapping[str, ProviderProfile],
+    declared_providers: set[str],
+    env: Mapping[str, str],
+    active_provider: str,
+) -> frozenset[str]:
+    enabled = {name for name in declared_providers if name in providers}
+    if active_provider in providers:
+        enabled.add(active_provider)
+    for name, profile in providers.items():
+        if profile.api_key_env and env.get(profile.api_key_env, "").strip():
+            enabled.add(name)
+    return frozenset(enabled)
 
 
 def _apply_toml_layer(
     path: Path,
     providers: dict[str, ProviderProfile],
-    models: dict[str, ModelSpec],
-    explicit_keys: set[str],
+    declared_providers: set[str],
     state: _ConfigState,
 ) -> _ConfigState:
     data = read_toml(path)
     if not data:
         return state
     reject_embedded_secrets(data, path)
-    merge_providers(providers, data.get("providers"), path)
-    explicit_keys.update(merge_models(models, data.get("models"), path))
+    reject_models_table(data, path)
+    declared_providers.update(merge_providers(providers, data.get("providers"), path))
     return _ConfigState(
         provider=optional_str(data, "provider", path) or state.provider,
         model=optional_str(data, "model", path) or state.model,
@@ -148,14 +164,7 @@ def _apply_openrouter_env_overrides(
 ) -> tuple[str | None, str | None]:
     openrouter_base = env.get("OPENROUTER_BASE_URL", "").strip()
     if openrouter_base and "openrouter" in providers:
-        old = providers["openrouter"]
-        providers["openrouter"] = ProviderProfile(
-            name=old.name,
-            base_url=openrouter_base,
-            default_model=old.default_model,
-            api_key_env=old.api_key_env,
-            requires_api_key=old.requires_api_key,
-        )
+        providers["openrouter"] = replace(providers["openrouter"], base_url=openrouter_base)
         if provider == "openrouter":
             base_url = openrouter_base
     openrouter_model = env.get("OPENROUTER_MODEL", "").strip()
@@ -221,7 +230,7 @@ def _parse_positive_int(raw: str, name: str) -> int:
 def _build_config(
     providers: dict[str, ProviderProfile],
     models: dict[str, ModelSpec],
-    catalog_only_keys: frozenset[str],
+    enabled_providers: frozenset[str],
     state: _ConfigState,
 ) -> Config:
     if state.provider not in providers:
@@ -239,5 +248,5 @@ def _build_config(
         models=models,
         context_safety_reserve=state.context_safety_reserve,
         model_catalog_ttl_seconds=state.model_catalog_ttl_seconds,
-        catalog_only_keys=catalog_only_keys,
+        enabled_providers=enabled_providers,
     )

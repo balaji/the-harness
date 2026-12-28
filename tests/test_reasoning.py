@@ -114,7 +114,7 @@ class TestReasoningHelpers:
 
         for provider, model in (
             ("openai", "o3-mini"),
-            ("gemini", "gemini-2.5-flash"),
+            ("google", "gemini-2.5-flash"),
             ("ollama", "qwen3"),
         ):
             cfg = _make_config(provider=provider, model=model, include_spec=False)

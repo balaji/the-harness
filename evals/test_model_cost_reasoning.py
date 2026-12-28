@@ -43,23 +43,23 @@ def _build_app(tmp_path: Path, eval_config: Config) -> HarnessTuiApp:
 
 
 def _pick_alternate_credentialed_model(config: Config) -> tuple[str, str] | None:
+    active_pair = (config.provider, config.model)
+    active_profile = config.providers.get(config.provider)
+    if active_profile is not None:
+        for model_id in active_profile.models:
+            if (config.provider, model_id) != active_pair:
+                return (config.provider, model_id)
+    for provider, profile in sorted(config.providers.items()):
+        if provider in {config.provider, "ollama"}:
+            continue
+        if not _has_provider_credentials(config, provider):
+            continue
+        candidate_id = profile.models[0] if profile.models else profile.default_model
+        return (provider, candidate_id)
     candidates = list_configured_models(config)
-    same_provider = sorted(
-        (item for item in candidates if not item.is_active and item.provider == config.provider),
-        key=lambda item: (not item.is_default, item.model_id),
-    )
-    other_provider = sorted(
-        (
-            item
-            for item in candidates
-            if not item.is_active
-            and item.provider not in (config.provider, "ollama")
-            and _has_provider_credentials(config, item.provider)
-        ),
-        key=lambda item: (not item.is_default, item.provider, item.model_id),
-    )
-    for item in (*same_provider, *other_provider):
-        return (item.provider, item.model_id)
+    for item in candidates:
+        if not item.is_active and item.provider == config.provider and item.is_default:
+            return (item.provider, item.model_id)
     return None
 
 
@@ -254,3 +254,55 @@ def test_unlisted_model_fallback_runs_and_reports_unpriced_usage(
     assert run.usage.input_tokens > 0
     assert run.usage.output_tokens > 0
     assert run.usage.estimated_cost is None
+
+
+def test_tui_switch_to_unlisted_model_preserves_recall_and_unpriced_usage(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify /model <provider>:<id> works when unlisted and reports unpriced usage."""
+    unlisted_config = replace(eval_config, models={})
+    target_provider = eval_config.provider
+    target_model = eval_config.model
+
+    async def _run() -> None:
+        app = _build_app(tmp_path, unlisted_config)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+
+            composer.post_message(
+                PromptComposer.Submitted(
+                    "Remember the code token COBALT-9182. Reply with a brief acknowledgement only."
+                )
+            )
+            await _wait_for_idle(app)
+            await pilot.pause()
+
+            composer.post_message(
+                PromptComposer.Submitted(f"/model {target_provider}:{target_model}")
+            )
+            await pilot.pause()
+
+            assert app.status_snapshot.provider == target_provider
+            assert app.status_snapshot.model == target_model
+            assert app.status_snapshot.context_window is None
+            bar_text = str(app.query_one("#status-bar", StatusBar).render())
+            assert "cost:—" in bar_text
+            assert "%" not in bar_text
+
+            composer.post_message(
+                PromptComposer.Submitted("What exact code token did I ask you to remember earlier?")
+            )
+            await _wait_for_idle(app)
+            await pilot.pause()
+
+            assert app.session is not None
+            assert app.session.usage.input_tokens > 0
+            assert app.session.usage.output_tokens > 0
+            assert app.session.usage.estimated_cost is None
+            assistants = list(app.query(AssistantMessage))
+            assert len(assistants) >= 2
+            assert "COBALT-9182" in assistants[-1].text
+
+    asyncio.run(_run())

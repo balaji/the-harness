@@ -82,8 +82,6 @@ def the_loop(  # noqa: PLR0913
         return None
 
     _warn_if_unpriced_budget(resolved_config, resolved_budget)
-    if config is None and isinstance(resolved_config, Config):
-        start_background_catalog_refresh(resolved_config)
     active_policy = _resolve_permission_policy(args, permission_policy)
     harness = Harness(
         config=resolved_config,
@@ -94,6 +92,8 @@ def the_loop(  # noqa: PLR0913
         permission_policy=active_policy,
         lsp_tool=lsp_tool_override,
     )
+    if config is None and isinstance(resolved_config, Config):
+        start_background_catalog_refresh(resolved_config, on_refresh=harness.update_catalog_models)
     tracker = HeadlessEventTracker()
     on_event, on_complete = make_event_handlers(output_format, tracker, verbose=verbose or debug)
     completed_session: list[Session] = []
@@ -138,8 +138,6 @@ def run_tui(  # noqa: PLR0913
         write_stderr_line(f"Error: Unable to open log file '{log_file}': {exc}")
         raise SystemExit(EXIT_INVALID_ARGS) from exc
     resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
-    if config is None and isinstance(resolved_config, Config):
-        start_background_catalog_refresh(resolved_config)
     active_policy = _resolve_permission_policy(args, permission_policy)
     harness = Harness(
         config=resolved_config,
@@ -149,6 +147,8 @@ def run_tui(  # noqa: PLR0913
         permission_policy=active_policy,
         lsp_tool=lsp_tool_override,
     )
+    if config is None and isinstance(resolved_config, Config):
+        start_background_catalog_refresh(resolved_config, on_refresh=harness.update_catalog_models)
     tui_app = HarnessTuiApp(harness)
     with suppress_stderr_logging():
         tui_app.run()

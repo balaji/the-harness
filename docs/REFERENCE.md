@@ -1,0 +1,169 @@
+# `the-harness` Reference
+
+This document records the **currently implemented** user-facing behavior of `the-harness` (`th`). It is verified against code registries and CLI definitions by `tests/test_architecture_and_docs.py`. For roadmap items not yet built, see [MVP_FEATURES.md](MVP_FEATURES.md).
+
+## CLI Usage & Flags
+
+Run `th` with no `-p` flag to launch the interactive TUI (requires a TTY on stdin and stdout). Pass `-p` for headless single-prompt execution.
+
+```text
+th [options]
+th -p "<prompt>" [options]
+cat diff.txt | th -p "Review these changes" [options]
+```
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `-p` | `None` | Run a single prompt headlessly. Reads piped stdin when stdin is non-TTY. |
+| `--provider` | Config/env | Override the active provider profile name. |
+| `--model` | Config/env | Override the active model identifier. |
+| `--base-url` | Config/env | Override the OpenAI-compatible API base URL. |
+| `--permission-mode` | `ask` | Permission mode controlling tool approvals (`plan`, `ask`, `auto_edit`, `full_auto`). |
+| `--output-format` | `text` | Headless output format: `text`, `json`, or `stream-json`. |
+| `--max-turns` | `30` | Maximum number of agent turns in headless mode. |
+| `--max-budget-usd` | `None` | Maximum estimated USD spend in headless mode (warned and skipped for unpriced models). |
+| `-v`, `--verbose` | `False` | Enable `INFO` logs on stderr and verbose headless progress output. |
+| `--debug` | `False` | Enable `DEBUG` logs (overrides `--verbose`); third-party loggers stay quiet. |
+| `--log-file` | `None` | Write formatted logs to the given file path (creates parent directories). |
+
+### Headless Output Formats & Exit Codes
+
+- `text` — Streams assistant output text directly.
+- `json` — Emits a single JSON summary object (`result`, `session_id`, `model`, `turns`, stop reason, and usage/cost).
+- `stream-json` — Emits incremental JSONL event records as the turn executes.
+
+| Exit Code | Stop Reason | Meaning |
+| :--- | :--- | :--- |
+| `0` | `end_turn` / `length` | Completed normally (or truncated at token limit). |
+| `1` | `error` | Runtime or provider API error. |
+| `2` | Invalid args | Invalid CLI arguments, unreadable `--log-file`, missing prompt, or non-TTY TUI launch. |
+| `3` | `max_turns` | Exceeded `--max-turns`. |
+| `4` | `max_budget` | Exceeded `--max-budget-usd`. |
+| `5` | `permission_denied` | A tool call was denied (including fail-closed headless approvals). |
+| `130` | `interrupted` | Interrupted by `SIGINT`. |
+
+## Interactive TUI & Keybindings
+
+The TUI provides a scrollable conversation transcript, a live status bar (model, provider, `cwd`, git branch, context usage, estimated cost, permission mode, reasoning effort), a multi-line composer with slash-command autocomplete, collapsible reasoning blocks, and `ToolCard` widgets with diffs and elapsed times.
+
+| Key | Action |
+| :--- | :--- |
+| `Enter` | Submit the prompt (or accept the highlighted slash-command suggestion). |
+| `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert a newline in the composer. |
+| `Alt+F` / `Alt+B` | Move cursor forward / backward by word. |
+| `PageUp` / `PageDown` | Scroll the transcript when the composer is not scrollable. |
+| `Shift+Tab` | Cycle permission mode (`plan` → `ask` → `auto_edit` → `full_auto`). |
+| `Ctrl+T` | Cycle reasoning effort (`off` → `low` → `medium` → `high`). |
+| `Esc` | Cancel the active turn or dismiss active prompts. |
+| `Ctrl+C` | Interrupt the active turn; press twice within 1.5s while idle to exit. |
+
+## Built-in Slash Commands
+
+Leading slash commands are completed by the autocomplete dropdown alongside discovered workspace skills.
+
+| Command | Behavior |
+| :--- | :--- |
+| `/clear` | Clear the conversation and start a new session. |
+| `/cost` | Show session token usage and estimated USD cost breakdown (including per-model totals after switches). |
+| `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
+| `/exit` | Exit `the-harness`. |
+| `/model` | List configured/known models, or switch with `/model <id>`, `/model <provider>:<id>`, or `/model <#>`. |
+| `/reasoning` | Cycle reasoning effort, or set explicitly with `/reasoning off\|low\|medium\|high`. |
+
+## Built-in Tools
+
+All tools are registered in `src/the_harness/tools/__init__.py` (`build_default_registry()`).
+
+| Tool | Risk Tier | Parameters | Key Behavior |
+| :--- | :--- | :--- | :--- |
+| `Read` | `read_only` | `file_path`, `offset`, `limit` | 1-based line numbers, pagination, binary detection, directory listing fallback, SHA-256 snapshot recording. |
+| `Write` | `write` | `file_path`, `content` | Creates parent dirs, stale-read guard against snapshots, preserves permissions, atomic write, unified diff, LSP notify. |
+| `Edit` | `write` | `file_path`, `old_string`, `new_string`, `replace_all` | Unique search/replace (or `replace_all`), CRLF preservation, stale-read guard, unified diff, LSP notify. |
+| `Glob` | `read_only` | `pattern`, `path` | `rg --files` with Python fallback, respects `.gitignore`, skips noisy dirs, newest-mtime order. |
+| `Grep` | `read_only` | `pattern`, `path`, `glob`, `type`, `case_insensitive`, `literal`, `context`, `output_mode` | `ripgrep` with Python fallback; bounded content, count, or `files_with_matches` output. |
+| `Bash` | `execute` | `command`, `timeout`, `cwd` | Async subprocess with `start_new_session=True`, process-group kill, live output streaming, default `60`s / max `600`s timeout, truncated output spilled to temp `the-harness-bash-*.log` (allow-listed for `Read`). |
+| `Skill` | `read_only` | `name`, `args` | Resolves a discovered `.claude/skills/<name>/SKILL.md` skill with argument substitution and optional forked execution. |
+| `LSP` | `read_only` | `operation`, `filePath`, `line`, `character` | Supports `goToDefinition` and `findReferences` (plus passive diagnostics after edits) when `CODECRAFTERS_LSP_URL` is configured. |
+
+## Configuration & Providers
+
+Configuration loads in strict precedence order:
+
+1. CLI flags (`--provider`, `--model`, `--base-url`, etc.)
+2. Environment variables (`.env` loaded via `python-dotenv` at CLI startup)
+3. Project config: `.harness/config.toml`
+4. User config: `~/.config/the-harness/config.toml`
+5. Built-in defaults
+
+Raw `api_key` fields are **rejected** in TOML configs; always configure `api_key_env` pointing to an environment variable name.
+
+### Built-in Providers
+
+| Provider | Default Base URL | Default Model | API Key Env | Requires Key |
+| :--- | :--- | :--- | :--- | :--- |
+| `openrouter` | `https://openrouter.ai/api/v1` | `anthropic/claude-haiku-4.5` | `OPENROUTER_API_KEY` | Yes |
+| `openai` | `https://api.openai.com/v1` | `gpt-4o` | `OPENAI_API_KEY` | Yes |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.5-flash` | `GEMINI_API_KEY` | Yes |
+| `ollama` | `http://localhost:11434/v1` | `llama3.2` | `OLLAMA_API_KEY` | No |
+
+Built-in default model metadata includes `openrouter:anthropic/claude-haiku-4.5` (`context_window = 200_000`, pricing, tools, vision, and reasoning flags).
+
+### TOML Schema & Environment Variables
+
+Top-level TOML keys: `provider`, `model`, `base_url`, `request_timeout_seconds` (default `120`), `context_safety_reserve` (default `4096`).
+
+```toml
+provider = "openrouter"
+model = "anthropic/claude-haiku-4.5"
+request_timeout_seconds = 120
+context_safety_reserve = 4096
+
+[providers.custom]
+base_url = "https://example.com/v1"
+default_model = "my-model"
+api_key_env = "CUSTOM_API_KEY"
+requires_api_key = true
+
+[models."custom:my-model"]
+context_window = 128000
+input_cost_per_million = 1.0
+output_cost_per_million = 3.0
+cache_read_cost_per_million = 0.1
+supports_tools = true
+supports_vision = false
+supports_reasoning = true
+context_safety_reserve = 4096
+```
+
+Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+
+## Permission Modes, Reasoning & Safety
+
+### Permission Modes
+
+| Mode | Behavior |
+| :--- | :--- |
+| `plan` | Read-only workspace calls allowed; mutating, executing, external, and sensitive-file calls denied. |
+| `ask` | Default. Workspace read-only calls allowed; write, execute, external, and sensitive-file calls prompt inline. |
+| `auto_edit` | Workspace read-only and write calls allowed; execute, external, and sensitive-file calls prompt inline. |
+| `full_auto` | Auto-allows non-sensitive tool calls; sensitive files still require explicit per-call approval. |
+
+Inline approval prompts offer **Allow once**, **Allow for session**, and **Deny** (with optional feedback returned to the model). Headless mode fails closed whenever approval is required and exits with code `5`.
+
+### Workspace Boundary & Secret Guardrails
+
+- External paths outside `workspace_root` prompt for approval (except session `Bash` spill logs allow-listed for `Read`).
+- Sensitive paths (`.env`, `.env.*` except `.env.example`/`.env.sample`/`.env.template`, `*.pem`, `*.key`, and `~/.ssh/*`) require explicit per-call approval, never receive session grants, and redact approval previews.
+- `SecretRedactionFilter` scrubs API keys, `Bearer` tokens, and common secret patterns from logs and normalized API errors.
+
+### Reasoning Effort
+
+Supported levels: `off`, `low`, `medium`, `high`. For OpenRouter endpoints, requests send `extra_body={"reasoning": {"effort": "<level>"}}`; other reasoning-capable OpenAI-compatible endpoints send `reasoning_effort="<level>"`. Parameters are omitted when `supports_reasoning=false`.
+
+## Instructions, Skills, Context Budget & Session Storage
+
+- **Instruction discovery:** Loads `AGENTS.md` / `CLAUDE.md` from `~/.config/the-harness/` and from `git_root` down to `workspace_root`, ordered outermost-to-innermost (default caps: `16_000` chars per file, `32_000` chars total).
+- **Skills:** Discovers `.claude/skills/<name>/SKILL.md` with YAML frontmatter fields `name`, `description`, optional `arguments`, and optional `context: fork` (runs in an isolated subagent).
+- **Context budget & pruning:** Estimates tokens locally (`4` UTF-8 bytes/token) when provider usage is absent, enforces `context_window - context_safety_reserve` (default reserve `4096`), and prunes bulky stale tool outputs before raising a context-overflow error.
+- **Retries & usage:** Retries transient errors (`429`, `5xx`, timeouts, connection errors) up to 3 times with exponential backoff, jitter, and `Retry-After` handling. Sends `stream_options={"include_usage": True}` with HTTP `400` fallback.
+- **Local session storage:** Persists append-only JSONL transcripts and an atomic `index.json` under `~/.local/share/the-harness/sessions/<sha256(canonical_workspace_root)>/`.

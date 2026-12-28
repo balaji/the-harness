@@ -11,7 +11,7 @@ from textual.binding import Binding
 
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
-from the_harness.runtime import next_permission_mode
+from the_harness.runtime import allowed_reasoning_efforts, next_permission_mode
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from textual.binding import BindingType
+    from textual.widget import Widget
     from textual.worker import Worker
 
     from the_harness.config import ConfiguredModel
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from the_harness.runtime import ApprovalCallback
     from the_harness.session import Session
     from the_harness.tui.model_picker import ModelPicker
+    from the_harness.tui.reasoning_picker import ReasoningPicker
 
 
 class HarnessTuiApp(App[None]):
@@ -217,6 +219,18 @@ class HarnessTuiApp(App[None]):
         await self._overlays.close_model_picker()
         self.query_one("#composer", PromptComposer).focus_input()
 
+    async def on_reasoning_picker_selected(self, event: ReasoningPicker.Selected) -> None:
+        """Apply the reasoning effort selected from the interactive picker and refocus composer."""
+        event.stop()
+        await self._overlays.close_reasoning_picker()
+        await self._apply_builtin_command("reasoning", event.effort.value)
+
+    async def on_reasoning_picker_cancelled(self, event: ReasoningPicker.Cancelled) -> None:
+        """Dismiss the interactive reasoning picker and return focus to the composer."""
+        event.stop()
+        await self._overlays.close_reasoning_picker()
+        self.query_one("#composer", PromptComposer).focus_input()
+
     def _build_initial_snapshot(self) -> StatusSnapshot:
         config = self._harness.config
         return StatusSnapshot(
@@ -231,9 +245,9 @@ class HarnessTuiApp(App[None]):
     def _create_session(self) -> Session:
         return self._harness.create_session(include_user_global=self._include_user_global)
 
-    async def _mount_before_composer(self, picker: ModelPicker) -> None:
+    async def _mount_before_composer(self, widget: Widget) -> None:
         composer = self.query_one("#composer", PromptComposer)
-        await self.mount(picker, before=composer)
+        await self.mount(widget, before=composer)
 
     async def _apply_builtin_command(self, command: str, args: str) -> None:
         result = execute_slash_command(
@@ -247,6 +261,15 @@ class HarnessTuiApp(App[None]):
             self._last_listed_models = result.displayed_models
         if result.open_model_picker and result.displayed_models is not None:
             await self._overlays.open_model_picker(result.displayed_models, result.picker_query)
+            return
+        if result.open_reasoning_picker:
+            spec = self._harness.config.active_model_spec()
+            supports_reasoning = None if spec.is_fallback else spec.supports_reasoning
+            await self._overlays.open_reasoning_picker(
+                self._harness.reasoning_effort,
+                options=allowed_reasoning_efforts(spec),
+                supports_reasoning=supports_reasoning,
+            )
             return
         if result.status_updates:
             self.query_one("#status-bar", StatusBar).update_fields(**result.status_updates)

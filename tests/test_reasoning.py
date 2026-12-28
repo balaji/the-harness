@@ -12,7 +12,9 @@ from the_harness.config import ModelSpec, load_config
 from the_harness.runtime import (
     AgentLoop,
     ReasoningEffort,
+    allowed_reasoning_efforts,
     build_reasoning_request_kwargs,
+    clamp_reasoning_effort,
     next_reasoning_effort,
     parse_reasoning_effort,
 )
@@ -82,8 +84,107 @@ class TestReasoningHelpers:
         assert parse_reasoning_effort("MEDIUM") is ReasoningEffort.medium
         assert parse_reasoning_effort("high") is ReasoningEffort.high
 
+    def test_allowed_and_clamped_reasoning_efforts_from_model_spec(self) -> None:
+        mandatory_low = ModelSpec(
+            id="gemini-3.1-pro-preview",
+            provider="google",
+            supports_reasoning=True,
+            reasoning_efforts=("low", "medium", "high"),
+            default_reasoning_effort="high",
+        )
+        assert allowed_reasoning_efforts(mandatory_low) == (
+            ReasoningEffort.low,
+            ReasoningEffort.medium,
+            ReasoningEffort.high,
+        )
+        assert clamp_reasoning_effort(ReasoningEffort.off, mandatory_low) is ReasoningEffort.high
+        assert next_reasoning_effort(ReasoningEffort.off, mandatory_low) is ReasoningEffort.low
+        assert next_reasoning_effort(ReasoningEffort.high, mandatory_low) is ReasoningEffort.low
+
+        mandatory_medium = ModelSpec(
+            id="gpt-5.2-pro",
+            provider="openai",
+            supports_reasoning=True,
+            reasoning_efforts=("medium", "high", "xhigh"),
+        )
+        assert allowed_reasoning_efforts(mandatory_medium) == (
+            ReasoningEffort.medium,
+            ReasoningEffort.high,
+            ReasoningEffort.xhigh,
+        )
+        assert (
+            clamp_reasoning_effort(ReasoningEffort.low, mandatory_medium) is ReasoningEffort.medium
+        )
+
+        helium = ModelSpec(
+            id="gemini-helium",
+            provider="google",
+            supports_reasoning=True,
+            reasoning_efforts=("minimal", "low", "medium", "high", "xhigh"),
+            default_reasoning_effort="high",
+        )
+        assert allowed_reasoning_efforts(helium) == (
+            ReasoningEffort.minimal,
+            ReasoningEffort.low,
+            ReasoningEffort.medium,
+            ReasoningEffort.high,
+            ReasoningEffort.xhigh,
+        )
+
+        with_max = ModelSpec(
+            id="anthropic/claude-fable-5",
+            provider="openrouter",
+            supports_reasoning=True,
+            reasoning_efforts=("low", "medium", "high", "xhigh", "max"),
+        )
+        assert allowed_reasoning_efforts(with_max) == (
+            ReasoningEffort.low,
+            ReasoningEffort.medium,
+            ReasoningEffort.high,
+            ReasoningEffort.xhigh,
+            ReasoningEffort.max,
+        )
+
+        with_none = ModelSpec(
+            id="gpt-5.1",
+            provider="openai",
+            supports_reasoning=True,
+            reasoning_efforts=("none", "low", "medium", "high"),
+        )
+        assert allowed_reasoning_efforts(with_none) == (
+            ReasoningEffort.off,
+            ReasoningEffort.low,
+            ReasoningEffort.medium,
+            ReasoningEffort.high,
+        )
+
+        with_toggle = ModelSpec(
+            id="custom",
+            provider="openrouter",
+            supports_reasoning=True,
+            reasoning_efforts=("low", "high"),
+            reasoning_toggle=True,
+        )
+        assert allowed_reasoning_efforts(with_toggle) == (
+            ReasoningEffort.off,
+            ReasoningEffort.low,
+            ReasoningEffort.high,
+        )
+
+    def test_build_reasoning_request_kwargs_clamps_mandatory_model(self) -> None:
+        cfg = _make_config(provider="openrouter", model="anthropic/claude-fable-5")
+        mandatory = ModelSpec(
+            id="anthropic/claude-fable-5",
+            provider="openrouter",
+            supports_reasoning=True,
+            reasoning_efforts=("low", "medium", "high", "xhigh", "max"),
+        )
+        assert build_reasoning_request_kwargs(cfg, ReasoningEffort.off, mandatory) == {
+            "extra_body": {"reasoning": {"effort": "low"}}
+        }
+
     def test_parse_reasoning_effort_rejects_invalid_value(self) -> None:
-        with pytest.raises(ValueError, match="off, low, medium, high"):
+        with pytest.raises(ValueError, match="off, minimal, low, medium, high, xhigh, max"):
             parse_reasoning_effort("turbo")
 
     def test_build_reasoning_request_kwargs_mapping(self) -> None:

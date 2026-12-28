@@ -131,7 +131,12 @@ class TestModelsDevV2ShardParsing:
                     },
                     "capabilities": {
                         "tools": {"supported": True},
-                        "reasoning": {"supported": True},
+                        "reasoning": {
+                            "supported": True,
+                            "effort": ["low", "medium", "high", "low"],
+                            "default": {"type": "effort", "value": "high"},
+                            "toggle": False,
+                        },
                     },
                     "modalities": {"input": ["text", "image/png"], "output": ["text"]},
                 },
@@ -187,6 +192,9 @@ class TestModelsDevV2ShardParsing:
         assert haiku.supports_tools is True
         assert haiku.supports_vision is True
         assert haiku.supports_reasoning is True
+        assert haiku.reasoning_efforts == ("low", "medium", "high")
+        assert haiku.default_reasoning_effort == "high"
+        assert haiku.reasoning_toggle is False
 
         # Deprecated models remain available and explicit cache.read is extracted.
         explicit = parsed["openrouter:explicit-cache-model"]

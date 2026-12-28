@@ -264,3 +264,21 @@ ModelPicker {
     color: $text-muted;
 }
 """
+
+REASONING_PICKER_CSS = """
+ReasoningPicker {
+    height: auto;
+    max-height: 12;
+    margin: 0 1 1 1;
+    padding: 0 1;
+    border: round $primary;
+    background: $surface;
+}
+#reasoning-picker-list {
+    height: auto;
+    max-height: 8;
+    overflow-y: auto;
+    border: none;
+    background: transparent;
+}
+"""

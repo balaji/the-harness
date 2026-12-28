@@ -13,6 +13,7 @@ from the_harness.config import (
 )
 from the_harness.runtime import (
     ReasoningEffort,
+    allowed_reasoning_efforts,
     format_cost_report,
     parse_reasoning_effort,
 )
@@ -37,6 +38,7 @@ class SlashCommandResult:
     status_updates: dict[str, Any] = field(default_factory=dict)
     displayed_models: tuple[ConfiguredModel, ...] | None = None
     open_model_picker: bool = False
+    open_reasoning_picker: bool = False
     picker_query: str = ""
 
 
@@ -161,6 +163,7 @@ def _model_picker_result(
 
 
 def _switch_to_target(target: str, *, harness: Harness) -> SlashCommandResult:
+    previous_effort = harness.reasoning_effort
     try:
         new_config = harness.switch_model(target)
     except ConfigError as exc:
@@ -172,17 +175,24 @@ def _switch_to_target(target: str, *, harness: Harness) -> SlashCommandResult:
         lines[0] += f" (ctx: {context_window:,})"
     elif spec.is_fallback:
         lines[0] += " (unlisted; fallback metadata)"
+    status_updates: dict[str, Any] = {
+        "model": new_config.model,
+        "provider": new_config.provider,
+        "context_window": context_window,
+    }
+    if harness.reasoning_effort is not previous_effort:
+        lines.append(
+            f"Reasoning effort adjusted from {previous_effort.value} to "
+            f"{harness.reasoning_effort.value} for {new_config.provider}/{new_config.model}."
+        )
+        status_updates["reasoning_effort"] = harness.reasoning_effort
     warning = _unsupported_reasoning_note(new_config, harness.reasoning_effort)
     if warning is not None:
         lines.append(warning)
     return SlashCommandResult(
         notice="\n".join(lines),
         notice_class="notice-info",
-        status_updates={
-            "model": new_config.model,
-            "provider": new_config.provider,
-            "context_window": context_window,
-        },
+        status_updates=status_updates,
         displayed_models=None,
     )
 
@@ -203,13 +213,23 @@ def _handle_cost_command(
 
 def _handle_reasoning_command(args: str, *, harness: Harness) -> SlashCommandResult:
     if not args:
-        effort = harness.cycle_reasoning_effort()
-    else:
-        try:
-            effort = parse_reasoning_effort(args)
-        except ValueError as exc:
-            return SlashCommandResult(notice=f"[error] {exc}", notice_class="notice-error")
-        harness.set_reasoning_effort(effort)
+        return SlashCommandResult(open_reasoning_picker=True)
+    try:
+        effort = parse_reasoning_effort(args)
+    except ValueError as exc:
+        return SlashCommandResult(notice=f"[error] {exc}", notice_class="notice-error")
+    spec = harness.config.active_model_spec()
+    allowed = allowed_reasoning_efforts(spec)
+    if spec.supports_reasoning and effort not in allowed:
+        valid = ", ".join(level.value for level in allowed)
+        return SlashCommandResult(
+            notice=(
+                f"[error] Reasoning effort '{effort.value}' is not supported by "
+                f"{harness.config.provider}/{harness.config.model}. Choose from: {valid}"
+            ),
+            notice_class="notice-error",
+        )
+    harness.set_reasoning_effort(effort)
 
     lines = [f"Reasoning effort set to {effort.value}"]
     warning = _unsupported_reasoning_note(harness.config, effort)

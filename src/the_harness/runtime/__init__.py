@@ -45,7 +45,9 @@ from the_harness.runtime.pricing import (
 from the_harness.runtime.reasoning import (
     REASONING_EFFORT_CYCLE,
     ReasoningEffort,
+    allowed_reasoning_efforts,
     build_reasoning_request_kwargs,
+    clamp_reasoning_effort,
     next_reasoning_effort,
     parse_reasoning_effort,
 )
@@ -81,7 +83,9 @@ __all__ = [
     "TurnError",
     "TurnStart",
     "TurnUsage",
+    "allowed_reasoning_efforts",
     "build_reasoning_request_kwargs",
+    "clamp_reasoning_effort",
     "estimate_assistant_output_tokens",
     "estimate_message_tokens",
     "estimate_request_tokens",

@@ -26,6 +26,8 @@ from the_harness.runtime import (
     TurnComplete,
     TurnError,
     TurnUsage,
+    allowed_reasoning_efforts,
+    clamp_reasoning_effort,
     next_reasoning_effort,
 )
 from the_harness.session import Session, SessionStore, session_from_raw_messages
@@ -147,6 +149,11 @@ class Harness:
                 new_config.resolve_api_key()
         self._config = new_config
         self._known_models.add((new_config.provider, new_config.model))
+        new_spec = new_config.active_model_spec()
+        if new_spec.supports_reasoning and self._reasoning_effort not in allowed_reasoning_efforts(
+            new_spec
+        ):
+            self._reasoning_effort = clamp_reasoning_effort(self._reasoning_effort, new_spec)
         logger.info("Switched model to %s:%s", new_config.provider, new_config.model)
         return new_config
 
@@ -157,8 +164,9 @@ class Harness:
         return effort
 
     def cycle_reasoning_effort(self) -> ReasoningEffort:
-        """Advance reasoning effort to the next value in the interactive cycle."""
-        return self.set_reasoning_effort(next_reasoning_effort(self._reasoning_effort))
+        """Advance reasoning effort to the next allowed value for the active model."""
+        spec = self._resolve_config().active_model_spec()
+        return self.set_reasoning_effort(next_reasoning_effort(self._reasoning_effort, spec))
 
     def create_session(
         self,

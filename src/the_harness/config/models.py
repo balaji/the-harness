@@ -26,6 +26,9 @@ class ModelSpec:
     supports_tools: bool = True
     supports_vision: bool = False
     supports_reasoning: bool = False
+    reasoning_efforts: tuple[str, ...] = ()
+    default_reasoning_effort: str | None = None
+    reasoning_toggle: bool | None = None
     context_safety_reserve: int | None = None
     is_fallback: bool = False
 

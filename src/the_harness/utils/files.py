@@ -10,6 +10,7 @@ from the_harness.utils.text import truncate_output
 
 DIFF_CONTEXT_LINES = 3
 _HASH_CHUNK_BYTES = 65_536
+_EXEMPT_ENV_NAMES: frozenset[str] = frozenset({".env.example", ".env.sample", ".env.template"})
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,18 @@ class FileSnapshot:
 def resolve_tool_path(file_path: str, workspace_root: Path) -> Path:
     """Resolve ``file_path`` relative to ``workspace_root`` with ``~`` expansion."""
     return (workspace_root / Path(file_path).expanduser()).resolve()
+
+
+def is_sensitive_path(resolved_path: Path) -> bool:
+    """Return ``True`` when ``resolved_path`` matches a protected secret path."""
+    # Compute dynamically so runtime HOME changes and OS symlinks resolve accurately.
+    ssh_dir = (Path.home() / ".ssh").resolve()
+    if resolved_path.is_relative_to(ssh_dir):
+        return True
+    name = resolved_path.name.lower()
+    if name in _EXEMPT_ENV_NAMES:
+        return False
+    return name == ".env" or name.startswith(".env.") or name.endswith((".pem", ".key"))
 
 
 def display_path(target: Path, workspace_root: Path) -> str:

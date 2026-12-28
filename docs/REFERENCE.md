@@ -47,11 +47,12 @@ cat diff.txt | th -p "Review these changes" [options]
 
 ## Interactive TUI & Keybindings
 
-The TUI provides a scrollable conversation transcript, a live status bar (model, provider, `cwd`, git branch, context usage, estimated cost, permission mode, reasoning effort), a multi-line composer with slash-command autocomplete, collapsible reasoning blocks, and `ToolCard` widgets with diffs and elapsed times.
+The TUI provides a scrollable conversation transcript, a live status bar (model, provider, `cwd`, git branch, context usage, estimated cost, permission mode, reasoning effort), a multi-line composer with slash-command and `@file` autocomplete, collapsible reasoning blocks, and `ToolCard` widgets with diffs and elapsed times.
 
 | Key | Action |
 | :--- | :--- |
-| `Enter` | Submit the prompt (or accept the highlighted slash-command suggestion). |
+| `Enter` | Submit the prompt (or accept the highlighted autocomplete suggestion). |
+| `Tab` | Accept the highlighted autocomplete suggestion. |
 | `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert a newline in the composer. |
 | `Up` / `Down` | Navigate persistent prompt history at the first / last line (or move cursor inside multi-line drafts). |
 | `Alt+F` / `Alt+B` | Move cursor forward / backward by word. |
@@ -62,6 +63,12 @@ The TUI provides a scrollable conversation transcript, a live status bar (model,
 | `Ctrl+C` | Interrupt the active turn; press twice within 1.5s while idle to exit. |
 
 Prefix a prompt with `!` (e.g. `!git status`) to run a shell command asynchronously in the workspace root without sending an LLM turn or mutating the session transcript. Prompt history is persisted to `~/.config/the-harness/history.jsonl` (bounded, skipping empty entries and consecutive duplicates).
+
+### File Mentions (`@file`)
+
+Type `@<query>` at the start of a line or after whitespace (ignoring email-like `user@domain` text) to open a fuzzy workspace-path picker that excludes `.gitignore`d files and skipped directories (`.git`, `node_modules`, `.venv`, `__pycache__`). Use `Up`/`Down`, `Tab`, `Enter`, `Escape`, or click an option to select; accepting replaces only the active `@query` token.
+
+Submitting a prompt containing `@path/to/file` or `@path/to/file:start-end` resolves each valid workspace file into a structured 1-based line-numbered context block appended to the user message in both the TUI and headless `-p`/eval flows. Unmatched `@tokens` (decorators, nonexistent paths) remain literal. Sensitive paths (`.env`, `*.pem`, `*.key`, `~/.ssh/*`), paths outside `workspace_root`, binary files, directories, and invalid ranges are blocked with explicit non-fatal notices, and per-file/total line/character caps truncate oversized attachments with a visible notice.
 
 ## Built-in Slash Commands
 

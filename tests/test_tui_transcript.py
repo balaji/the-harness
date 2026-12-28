@@ -181,7 +181,7 @@ class TestTranscriptPilot:
                 assert transcript.scroll_y == scrolled_y
                 assert transcript.vertical_scrollbar.position == scrolled_y
 
-                transcript.scroll_end(animate=False)
+                transcript.scroll_end(animate=False, immediate=True)
                 await pilot.pause()
                 assert transcript.auto_follow is True
                 assert transcript.vertical_scrollbar.position == transcript.scroll_y
@@ -204,6 +204,43 @@ class TestTranscriptPilot:
                 await pilot.press("pagedown")
                 await pilot.pause()
                 assert transcript.scroll_y > pageup_y
+                assert transcript.vertical_scrollbar.position == transcript.scroll_y
+
+        asyncio.run(_run())
+
+    def test_pending_follow_scroll_does_not_override_manual_scroll_up(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            async with app.run_test(size=(80, 20)) as pilot:
+                await pilot.pause()
+                transcript = app.query_one("#transcript", TranscriptView)
+                for idx in range(40):
+                    await transcript.mount(UserMessage(f"Line {idx}"))
+                await pilot.pause()
+                await pilot.pause()
+                assert transcript.auto_follow is True
+                assert transcript.scroll_y == transcript.max_scroll_y
+
+                transcript.follow_if_enabled()
+                transcript.post_message(
+                    MouseScrollUp(
+                        transcript,
+                        5,
+                        5,
+                        0,
+                        0,
+                        0,
+                        shift=False,
+                        meta=False,
+                        ctrl=False,
+                        screen_x=5,
+                        screen_y=5,
+                    )
+                )
+                await pilot.pause()
+                await pilot.pause()
+                assert transcript.auto_follow is False
+                assert transcript.scroll_y < transcript.max_scroll_y
                 assert transcript.vertical_scrollbar.position == transcript.scroll_y
 
         asyncio.run(_run())

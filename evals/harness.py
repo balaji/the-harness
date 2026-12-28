@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from openai import AsyncOpenAI
 
 from the_harness.harness import Harness
-from the_harness.prompt import build_system_prompt
+from the_harness.prompt import build_system_prompt, resolve_prompt_mentions
 from the_harness.runtime import (
     AgentEvent,
     AgentLoop,
@@ -265,7 +265,8 @@ async def _build_session(
             ).render()
         )
         session.add_system_message(active_prompt)
-        session.add_user_message(prompt)
+        resolution = await asyncio.to_thread(resolve_prompt_mentions, prompt, workspace_root)
+        session.add_user_message(resolution.content)
         return session
 
     harness = Harness(workspace_root=workspace_root, registry=registry)

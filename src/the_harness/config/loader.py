@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from dotenv import load_dotenv
 
 from the_harness.config.defaults import (
+    DEFAULT_CONTEXT_SAFETY_RESERVE,
     DEFAULT_MODELS,
     DEFAULT_PROVIDER,
     DEFAULT_PROVIDERS,
@@ -33,6 +34,7 @@ class _ConfigState:
     model: str | None
     base_url: str | None
     timeout: int
+    context_safety_reserve: int
 
 
 def load_config(  # noqa: PLR0913
@@ -58,7 +60,13 @@ def load_config(  # noqa: PLR0913
     )
     providers = dict(DEFAULT_PROVIDERS)
     models = dict(DEFAULT_MODELS)
-    state = _ConfigState(DEFAULT_PROVIDER, None, None, DEFAULT_REQUEST_TIMEOUT_SECONDS)
+    state = _ConfigState(
+        DEFAULT_PROVIDER,
+        None,
+        None,
+        DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        DEFAULT_CONTEXT_SAFETY_RESERVE,
+    )
 
     for path in paths:
         state = _apply_toml_layer(path, providers, models, state)
@@ -84,6 +92,9 @@ def _apply_toml_layer(
         model=optional_str(data, "model", path) or state.model,
         base_url=optional_str(data, "base_url", path) or state.base_url,
         timeout=optional_positive_int(data, "request_timeout_seconds", path, state.timeout),
+        context_safety_reserve=optional_positive_int(
+            data, "context_safety_reserve", path, state.context_safety_reserve
+        ),
     )
 
 
@@ -120,7 +131,17 @@ def _apply_env_overrides(
     raw_timeout = env.get("HARNESS_REQUEST_TIMEOUT_SECONDS", "").strip()
     if raw_timeout:
         timeout = _parse_positive_int(raw_timeout, "HARNESS_REQUEST_TIMEOUT_SECONDS")
-    return _ConfigState(provider=provider, model=model, base_url=base_url, timeout=timeout)
+    context_safety_reserve = state.context_safety_reserve
+    raw_reserve = env.get("HARNESS_CONTEXT_SAFETY_RESERVE", "").strip()
+    if raw_reserve:
+        context_safety_reserve = _parse_positive_int(raw_reserve, "HARNESS_CONTEXT_SAFETY_RESERVE")
+    return _ConfigState(
+        provider=provider,
+        model=model,
+        base_url=base_url,
+        timeout=timeout,
+        context_safety_reserve=context_safety_reserve,
+    )
 
 
 def _apply_cli_overrides(
@@ -129,22 +150,33 @@ def _apply_cli_overrides(
 ) -> _ConfigState:
     if not cli_overrides:
         return state
-    provider = state.provider
-    model = state.model
-    base_url = state.base_url
-    timeout = state.timeout
-    if cli_overrides.get("provider"):
-        provider = str(cli_overrides["provider"]).strip()
-    if cli_overrides.get("model"):
-        model = str(cli_overrides["model"]).strip()
-    if cli_overrides.get("base_url"):
-        base_url = str(cli_overrides["base_url"]).strip()
-    if cli_overrides.get("request_timeout_seconds") is not None:
-        raw = cli_overrides["request_timeout_seconds"]
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
-            raise ConfigError("CLI 'request_timeout_seconds' must be a positive integer")
-        timeout = raw
-    return _ConfigState(provider=provider, model=model, base_url=base_url, timeout=timeout)
+    provider = (
+        str(cli_overrides["provider"]).strip() if cli_overrides.get("provider") else state.provider
+    )
+    model = str(cli_overrides["model"]).strip() if cli_overrides.get("model") else state.model
+    base_url = (
+        str(cli_overrides["base_url"]).strip() if cli_overrides.get("base_url") else state.base_url
+    )
+    timeout = _cli_positive_int(cli_overrides, "request_timeout_seconds", state.timeout)
+    context_safety_reserve = _cli_positive_int(
+        cli_overrides, "context_safety_reserve", state.context_safety_reserve
+    )
+    return _ConfigState(
+        provider=provider,
+        model=model,
+        base_url=base_url,
+        timeout=timeout,
+        context_safety_reserve=context_safety_reserve,
+    )
+
+
+def _cli_positive_int(cli_overrides: Mapping[str, Any], key: str, default: int) -> int:
+    if cli_overrides.get(key) is None:
+        return default
+    raw = cli_overrides[key]
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        raise ConfigError(f"CLI '{key}' must be a positive integer")
+    return raw
 
 
 def _parse_positive_int(raw: str, name: str) -> int:
@@ -175,4 +207,5 @@ def _build_config(
         request_timeout_seconds=state.timeout,
         providers=providers,
         models=models,
+        context_safety_reserve=state.context_safety_reserve,
     )

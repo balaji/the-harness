@@ -4,12 +4,21 @@ import asyncio
 import inspect
 import logging
 from contextlib import aclosing, suppress
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import httpx2
 from openai import APIError, AsyncOpenAI, OpenAIError
 
 from the_harness.config import Config, ConfigError, ModelSpec
+from the_harness.runtime.context_budget import (
+    CONTEXT_OVERFLOW_CAUSE,
+    ContextBudgetExceededError,
+    PreparedRequest,
+    estimate_assistant_output_tokens,
+    prepare_request_messages,
+    resolve_context_budget,
+)
 from the_harness.runtime.errors import is_retryable_error, normalize_api_error
 from the_harness.runtime.events import (
     AgentEvent,
@@ -23,7 +32,7 @@ from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
 from the_harness.runtime.tool_execution import ToolExecutionContext, execute_tool_call
-from the_harness.session import Session, ToolCallRecord, to_openai_messages
+from the_harness.session import Session, TokenUsage, ToolCallRecord
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -36,6 +45,12 @@ CANCELLED_TOOL_RESULT = "Cancelled by user"
 logger = logging.getLogger(__name__)
 _STREAM_OPTIONS: dict[str, bool] = {"include_usage": True}
 _RETRYABLE_EXC_TYPES = (OpenAIError, httpx2.HTTPError, TimeoutError, ConnectionError)
+
+
+@dataclass(frozen=True)
+class _TurnStreamOutcome:
+    accumulator: StreamAccumulator
+    prepared: PreparedRequest
 
 
 class AgentLoop:
@@ -52,7 +67,14 @@ class AgentLoop:
         max_budget_usd: float | None = None,
         retry_policy: RetryPolicy | None = None,
         permission_policy: PermissionPolicy | None = None,
+        context_safety_reserve: int | None = None,
     ) -> None:
+        if context_safety_reserve is not None and (
+            isinstance(context_safety_reserve, bool)
+            or not isinstance(context_safety_reserve, int)
+            or context_safety_reserve <= 0
+        ):
+            raise ValueError("context_safety_reserve must be a positive integer")
         self._config = config
         self._registry = registry
         self._ctx = ctx
@@ -65,6 +87,7 @@ class AgentLoop:
             if permission_policy is not None
             else PermissionPolicy(mode=PermissionMode.ask)
         )
+        self._context_safety_reserve = context_safety_reserve
         self._include_usage = True
 
     @property
@@ -86,17 +109,17 @@ class AgentLoop:
             yield TurnStart(turn=turn)
             _attach_new_diagnostics(session, self._ctx.lsp_tool)
 
-            outcome: list[AgentEvent | StreamAccumulator] = []
+            outcome: list[_TurnStreamOutcome] = []
             async with aclosing(self._stream_turn(turn, session, tools_catalog)) as stream_items:
                 async for item in stream_items:
-                    if isinstance(item, StreamAccumulator):
+                    if isinstance(item, _TurnStreamOutcome):
                         outcome.append(item)
                     else:
                         yield item
             if not outcome:
                 return
-            accumulator = outcome[0]
-            assert isinstance(accumulator, StreamAccumulator)
+            accumulator = outcome[0].accumulator
+            prepared = outcome[0].prepared
 
             if not accumulator.saw_choice:
                 yield TurnError(
@@ -106,12 +129,11 @@ class AgentLoop:
                 )
                 return
 
-            if accumulator.usage is not None:
-                turn_usage = attach_estimated_cost(accumulator.usage, self._resolve_model_spec())
-                session.record_usage(turn_usage)
-                yield TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
-
             recorded = accumulator.record_assistant_message(session)
+            turn_usage = self._resolve_turn_usage(turn, accumulator, recorded, prepared)
+            session.record_usage(turn_usage)
+            yield TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
+
             terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
             if terminal_event is not None:
                 yield terminal_event
@@ -132,13 +154,20 @@ class AgentLoop:
         turn: int,
         session: Session,
         tools_catalog: Any,
-    ) -> AsyncIterator[AgentEvent | StreamAccumulator]:
+    ) -> AsyncIterator[AgentEvent | _TurnStreamOutcome]:
+        try:
+            prepared = self._prepare_request(session, tools_catalog)
+        except ContextBudgetExceededError as exc:
+            logger.warning("Context budget overflow on turn %d: %s", turn, exc)
+            yield TurnError(turn=turn, message=str(exc), cause=CONTEXT_OVERFLOW_CAUSE)
+            return
+
         max_retries = max(0, self._retry_policy.max_retries)
         for attempt in range(max_retries + 1):
             accumulator = StreamAccumulator(turn)
             stream: Any = None
             try:
-                stream = await self._open_stream(session, tools_catalog)
+                stream = await self._open_stream(session, tools_catalog, prepared=prepared)
                 async for chunk in stream:
                     for event in accumulator.add_chunk(chunk):
                         yield event
@@ -172,17 +201,22 @@ class AgentLoop:
                 )
                 await self._retry_policy.sleep(delay)
             else:
-                yield accumulator
+                yield _TurnStreamOutcome(accumulator=accumulator, prepared=prepared)
                 return
 
     async def _open_stream(
         self,
         session: Session,
         tools_catalog: Any,
+        *,
+        prepared: PreparedRequest | None = None,
     ) -> AsyncIterator[Any]:
+        active_prepared = (
+            prepared if prepared is not None else self._prepare_request(session, tools_catalog)
+        )
         kwargs: dict[str, Any] = {
             "model": self._config.model,
-            "messages": to_openai_messages(session),
+            "messages": active_prepared.messages,
             "tools": tools_catalog,
             "stream": True,
         }
@@ -199,6 +233,38 @@ class AgentLoop:
                 kwargs.pop("stream_options", None)
                 return await self._client.chat.completions.create(**kwargs)
             raise
+
+    def _prepare_request(self, session: Session, tools_catalog: Any) -> PreparedRequest:
+        budget = resolve_context_budget(
+            self._config,
+            self._resolve_model_spec(),
+            safety_reserve_override=self._context_safety_reserve,
+        )
+        return prepare_request_messages(session, tools=tools_catalog, budget=budget)
+
+    def _resolve_turn_usage(
+        self,
+        turn: int,
+        accumulator: StreamAccumulator,
+        recorded: Any,
+        prepared: PreparedRequest,
+    ) -> TokenUsage:
+        if accumulator.usage is not None:
+            raw_usage = accumulator.usage
+        else:
+            estimated_output = estimate_assistant_output_tokens(recorded)
+            raw_usage = TokenUsage(
+                input_tokens=prepared.estimated_input_tokens,
+                output_tokens=estimated_output,
+                cached_tokens=0,
+            )
+            logger.debug(
+                "Using local token estimate for turn %d (input=%d output=%d)",
+                turn,
+                raw_usage.input_tokens,
+                raw_usage.output_tokens,
+            )
+        return attach_estimated_cost(raw_usage, self._resolve_model_spec())
 
     async def _run_tool_calls(
         self,

@@ -1,3 +1,15 @@
+from the_harness.runtime.context_budget import (
+    CONTEXT_OVERFLOW_CAUSE,
+    ContextBudget,
+    ContextBudgetExceededError,
+    PreparedRequest,
+    estimate_assistant_output_tokens,
+    estimate_message_tokens,
+    estimate_request_tokens,
+    estimate_text_tokens,
+    prepare_request_messages,
+    resolve_context_budget,
+)
 from the_harness.runtime.events import (
     AgentEvent,
     ApprovalRequired,
@@ -28,6 +40,7 @@ from the_harness.runtime.pricing import format_usage_summary, is_model_priced
 from the_harness.runtime.retry import RetryPolicy
 
 __all__ = [
+    "CONTEXT_OVERFLOW_CAUSE",
     "DEFAULT_MAX_TURNS",
     "AgentEvent",
     "AgentLoop",
@@ -36,10 +49,13 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalRequest",
     "ApprovalRequired",
+    "ContextBudget",
+    "ContextBudgetExceededError",
     "PermissionAction",
     "PermissionEvaluation",
     "PermissionMode",
     "PermissionPolicy",
+    "PreparedRequest",
     "ReasoningDelta",
     "RetryPolicy",
     "TextDelta",
@@ -51,7 +67,13 @@ __all__ = [
     "TurnError",
     "TurnStart",
     "TurnUsage",
+    "estimate_assistant_output_tokens",
+    "estimate_message_tokens",
+    "estimate_request_tokens",
+    "estimate_text_tokens",
     "format_usage_summary",
     "is_model_priced",
     "next_permission_mode",
+    "prepare_request_messages",
+    "resolve_context_budget",
 ]

@@ -4,7 +4,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from the_harness.config import ConfigError, ModelSpec, ProviderProfile, load_config
+from the_harness.config import (
+    DEFAULT_CONTEXT_SAFETY_RESERVE,
+    ConfigError,
+    ModelSpec,
+    ProviderProfile,
+    load_config,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -44,6 +50,7 @@ class TestConfigDefaults:
         assert config.provider == "openrouter"
         assert config.base_url == "https://openrouter.ai/api/v1"
         assert config.model == "anthropic/claude-haiku-4.5"
+        assert config.context_safety_reserve == DEFAULT_CONTEXT_SAFETY_RESERVE
         assert isinstance(config.active_provider(), ProviderProfile)
         assert isinstance(config.active_model_spec(), ModelSpec)
 
@@ -163,7 +170,56 @@ supports_reasoning = false
         assert spec.provider == "custom"
         assert spec.context_window == 64000
         assert spec.supports_vision is True
+        assert spec.context_safety_reserve is None
         assert config.resolve_api_key(env={"CUSTOM_API_KEY": "secret"}) == "secret"
+
+    def test_context_safety_reserve_precedence_and_model_override(self, tmp_path: Path) -> None:
+        user_cfg = tmp_path / "user.toml"
+        project_cfg = tmp_path / "project.toml"
+        user_cfg.write_text("context_safety_reserve = 2048\n", encoding="utf-8")
+        project_cfg.write_text(
+            """
+context_safety_reserve = 1024
+
+[models."openrouter:anthropic/claude-haiku-4.5"]
+context_window = 50000
+context_safety_reserve = 3000
+""",
+            encoding="utf-8",
+        )
+        from_user = load_config(
+            cwd=tmp_path,
+            user_config_path=user_cfg,
+            project_config_path=tmp_path / "missing.toml",
+            env={},
+        )
+        assert from_user.context_safety_reserve == 2048
+
+        from_project = load_config(
+            cwd=tmp_path,
+            user_config_path=user_cfg,
+            project_config_path=project_cfg,
+            env={},
+        )
+        assert from_project.context_safety_reserve == 1024
+        assert from_project.active_model_spec().context_safety_reserve == 3000
+
+        from_env = load_config(
+            cwd=tmp_path,
+            user_config_path=user_cfg,
+            project_config_path=project_cfg,
+            env={"HARNESS_CONTEXT_SAFETY_RESERVE": "512"},
+        )
+        assert from_env.context_safety_reserve == 512
+
+        from_cli = load_config(
+            cwd=tmp_path,
+            user_config_path=user_cfg,
+            project_config_path=project_cfg,
+            env={"HARNESS_CONTEXT_SAFETY_RESERVE": "512"},
+            cli_overrides={"context_safety_reserve": 256},
+        )
+        assert from_cli.context_safety_reserve == 256
 
 
 class TestConfigErrors:
@@ -221,3 +277,61 @@ class TestConfigErrors:
         )
         with pytest.raises(ConfigError, match="Unknown model"):
             config.get_model_spec("does-not-exist")
+
+    @pytest.mark.parametrize("raw_value", ["0", "-10", "true", '"abc"'])
+    def test_invalid_toml_context_safety_reserve_rejected(
+        self, tmp_path: Path, raw_value: str
+    ) -> None:
+        bad_cfg = tmp_path / "bad_reserve.toml"
+        bad_cfg.write_text(f"context_safety_reserve = {raw_value}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="positive integer"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=bad_cfg,
+                env={},
+            )
+
+    @pytest.mark.parametrize("env_value", ["0", "-5", "not-an-int"])
+    def test_invalid_env_context_safety_reserve_rejected(
+        self, tmp_path: Path, env_value: str
+    ) -> None:
+        with pytest.raises(ConfigError, match="HARNESS_CONTEXT_SAFETY_RESERVE"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=tmp_path / "missing2.toml",
+                env={"HARNESS_CONTEXT_SAFETY_RESERVE": env_value},
+            )
+
+    @pytest.mark.parametrize("cli_value", [0, -1, True, False, "100"])
+    def test_invalid_cli_context_safety_reserve_rejected(
+        self, tmp_path: Path, cli_value: object
+    ) -> None:
+        with pytest.raises(ConfigError, match="context_safety_reserve"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=tmp_path / "missing2.toml",
+                env={},
+                cli_overrides={"context_safety_reserve": cli_value},
+            )
+
+    def test_model_context_safety_reserve_must_be_smaller_than_window(self, tmp_path: Path) -> None:
+        bad_cfg = tmp_path / "bad_model_reserve.toml"
+        bad_cfg.write_text(
+            """
+[models."custom:tiny"]
+provider = "custom"
+context_window = 1000
+context_safety_reserve = 1000
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigError, match="must be less than 'context_window'"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=bad_cfg,
+                env={},
+            )

@@ -67,6 +67,7 @@ class Harness:
         permission_policy: PermissionPolicy | None = None,
         lsp_tool: LSPTool | None = None,
         client: AsyncOpenAI | None = None,
+        context_safety_reserve: int | None = None,
     ) -> None:
         self._config = config
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
@@ -82,6 +83,7 @@ class Harness:
         self._lsp_tool = lsp_tool
         self._lsp_initialized = lsp_tool is not None
         self._client = client
+        self._context_safety_reserve = context_safety_reserve
 
     @property
     def config(self) -> Config:
@@ -163,6 +165,7 @@ class Harness:
             max_turns=self.max_turns,
             max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
+            context_safety_reserve=self._context_safety_reserve,
         )
         try:
             async for event in loop.run(session):
@@ -263,6 +266,7 @@ class Harness:
                 max_turns=self.max_turns,
                 max_budget_usd=self.max_budget_usd,
                 permission_policy=self.permission_policy,
+                context_safety_reserve=self._context_safety_reserve,
             )
             return await _drain_loop(sub_loop, sub_session, on_event=on_event)
 
@@ -291,6 +295,7 @@ class Harness:
             max_turns=self.max_turns,
             max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
+            context_safety_reserve=self._context_safety_reserve,
         )
         return await _drain_loop(loop, session, on_event=on_event)
 

@@ -147,6 +147,17 @@ class LSPTool:
         )
         self.opened[uri] = version
 
+    def notify_document_close(self, file_name: str) -> None:
+        """Notify the LSP server that a previously opened document was deleted or closed."""
+        if not self.client:
+            return
+        file_path = self._file_path(file_name)
+        uri = file_path.as_uri()
+        if uri not in self.opened:
+            return
+        self.client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+        self.opened.pop(uri, None)
+
     def poll_diagnostics(self) -> str:
         """Read newly queued current diagnostics notifications from the LSP server.
 

@@ -70,6 +70,7 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | `/exit` | Exit `the-harness`. |
 | `/model` | Open the interactive filterable model picker (`/model`, `/model <query>` — `↑`/`↓`, `PgUp`/`PgDn`, live filter, `Enter` select, `Esc` cancel), or switch directly with `/model <id>`, `/model <provider>:<id>` (including unlisted models), or `/model <#>`. |
 | `/reasoning` | Open the interactive reasoning picker (`/reasoning` — `↑`/`↓`, `Enter` select, `Esc` cancel), or set explicitly with `/reasoning off\|minimal\|low\|medium\|high\|xhigh\|max`. |
+| `/undo` | Roll back file edits and deletions created by `Write`/`Edit` in the last checkpointed turn (LIFO, without touching git state). |
 
 ## Built-in Tools
 

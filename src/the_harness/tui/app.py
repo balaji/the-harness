@@ -12,7 +12,7 @@ from textual.css.query import NoMatches
 
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
-from the_harness.runtime import allowed_reasoning_efforts, next_permission_mode
+from the_harness.runtime import UndoResult, allowed_reasoning_efforts, next_permission_mode
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
@@ -29,6 +29,7 @@ from the_harness.tui.session_diff import (
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
 from the_harness.tui.widgets import TranscriptNotice, TranscriptView, UserMessage
+from the_harness.utils.files import display_path
 from the_harness.utils.git import detect_git_branch
 
 if TYPE_CHECKING:
@@ -124,6 +125,7 @@ class HarnessTuiApp(App[None]):
         """Restore stderr logging and any previous approval callback on exit."""
         self._exit_guard.stop_timer()
         self._overlays.cancel_approval()
+        self._harness.reset_turn_state()
         self._harness.permission_policy.approval_callback = self._previous_approval_callback
         self._logging_stack.close()
 
@@ -190,6 +192,8 @@ class HarnessTuiApp(App[None]):
                 self._run_clear()
             elif command == "diff":
                 self._run_diff()
+            elif command == "undo":
+                self._run_undo()
             else:
                 await self._apply_builtin_command(command, args)
             return
@@ -294,6 +298,7 @@ class HarnessTuiApp(App[None]):
         status_bar = self.query_one("#status-bar", StatusBar)
         await self._event_controller.finalize_assistant()
         self._event_controller.reset()
+        self._harness.reset_turn_state()
         await transcript.clear_entries()
         self._session = await asyncio.to_thread(self._create_session)
         status_bar.update_fields(context_tokens=0, estimated_cost=None)
@@ -321,6 +326,31 @@ class HarnessTuiApp(App[None]):
         composer.focus_input()
 
     @work(exclusive=True, group="turn")
+    async def _run_undo(self) -> None:
+        composer = self.query_one("#composer", PromptComposer)
+        composer.set_busy(busy=True)
+        try:
+            result = await asyncio.to_thread(self._harness.undo_last_turn)
+            if not self.is_mounted:
+                return
+            if result is not None and result.deleted:
+                self._event_controller.forget_created_files(result.deleted)
+            transcript = self.query_one("#transcript", TranscriptView)
+            message, css_class = _format_undo_notice(
+                result,
+                self._harness.workspace_root,
+                self._harness.checkpoint_depth,
+            )
+            await transcript.mount(TranscriptNotice(message, classes=css_class))
+            transcript.follow_if_enabled(force=True)
+            self._refresh_git_branch()
+        finally:
+            if self.is_mounted:
+                with suppress(NoMatches):
+                    composer.set_busy(busy=False)
+                    composer.focus_input()
+
+    @work(exclusive=True, group="turn")
     async def _run_turn(self, prompt: str) -> None:
         transcript = self.query_one("#transcript", TranscriptView)
         composer = self.query_one("#composer", PromptComposer)
@@ -332,7 +362,8 @@ class HarnessTuiApp(App[None]):
             await transcript.mount(UserMessage(prompt))
             transcript.follow_if_enabled(force=True)
             self._session.add_user_message(prompt)
-            await self._stream_with_continuation(transcript)
+            with self._harness.turn_checkpoint():
+                await self._stream_with_continuation(transcript)
         except asyncio.CancelledError:
             if self.is_mounted:
                 await self._event_controller.handle_turn_cancelled(transcript)
@@ -378,3 +409,27 @@ class HarnessTuiApp(App[None]):
     def _clear_exit_hint(self) -> None:
         if self.is_mounted:
             self.query_one("#composer", PromptComposer).clear_hint()
+
+
+def _format_undo_notice(
+    result: UndoResult | None,
+    workspace_root: Path,
+    remaining: int,
+) -> tuple[str, str]:
+    if result is None:
+        return ("Nothing to undo.", "notice-info")
+    lines: list[str] = []
+    if result.restored:
+        paths = ", ".join(display_path(p, workspace_root) for p in result.restored)
+        lines.append(f"Restored: {paths}")
+    if result.deleted:
+        paths = ", ".join(display_path(p, workspace_root) for p in result.deleted)
+        lines.append(f"Deleted: {paths}")
+    if result.errors:
+        lines.append(f"[error] Failed to undo: {'; '.join(result.errors)}")
+    if not lines:
+        return ("Nothing changed.", "notice-info")
+    suffix = f" ({remaining} checkpoint{'s' if remaining != 1 else ''} remaining)"
+    lines[0] = f"Undid last turn{suffix}.\n{lines[0]}"
+    notice_class = "notice-error" if result.errors else "notice-info"
+    return ("\n".join(lines), notice_class)

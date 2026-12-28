@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from openai import AsyncOpenAI
 
-from the_harness.config import Config, ModelSpec, load_config, switch_config_model
+from the_harness.config import Config, ConfigError, ModelSpec, load_config, switch_config_model
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.prompt import build_system_prompt, format_skills_section
 from the_harness.prompt.parser import slash_commands_in_prompt
@@ -124,6 +124,21 @@ class Harness:
         config = self._resolve_config()
         self._known_models.add((config.provider, config.model))
         return frozenset(self._known_models)
+
+    def known_secrets(self) -> tuple[str, ...]:
+        """Return resolved provider API keys for defense-in-depth display redaction."""
+        secrets: list[str] = []
+        client_key = getattr(self._client, "api_key", None)
+        if isinstance(client_key, str) and client_key.strip():
+            secrets.append(client_key.strip())
+        if isinstance(self._config, Config):
+            try:
+                resolved = self._config.resolve_api_key()
+            except ConfigError:
+                resolved = ""
+            if resolved:
+                secrets.append(resolved)
+        return tuple(dict.fromkeys(secrets))
 
     def update_catalog_models(self, catalog_models: Mapping[str, ModelSpec]) -> None:
         """Merge refreshed catalog model metadata into the active config snapshot."""

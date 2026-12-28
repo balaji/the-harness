@@ -67,7 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--max-turns",
         type=int,
         default=None,
-        help="Maximum number of agent turns in headless mode",
+        help="Maximum number of agent turns before stopping (headless) or prompting to continue (TUI)",
     )
     p.add_argument(
         "--max-budget-usd",

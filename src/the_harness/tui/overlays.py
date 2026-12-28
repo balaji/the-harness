@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from the_harness.tui.approval import ApprovalPrompt
 from the_harness.tui.approval_preview import build_approval_preview
+from the_harness.tui.continuation import ContinuationPrompt, ContinuationReason
 from the_harness.tui.model_picker import ModelPicker
 from the_harness.tui.reasoning_picker import ReasoningPicker
 
@@ -36,27 +37,34 @@ class OverlayController:
         self._on_tool_approved = on_tool_approved
         self._approval_lock = asyncio.Lock()
         self._active_approval: ApprovalPrompt | None = None
+        self._active_continuation: ContinuationPrompt | None = None
         self._active_model_picker: ModelPicker | None = None
         self._active_reasoning_picker: ReasoningPicker | None = None
 
     @property
     def has_active(self) -> bool:
-        """Return whether an approval prompt or picker overlay is currently open."""
+        """Return whether an approval prompt, continuation prompt, or picker overlay is open."""
         return (
             self._active_approval is not None
+            or self._active_continuation is not None
             or self._active_model_picker is not None
             or self._active_reasoning_picker is not None
         )
 
     def cancel_approval(self) -> None:
-        """Deny the active approval prompt if one is open."""
+        """Deny the active approval prompt or stop an active continuation prompt."""
         if self._active_approval is not None:
             self._active_approval.cancel()
+        if self._active_continuation is not None:
+            self._active_continuation.cancel()
 
     def cancel_active(self) -> bool:
-        """Deny an open approval prompt or dismiss any active picker overlay."""
+        """Deny an open approval/continuation prompt or dismiss any active picker overlay."""
         if self._active_approval is not None:
             self._active_approval.cancel()
+            return True
+        if self._active_continuation is not None:
+            self._active_continuation.cancel()
             return True
         if self._active_model_picker is not None:
             self._active_model_picker.cancel()
@@ -88,6 +96,25 @@ class OverlayController:
             if decision.action in {"allow_once", "allow_session"}:
                 self._on_tool_approved(request.tool_call_id)
             return decision
+
+    async def request_continuation(
+        self,
+        reason: ContinuationReason,
+        *,
+        max_turns: int | None = None,
+    ) -> bool:
+        """Mount an inline continuation prompt in the transcript and return the user's choice."""
+        transcript = self._get_transcript()
+        prompt = ContinuationPrompt(reason, max_turns=max_turns)
+        self._active_continuation = prompt
+        await transcript.mount(prompt)
+        transcript.follow_if_enabled(force=True)
+        try:
+            return await prompt.wait_for_decision()
+        finally:
+            self._active_continuation = None
+            if prompt.is_mounted:
+                await prompt.remove()
 
     async def open_model_picker(
         self,

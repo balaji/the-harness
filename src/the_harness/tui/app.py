@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import ExitStack, aclosing
+from contextlib import ExitStack, aclosing, suppress
 from typing import TYPE_CHECKING, ClassVar
 
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.css.query import NoMatches
 
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
@@ -16,6 +17,7 @@ from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
 from the_harness.tui.composer import PromptComposer, PromptInput
+from the_harness.tui.continuation import CONTINUATION_PROMPT_TEXT
 from the_harness.tui.event_controller import TranscriptEventController
 from the_harness.tui.exit_guard import ExitConfirmGuard
 from the_harness.tui.overlays import OverlayController
@@ -87,6 +89,7 @@ class HarnessTuiApp(App[None]):
             get_session=lambda: self._session,
             get_transcript=lambda: self.query_one("#transcript", TranscriptView),
             get_status_bar=lambda: self.query_one("#status-bar", StatusBar),
+            get_secrets=harness.known_secrets,
         )
         self._overlays = OverlayController(
             workspace_root=harness.workspace_root,
@@ -329,9 +332,7 @@ class HarnessTuiApp(App[None]):
             await transcript.mount(UserMessage(prompt))
             transcript.follow_if_enabled(force=True)
             self._session.add_user_message(prompt)
-            async with aclosing(self._harness.stream(self._session)) as events:
-                async for event in events:
-                    await self._event_controller.handle_event(event)
+            await self._stream_with_continuation(transcript)
         except asyncio.CancelledError:
             if self.is_mounted:
                 await self._event_controller.handle_turn_cancelled(transcript)
@@ -343,9 +344,30 @@ class HarnessTuiApp(App[None]):
         finally:
             self._turn_worker = None
             if self.is_mounted:
-                await self._event_controller.finalize_assistant()
-                composer.set_busy(busy=False)
-                self._refresh_git_branch()
+                with suppress(NoMatches):
+                    await self._event_controller.finalize_assistant()
+                    composer.set_busy(busy=False)
+                    self._refresh_git_branch()
+
+    async def _stream_with_continuation(self, transcript: TranscriptView) -> None:
+        assert self._session is not None
+        while True:
+            async with aclosing(self._harness.stream(self._session)) as events:
+                async for event in events:
+                    await self._event_controller.handle_event(event)
+            reason = self._event_controller.consume_pending_continuation()
+            if reason is None or not self.is_mounted:
+                return
+            should_continue = await self._overlays.request_continuation(
+                reason,
+                max_turns=self._harness.max_turns,
+            )
+            if not should_continue or not self.is_mounted:
+                return
+            if reason == "truncated":
+                await transcript.mount(UserMessage(CONTINUATION_PROMPT_TEXT))
+                transcript.follow_if_enabled(force=True)
+                self._session.add_user_message(CONTINUATION_PROMPT_TEXT)
 
     def _cancel_active_turn(self) -> bool:
         if self._turn_worker is None or self._turn_worker.is_finished:

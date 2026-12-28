@@ -14,6 +14,7 @@ from the_harness.session.delta import (
     build_initial_records,
     build_usage_records,
     compute_message_delta,
+    make_compaction_record,
     state_from_replay,
 )
 from the_harness.session.index import (
@@ -26,7 +27,6 @@ from the_harness.session.index import (
 from the_harness.session.transcript import (
     SessionStorageError,
     append_jsonl_records,
-    make_compaction_record,
     replay_transcript,
 )
 

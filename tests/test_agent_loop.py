@@ -240,24 +240,32 @@ class TestAgentLoopEvents:
 
         assert [type(e) for e in events] == [
             TurnStart,
+            TurnUsage,
             ToolCallStart,
             ToolCallResult,
             ToolCallStart,
             ToolCallResult,
             TurnStart,
             TextDelta,
+            TurnUsage,
             TurnComplete,
         ]
-        assert events[1] == ToolCallStart(
+        assert isinstance(events[1], TurnUsage)
+        assert events[1].usage.input_tokens > 0
+        assert events[1].usage.output_tokens > 0
+        assert isinstance(events[8], TurnUsage)
+        assert events[8].usage.input_tokens > 0
+        assert events[8].usage.output_tokens > 0
+        assert events[2] == ToolCallStart(
             turn=1, tool_call_id="call_1", name="Echo", arguments='{"text": "ping"}'
         )
-        assert events[2] == ToolCallResult(
+        assert events[3] == ToolCallResult(
             turn=1, tool_call_id="call_1", name="Echo", result="echo:ping", is_error=False
         )
-        assert events[3] == ToolCallStart(
+        assert events[4] == ToolCallStart(
             turn=1, tool_call_id="call_2", name="Echo", arguments='{"text": "pong"}'
         )
-        assert events[4] == ToolCallResult(
+        assert events[5] == ToolCallResult(
             turn=1, tool_call_id="call_2", name="Echo", result="echo:pong", is_error=False
         )
         assert session.messages[1].tool_calls[0].provider_extras == {
@@ -315,7 +323,11 @@ class TestAgentLoopEvents:
             estimated_cost=pytest.approx(expected_cost),
         )
         usage_events = [e for e in events if isinstance(e, TurnUsage)]
-        assert usage_events == [TurnUsage(turn=1, usage=expected_usage, cumulative=expected_usage)]
+        assert len(usage_events) == 2
+        assert usage_events[0] == TurnUsage(turn=1, usage=expected_usage, cumulative=expected_usage)
+        assert usage_events[1].turn == 2
+        assert usage_events[1].usage.input_tokens > 0
+        assert usage_events[1].usage.output_tokens > 0
         tool_starts = [e for e in events if isinstance(e, ToolCallStart)]
         assert [(e.tool_call_id, e.arguments) for e in tool_starts] == [
             ("call_a", '{"text": "a"}'),

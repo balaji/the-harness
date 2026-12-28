@@ -1,6 +1,20 @@
 from pathlib import Path
 
-from the_harness.config.models import ModelSpec, ProviderProfile
+from the_harness.config.models import (
+    DEFAULT_CONTEXT_SAFETY_RESERVE,
+    ModelSpec,
+    ProviderProfile,
+)
+
+__all__ = [
+    "DEFAULT_CONTEXT_SAFETY_RESERVE",
+    "DEFAULT_MODELS",
+    "DEFAULT_PROVIDER",
+    "DEFAULT_PROVIDERS",
+    "DEFAULT_REQUEST_TIMEOUT_SECONDS",
+    "PROJECT_CONFIG_RELATIVE_PATH",
+    "USER_CONFIG_PATH",
+]
 
 DEFAULT_PROVIDER = "openrouter"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 120

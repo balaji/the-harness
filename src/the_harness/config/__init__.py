@@ -1,4 +1,5 @@
 from the_harness.config.defaults import (
+    DEFAULT_CONTEXT_SAFETY_RESERVE,
     DEFAULT_MODELS,
     DEFAULT_PROVIDER,
     DEFAULT_PROVIDERS,
@@ -8,8 +9,15 @@ from the_harness.config.defaults import (
 )
 from the_harness.config.loader import load_config
 from the_harness.config.models import Config, ConfigError, ModelSpec, ProviderProfile
+from the_harness.config.switching import (
+    ConfiguredModel,
+    list_configured_models,
+    resolve_model_target,
+    switch_config_model,
+)
 
 __all__ = [
+    "DEFAULT_CONTEXT_SAFETY_RESERVE",
     "DEFAULT_MODELS",
     "DEFAULT_PROVIDER",
     "DEFAULT_PROVIDERS",
@@ -18,7 +26,11 @@ __all__ = [
     "USER_CONFIG_PATH",
     "Config",
     "ConfigError",
+    "ConfiguredModel",
     "ModelSpec",
     "ProviderProfile",
+    "list_configured_models",
     "load_config",
+    "resolve_model_target",
+    "switch_config_model",
 ]

@@ -94,7 +94,45 @@ class TestSessionModels:
 
         legacy_dict = session.to_dict()
         legacy_dict.pop("turn_usage")
-        assert Session.from_dict(legacy_dict).turn_usage == []
+        legacy_dict.pop("model_usage")
+        legacy_dict.pop("model_turns")
+        restored_legacy = Session.from_dict(legacy_dict)
+        assert restored_legacy.turn_usage == []
+        assert restored_legacy.model_usage == {}
+        assert restored_legacy.model_turns == {}
+
+    def test_model_usage_accumulation_and_round_trip(self) -> None:
+        session = Session(
+            id="sess-models",
+            workspace_root=Path("/tmp/project"),
+            created_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+        session.record_usage(
+            TokenUsage(input_tokens=100, output_tokens=20, cached_tokens=10, estimated_cost=0.01),
+            model_key="openrouter:anthropic/claude-haiku-4.5",
+        )
+        session.record_usage(
+            TokenUsage(input_tokens=50, output_tokens=10, estimated_cost=0.02),
+            model_key="openrouter:anthropic/claude-haiku-4.5",
+        )
+        session.record_usage(
+            TokenUsage(input_tokens=200, output_tokens=40, estimated_cost=None),
+            model_key="openai:unlisted",
+        )
+        assert session.model_turns == {
+            "openrouter:anthropic/claude-haiku-4.5": 2,
+            "openai:unlisted": 1,
+        }
+        assert session.model_usage["openrouter:anthropic/claude-haiku-4.5"] == TokenUsage(
+            input_tokens=150,
+            output_tokens=30,
+            cached_tokens=10,
+            estimated_cost=pytest.approx(0.03),
+        )
+        restored = Session.from_dict(json.loads(json.dumps(session.to_dict())))
+        assert restored.model_usage == session.model_usage
+        assert restored.model_turns == session.model_turns
 
     def test_lossless_json_round_trip(self) -> None:
         session = Session(
@@ -383,6 +421,12 @@ class TestSessionStorage:
             id="s-usage-only",
             workspace_root=ws,
             usage=TokenUsage(input_tokens=42, output_tokens=8, cached_tokens=4, estimated_cost=0.5),
+            model_usage={
+                "openrouter:model-a": TokenUsage(
+                    input_tokens=42, output_tokens=8, cached_tokens=4, estimated_cost=0.5
+                )
+            },
+            model_turns={"openrouter:model-a": 1},
         )
         session.add_user_message("hi")
         store.save_session(session)
@@ -390,6 +434,36 @@ class TestSessionStorage:
         loaded = store.load_session(ws, "s-usage-only")
         assert loaded.usage == session.usage
         assert loaded.turn_usage == []
+        assert loaded.model_usage == session.model_usage
+        assert loaded.model_turns == session.model_turns
+
+    def test_model_usage_and_turns_round_trip_and_recover_after_crash(self, tmp_path: Path) -> None:
+        store = SessionStore(tmp_path / "sessions")
+        ws = tmp_path / "project"
+        session = Session(id="s-model-stats", workspace_root=ws)
+        session.add_user_message("turn one", timestamp="2026-01-01T00:00:01+00:00")
+        session.record_usage(
+            TokenUsage(input_tokens=100, output_tokens=20, cached_tokens=10, estimated_cost=0.01),
+            model_key="openrouter:model-a",
+        )
+        store.save_session(session)
+
+        session.add_user_message("turn two", timestamp="2026-01-01T00:00:02+00:00")
+        session.record_usage(
+            TokenUsage(input_tokens=50, output_tokens=10, estimated_cost=None),
+            model_key="openai:model-b",
+        )
+        store.save_session(session)
+
+        path = store.session_path(ws, "s-model-stats")
+        with path.open("ab") as handle:
+            handle.write(b'{"type":"usage","usage":{"in')
+
+        loaded = store.load_session(ws, "s-model-stats")
+        assert loaded.model_usage == session.model_usage
+        assert loaded.model_turns == {"openrouter:model-a": 1, "openai:model-b": 1}
+        assert loaded.usage == session.usage
+        assert loaded.turn_usage == session.turn_usage
 
     def test_list_sessions_uses_fast_index_and_orders_by_recency(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

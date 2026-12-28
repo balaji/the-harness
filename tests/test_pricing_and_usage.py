@@ -10,7 +10,13 @@ import pytest
 from the_harness import app
 from the_harness import harness as harness_module
 from the_harness.config import ModelSpec, load_config
-from the_harness.runtime import AgentEvent, AgentLoop, TurnUsage, format_usage_summary
+from the_harness.runtime import (
+    AgentEvent,
+    AgentLoop,
+    TurnUsage,
+    format_cost_report,
+    format_usage_summary,
+)
 from the_harness.runtime.pricing import estimate_cost
 from the_harness.session import Session, TokenUsage
 from the_harness.tools import ToolContext, ToolRegistry
@@ -145,6 +151,75 @@ class TestPricingMath:
             input_tokens=100, output_tokens=20, cached_tokens=0, estimated_cost=None
         )
         assert format_usage_summary(unpriced) == "[usage] input=100 output=20 cached=0"
+
+    def test_format_cost_report_zero_single_and_multimodel(self) -> None:
+        priced_cfg = _config()
+        assert "$0.0000" in format_cost_report(None, priced_cfg)
+
+        unpriced_cfg = _config(model="unknown/unpriced")
+        empty_unpriced = format_cost_report(Session(), unpriced_cfg)
+        assert "unpriced" in empty_unpriced
+        assert "turns: 0" in empty_unpriced
+
+        single_priced = Session()
+        single_priced.record_usage(
+            TokenUsage(
+                input_tokens=1_000, output_tokens=200, cached_tokens=100, estimated_cost=0.002
+            ),
+            model_key="openrouter:anthropic/claude-haiku-4.5",
+        )
+        report_single = format_cost_report(single_priced, priced_cfg)
+        assert "turns: 1" in report_single
+        assert "input=1,000" in report_single
+        assert "output=200" in report_single
+        assert "cached=100" in report_single
+        assert "$0.002000" in report_single
+        assert "Per-model breakdown:" not in report_single
+
+        single_unpriced = Session()
+        single_unpriced.record_usage(
+            TokenUsage(input_tokens=50, output_tokens=10, estimated_cost=None),
+            model_key="openrouter:unknown/unpriced",
+        )
+        report_unpriced = format_cost_report(single_unpriced, unpriced_cfg)
+        assert "unpriced" in report_unpriced
+
+        mixed_cfg = _config()
+        mixed_cfg.models["openai:gpt-4o"] = ModelSpec(
+            id="gpt-4o",
+            provider="openai",
+            input_cost_per_million=2.5,
+            output_cost_per_million=10.0,
+        )
+        multi_priced = Session()
+        multi_priced.record_usage(
+            TokenUsage(input_tokens=100, output_tokens=50, estimated_cost=0.001),
+            model_key="openrouter:anthropic/claude-haiku-4.5",
+        )
+        multi_priced.record_usage(
+            TokenUsage(input_tokens=200, output_tokens=100, estimated_cost=0.002),
+            model_key="openai:gpt-4o",
+        )
+        report_multi = format_cost_report(multi_priced, mixed_cfg)
+        assert "Per-model breakdown:" in report_multi
+        assert "$0.003000" in report_multi
+        assert "openrouter/anthropic/claude-haiku-4.5 (1 turn)" in report_multi
+        assert "openai/gpt-4o (1 turn)" in report_multi
+
+        multi_mixed = Session()
+        multi_mixed.record_usage(
+            TokenUsage(input_tokens=100, output_tokens=50, estimated_cost=0.001),
+            model_key="openrouter:anthropic/claude-haiku-4.5",
+        )
+        multi_mixed.record_usage(
+            TokenUsage(input_tokens=200, output_tokens=100, estimated_cost=None),
+            model_key="openai:unlisted",
+        )
+        report_mixed = format_cost_report(multi_mixed, mixed_cfg)
+        assert "partial ($0.001000 + unpriced models)" in report_mixed
+        assert (
+            "openai/unlisted (1 turn): input=200 output=100 cached=0 cost=unpriced" in report_mixed
+        )
 
 
 class TestLoopAndCliUsageAccounting:

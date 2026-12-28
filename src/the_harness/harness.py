@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from openai import AsyncOpenAI
 
-from the_harness.config import Config, load_config
+from the_harness.config import Config, load_config, switch_config_model
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.prompt import build_system_prompt, format_skills_section
 from the_harness.prompt.parser import slash_commands_in_prompt
@@ -19,11 +19,13 @@ from the_harness.runtime import (
     AgentLoop,
     PermissionMode,
     PermissionPolicy,
+    ReasoningEffort,
     ToolCallResult,
     ToolCallStart,
     TurnComplete,
     TurnError,
     TurnUsage,
+    next_reasoning_effort,
 )
 from the_harness.session import Session, SessionStore, session_from_raw_messages
 from the_harness.skills.loader import identified_claude_skills
@@ -73,6 +75,9 @@ class Harness:
         permission_policy: PermissionPolicy | None = None,
         lsp_tool: LSPTool | None = None,
         client: AsyncOpenAI | None = None,
+        client_factory: Callable[[Config], AsyncOpenAI] | None = None,
+        reasoning_effort: ReasoningEffort = ReasoningEffort.off,
+        context_safety_reserve: int | None = None,
         session_store: SessionStore | None = None,
     ) -> None:
         self._config = config
@@ -89,6 +94,10 @@ class Harness:
         self._lsp_tool = lsp_tool
         self._lsp_initialized = lsp_tool is not None
         self._client = client
+        self._client_factory = client_factory
+        self._reasoning_effort = reasoning_effort
+        self._known_models: set[tuple[str, str]] = set()
+        self._context_safety_reserve = context_safety_reserve
         self._session_store = session_store if session_store is not None else SessionStore()
 
     @property
@@ -100,6 +109,49 @@ class Harness:
     def session_store(self) -> SessionStore:
         """Return the session store used to persist workspace sessions."""
         return self._session_store
+
+    @property
+    def reasoning_effort(self) -> ReasoningEffort:
+        """Return the active reasoning-effort setting."""
+        return self._reasoning_effort
+
+    @property
+    def known_models(self) -> frozenset[tuple[str, str]]:
+        """Return provider/model pairs seen during this harness lifecycle."""
+        config = self._resolve_config()
+        self._known_models.add((config.provider, config.model))
+        return frozenset(self._known_models)
+
+    def switch_model(self, target: str) -> Config:
+        """Switch the active model (and client when connection settings change)."""
+        old_config = self._resolve_config()
+        new_config = switch_config_model(old_config, target, extra_models=self._known_models)
+        connection_changed = (
+            new_config.provider != old_config.provider
+            or new_config.base_url != old_config.base_url
+            or new_config.api_key_env != old_config.api_key_env
+        )
+        if connection_changed:
+            if self._client is not None:
+                builder = self._client_factory or build_async_client
+                new_client = builder(new_config)
+                self._client = new_client
+            elif self._client_factory is None:
+                new_config.resolve_api_key()
+        self._config = new_config
+        self._known_models.add((new_config.provider, new_config.model))
+        logger.info("Switched model to %s:%s", new_config.provider, new_config.model)
+        return new_config
+
+    def set_reasoning_effort(self, effort: ReasoningEffort) -> ReasoningEffort:
+        """Update the active reasoning-effort level for subsequent turns."""
+        self._reasoning_effort = effort
+        logger.info("Set reasoning effort to %s", effort.value)
+        return effort
+
+    def cycle_reasoning_effort(self) -> ReasoningEffort:
+        """Advance reasoning effort to the next value in the interactive cycle."""
+        return self.set_reasoning_effort(next_reasoning_effort(self._reasoning_effort))
 
     def create_session(
         self,
@@ -178,6 +230,8 @@ class Harness:
             max_turns=self.max_turns,
             max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
+            reasoning_effort=self._reasoning_effort,
+            context_safety_reserve=self._context_safety_reserve,
         )
         try:
             async with aclosing(self._stream_and_persist(loop, session)) as events:
@@ -279,6 +333,8 @@ class Harness:
                 max_turns=self.max_turns,
                 max_budget_usd=self.max_budget_usd,
                 permission_policy=self.permission_policy,
+                reasoning_effort=self._reasoning_effort,
+                context_safety_reserve=self._context_safety_reserve,
             )
             return await _drain_loop(sub_loop, sub_session, on_event=on_event)
 
@@ -307,6 +363,8 @@ class Harness:
             max_turns=self.max_turns,
             max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
+            reasoning_effort=self._reasoning_effort,
+            context_safety_reserve=self._context_safety_reserve,
         )
         final_content: str | None = None
         async with aclosing(self._stream_and_persist(loop, session)) as events:
@@ -341,12 +399,15 @@ class Harness:
     def _resolve_config(self) -> Config:
         if self._config is None:
             self._config = load_config()
+        if isinstance(self._config, Config):
+            self._known_models.add((self._config.provider, self._config.model))
         return self._config
 
     def _resolve_client(self) -> AsyncOpenAI:
-        return (
-            self._client if self._client is not None else build_async_client(self._resolve_config())
-        )
+        if self._client is not None:
+            return self._client
+        builder = self._client_factory or build_async_client
+        return builder(self._resolve_config())
 
     def _get_lsp_tool(self) -> LSPTool | None:
         if self._lsp_initialized:

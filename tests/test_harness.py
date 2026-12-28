@@ -167,6 +167,9 @@ class TestHarness:
         assert loaded.messages == ran.messages
         assert loaded.turn_usage == ran.turn_usage
         assert loaded.usage == ran.usage
+        assert loaded.model_usage == ran.model_usage
+        assert loaded.model_turns == ran.model_turns
+        assert len(loaded.model_turns) == 1
         assert len(loaded.turn_usage) == 1
         assert loaded.turn_usage[0].input_tokens == 12
         assert loaded.turn_usage[0].output_tokens == 6

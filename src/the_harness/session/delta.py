@@ -4,17 +4,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from the_harness.session.models import Message, Session, TokenUsage
-from the_harness.session.transcript import (
-    ReplayedTranscript,
-    make_compaction_record,
-    make_message_record,
-    make_message_update_record,
-    make_meta_record,
-    make_usage_record,
-)
+from the_harness.session.transcript import TRANSCRIPT_VERSION, ReplayedTranscript
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
 
@@ -40,6 +33,81 @@ class DeltaPlan:
     records: list[dict[str, Any]]
     raw_messages: list[Message]
     compaction_count: int
+
+
+def make_meta_record(
+    session: Session, workspace_root: Path, initial_usage: TokenUsage
+) -> dict[str, Any]:
+    """Build the initial ``session_meta`` JSONL record."""
+    record: dict[str, Any] = {
+        "type": "session_meta",
+        "version": TRANSCRIPT_VERSION,
+        "id": session.id,
+        "workspace_root": str(workspace_root),
+        "created_at": session.created_at,
+        "updated_at": session.updated_at,
+        "initial_usage": initial_usage.to_dict(),
+    }
+    if not session.turn_usage and session.model_usage:
+        record["model_usage"] = {k: v.to_dict() for k, v in session.model_usage.items()}
+    if not session.turn_usage and session.model_turns:
+        record["model_turns"] = dict(session.model_turns)
+    return record
+
+
+def make_message_record(message: Message, *, updated_at: str | None = None) -> dict[str, Any]:
+    """Build an append-only ``message`` JSONL record."""
+    record: dict[str, Any] = {"type": "message", "message": message.to_dict()}
+    if updated_at is not None and updated_at != message.timestamp:
+        record["updated_at"] = updated_at
+    return record
+
+
+def make_message_update_record(
+    index: int, message: Message, *, updated_at: str | None = None
+) -> dict[str, Any]:
+    """Build a ``message_update`` JSONL record for in-place message updates."""
+    record: dict[str, Any] = {
+        "type": "message_update",
+        "index": index,
+        "message": message.to_dict(),
+    }
+    if updated_at is not None:
+        record["updated_at"] = updated_at
+    return record
+
+
+def make_usage_record(
+    usage: TokenUsage,
+    *,
+    updated_at: str,
+    cumulative: TokenUsage | None = None,
+    model_usage: Mapping[str, TokenUsage] | None = None,
+    model_turns: Mapping[str, int] | None = None,
+) -> dict[str, Any]:
+    """Build a ``usage`` JSONL record for a newly recorded turn."""
+    record: dict[str, Any] = {"type": "usage", "usage": usage.to_dict(), "updated_at": updated_at}
+    if cumulative is not None:
+        record["cumulative"] = cumulative.to_dict()
+    if model_usage:
+        record["model_usage"] = {k: v.to_dict() for k, v in model_usage.items()}
+    if model_turns:
+        record["model_turns"] = dict(model_turns)
+    return record
+
+
+def make_compaction_record(
+    messages: Sequence[Message], *, updated_at: str, summary: str | None = None
+) -> dict[str, Any]:
+    """Build a ``compaction`` JSONL record replacing only the active view."""
+    record: dict[str, Any] = {
+        "type": "compaction",
+        "messages": [msg.to_dict() for msg in messages],
+        "updated_at": updated_at,
+    }
+    if summary is not None:
+        record["summary"] = summary
+    return record
 
 
 def state_from_replay(replayed: ReplayedTranscript, mtime_ns: int, size: int) -> SyncState:
@@ -89,9 +157,16 @@ def build_usage_records(
     records: list[dict[str, Any]] = []
     last_idx = len(new_entries) - 1
     for idx, entry in enumerate(new_entries):
-        cumulative = session.usage if (idx == last_idx and projected != session.usage) else None
+        is_last = idx == last_idx
+        cumulative = session.usage if (is_last and projected != session.usage) else None
         records.append(
-            make_usage_record(entry, updated_at=session.updated_at, cumulative=cumulative)
+            make_usage_record(
+                entry,
+                updated_at=session.updated_at,
+                cumulative=cumulative,
+                model_usage=(session.model_usage or None) if is_last else None,
+                model_turns=(session.model_turns or None) if is_last else None,
+            )
         )
     return records
 

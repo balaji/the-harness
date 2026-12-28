@@ -52,6 +52,8 @@ class _ReplayState:
     initial_usage: TokenUsage = field(default_factory=TokenUsage)
     usage: TokenUsage = field(default_factory=TokenUsage)
     turn_usage: list[TokenUsage] = field(default_factory=list)
+    model_usage: dict[str, TokenUsage] = field(default_factory=dict)
+    model_turns: dict[str, int] = field(default_factory=dict)
     active_messages: list[Message] = field(default_factory=list)
     raw_messages: list[Message] = field(default_factory=list)
     compaction_count: int = 0
@@ -78,6 +80,10 @@ class _ReplayState:
         self.updated_at = str(record.get("updated_at") or self.created_at)
         self.initial_usage = TokenUsage.from_dict(record.get("initial_usage") or {})
         self.usage = self.initial_usage
+        raw_model_usage = record.get("model_usage") or {}
+        raw_model_turns = record.get("model_turns") or {}
+        self.model_usage = {k: TokenUsage.from_dict(v) for k, v in raw_model_usage.items()}
+        self.model_turns = {k: int(v) for k, v in raw_model_turns.items()}
 
     def _apply_message(self, record: Mapping[str, Any]) -> None:
         message = Message.from_dict(record["message"])
@@ -103,6 +109,12 @@ class _ReplayState:
         self.usage = (
             TokenUsage.from_dict(cumulative) if cumulative is not None else (self.usage + entry)
         )
+        if "model_usage" in record:
+            raw_model_usage = record["model_usage"] or {}
+            self.model_usage = {k: TokenUsage.from_dict(v) for k, v in raw_model_usage.items()}
+        if "model_turns" in record:
+            raw_model_turns = record["model_turns"] or {}
+            self.model_turns = {k: int(v) for k, v in raw_model_turns.items()}
         self.updated_at = str(record["updated_at"])
 
     def _apply_compaction(self, record: Mapping[str, Any]) -> None:
@@ -131,6 +143,8 @@ class _ReplayState:
             messages=self.active_messages,
             usage=self.usage,
             turn_usage=self.turn_usage,
+            model_usage=self.model_usage,
+            model_turns=self.model_turns,
         )
         return ReplayedTranscript(
             session=session,
@@ -141,67 +155,6 @@ class _ReplayState:
             had_corrupted_tail=had_corrupted_tail,
             ends_with_newline=ends_with_newline,
         )
-
-
-def make_meta_record(
-    session: Session, workspace_root: Path, initial_usage: TokenUsage
-) -> dict[str, Any]:
-    """Build the initial ``session_meta`` JSONL record."""
-    return {
-        "type": "session_meta",
-        "version": TRANSCRIPT_VERSION,
-        "id": session.id,
-        "workspace_root": str(workspace_root),
-        "created_at": session.created_at,
-        "updated_at": session.updated_at,
-        "initial_usage": initial_usage.to_dict(),
-    }
-
-
-def make_message_record(message: Message, *, updated_at: str | None = None) -> dict[str, Any]:
-    """Build an append-only ``message`` JSONL record."""
-    record: dict[str, Any] = {"type": "message", "message": message.to_dict()}
-    if updated_at is not None and updated_at != message.timestamp:
-        record["updated_at"] = updated_at
-    return record
-
-
-def make_message_update_record(
-    index: int, message: Message, *, updated_at: str | None = None
-) -> dict[str, Any]:
-    """Build a ``message_update`` JSONL record for in-place message updates."""
-    record: dict[str, Any] = {
-        "type": "message_update",
-        "index": index,
-        "message": message.to_dict(),
-    }
-    if updated_at is not None:
-        record["updated_at"] = updated_at
-    return record
-
-
-def make_usage_record(
-    usage: TokenUsage, *, updated_at: str, cumulative: TokenUsage | None = None
-) -> dict[str, Any]:
-    """Build a ``usage`` JSONL record for a newly recorded turn."""
-    record: dict[str, Any] = {"type": "usage", "usage": usage.to_dict(), "updated_at": updated_at}
-    if cumulative is not None:
-        record["cumulative"] = cumulative.to_dict()
-    return record
-
-
-def make_compaction_record(
-    messages: Sequence[Message], *, updated_at: str, summary: str | None = None
-) -> dict[str, Any]:
-    """Build a ``compaction`` JSONL record replacing only the active view."""
-    record: dict[str, Any] = {
-        "type": "compaction",
-        "messages": [msg.to_dict() for msg in messages],
-        "updated_at": updated_at,
-    }
-    if summary is not None:
-        record["summary"] = summary
-    return record
 
 
 def append_jsonl_records(

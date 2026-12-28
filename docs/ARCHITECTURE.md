@@ -66,7 +66,7 @@ flowchart TD
 
 | Package | Responsibility | Allowed `the_harness.*` Imports |
 | :--- | :--- | :--- |
-| `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `search.py`, `text.py`). | None |
+| `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `search.py`, `shell.py`, `text.py`). | None |
 | `config/` | Layered TOML config, provider/model registries, env-only key lookup, model switching. | None |
 | `lsp/` | HTTP LSP client adapter (`CODECRAFTERS_LSP_URL`). | None |
 | `session/` | Canonical `Session`/`Message`/`TokenUsage` models, OpenAI projection, crash-safe JSONL store & index. | `utils/` |

@@ -134,6 +134,8 @@ def make_app(
     config: Config | None = None,
     permission_mode: PermissionMode = PermissionMode.ask,
     registry: ToolRegistry | None = None,
+    history_path: Path | None = None,
+    shell_timeout_seconds: int = 60,
     git_branch_detector: Any = lambda _root: "main",
     clock: Any = time.monotonic,
 ) -> HarnessTuiApp:
@@ -148,6 +150,8 @@ def make_app(
     return HarnessTuiApp(
         harness,
         include_user_global=False,
+        history_path=tmp_path / "history.jsonl" if history_path is None else history_path,
+        shell_timeout_seconds=shell_timeout_seconds,
         git_branch_detector=git_branch_detector,
         clock=clock,
     )

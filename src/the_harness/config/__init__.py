@@ -22,6 +22,7 @@ from the_harness.config.models import (
     Config,
     ConfigError,
     ModelSpec,
+    PermissionRules,
     ProviderProfile,
     fallback_model_spec,
 )
@@ -65,6 +66,7 @@ __all__ = [
     "ModelCatalogSource",
     "ModelSpec",
     "ModelsDevCatalogSource",
+    "PermissionRules",
     "ProviderProfile",
     "build_models_dev_sources",
     "catalog_source_name",

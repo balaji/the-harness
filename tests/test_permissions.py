@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -14,8 +13,8 @@ import pytest
 from evals import harness as eval_harness
 from the_harness import _build_parser, app
 from the_harness import harness as harness_module
-from the_harness.config import load_config
-from the_harness.config.models import Config, PermissionRules
+from the_harness.config import Config, PermissionRules, load_config
+from the_harness.headless import EXIT_PERMISSION_DENIED, HeadlessEventTracker
 from the_harness.runtime import (
     AgentEvent,
     AgentLoop,
@@ -786,11 +785,21 @@ class TestDeclarativeRules:
 
     def test_allow_does_not_weaken_sensitive_or_plan_guardrails(self, tmp_path: Path) -> None:
         (tmp_path / ".env").write_text("X=1", encoding="utf-8")
-        policy = self._policy(PermissionMode.full_auto, allow_paths=("**/.env*",))
         ctx = ToolContext(workspace_root=tmp_path)
         read_tool = _RecordingTool("Read", "read_only")
+        write_tool = _RecordingTool("Write", "write")
+        bash = _RecordingTool("Bash", "execute")
 
-        assert policy.evaluate(read_tool, {"file_path": ".env"}, ctx).action == "ask"
+        sensitive_policy = self._policy(PermissionMode.full_auto, allow_paths=("**/.env*",))
+        assert sensitive_policy.evaluate(read_tool, {"file_path": ".env"}, ctx).action == "ask"
+
+        plan_policy = self._policy(
+            PermissionMode.plan,
+            allow_commands=("pytest",),
+            allow_paths=("src/**",),
+        )
+        assert plan_policy.evaluate(bash, {"command": "pytest -q"}, ctx).action == "deny"
+        assert plan_policy.evaluate(write_tool, {"file_path": "src/a.py"}, ctx).action == "deny"
 
     def test_deny_command_overrides_allow_and_all_modes(self, tmp_path: Path) -> None:
         policy = self._policy(
@@ -803,6 +812,7 @@ class TestDeclarativeRules:
 
         ev = policy.evaluate(bash, {"command": "git push --force"}, ctx)
         assert ev.action == "deny"
+        assert ev.reason.startswith("Error: Permission denied")
         for mode in PermissionMode:
             assert (
                 self._policy(mode, deny_commands=("git push",))
@@ -822,27 +832,129 @@ class TestDeclarativeRules:
         assert deny_policy.evaluate(bash, {"command": chained}, ctx).action == "deny"
         assert allow_policy.evaluate(bash, {"command": "pytest; ls"}, ctx).action == "ask"
 
-    def test_deny_and_allow_path_globs(self, tmp_path: Path) -> None:
-        ws = tmp_path / "ws"
-        ws.mkdir()
-        (ws / "src").mkdir()
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'git commit -m "don\'t"',
+            "(rm -rf /)",
+            "{ rm -rf /; }",
+            "; rm -rf /",
+            "echo hi\nrm -rf /",
+            "echo $(rm -rf /)",
+            'echo "$(rm -rf /)"',
+            "echo `rm -rf /`",
+            "FOO=1 rm -rf /",
+            'rm -rf / "unclosed',
+        ],
+    )
+    def test_deny_commands_handle_shell_bypass_attempts(self, tmp_path: Path, command: str) -> None:
+        policy = self._policy(
+            PermissionMode.full_auto,
+            deny_commands=("git commit", "rm -rf"),
+        )
+        bash = _RecordingTool("Bash", "execute")
+        ctx = ToolContext(workspace_root=tmp_path)
+
+        ev = policy.evaluate(bash, {"command": command}, ctx)
+        assert ev.action == "deny", command
+
+    def test_single_quoted_substitution_not_falsely_denied(self, tmp_path: Path) -> None:
+        policy = self._policy(PermissionMode.full_auto, deny_commands=("rm -rf",))
+        bash = _RecordingTool("Bash", "execute")
+        ctx = ToolContext(workspace_root=tmp_path)
+
+        ev = policy.evaluate(bash, {"command": "echo '$(rm -rf /)'"}, ctx)
+        assert ev.action == "allow"
+
+    def test_allow_commands_reject_env_prefix_and_redirection_and_keep_flag_values(
+        self, tmp_path: Path
+    ) -> None:
         policy = self._policy(
             PermissionMode.ask,
-            allow_paths=(f"{ws}/src/*",),
-            deny_paths=(f"{ws}/*.md",),
+            allow_commands=("pytest", "git log", "git status"),
         )
-        write_tool = _RecordingTool("Write", "write")
-        ctx = ToolContext(workspace_root=ws)
+        bash = _RecordingTool("Bash", "execute")
+        ctx = ToolContext(workspace_root=tmp_path)
 
+        assert policy.evaluate(bash, {"command": "FOO=1 pytest"}, ctx).action == "ask"
+        assert policy.evaluate(bash, {"command": "git status > out.txt"}, ctx).action == "ask"
         assert (
-            policy.evaluate(write_tool, {"file_path": str(ws / "src" / "a.py")}, ctx).action
+            policy.evaluate(bash, {"command": "pytest tests/test_a.py::TestX -q"}, ctx).action
             == "allow"
         )
-        deny_ev = policy.evaluate(write_tool, {"file_path": str(ws / "README.md")}, ctx)
-        assert deny_ev.action == "deny"
-        assert (
-            policy.evaluate(write_tool, {"file_path": str(ws / "other.txt")}, ctx).action == "ask"
+        assert policy.evaluate(bash, {"command": "git log --format=%H -n 5"}, ctx).action == "allow"
+
+    def test_bash_cwd_enforces_deny_paths_but_ignores_allow_paths(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        (ws / "secrets").mkdir(parents=True)
+        (ws / "src").mkdir()
+        bash = _RecordingTool("Bash", "execute")
+        ctx = ToolContext(workspace_root=ws)
+
+        deny_policy = self._policy(PermissionMode.full_auto, deny_paths=("**/secrets/**",))
+        ev = deny_policy.evaluate(bash, {"command": "ls", "cwd": str(ws / "secrets")}, ctx)
+        assert ev.action == "deny"
+
+        allow_policy = self._policy(PermissionMode.ask, allow_paths=("src/**",))
+        ev = allow_policy.evaluate(bash, {"command": "rm -rf /", "cwd": str(ws / "src")}, ctx)
+        assert ev.action == "ask"
+
+    def test_deny_and_allow_path_globs(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        (ws / "src" / "deep").mkdir(parents=True)
+        (ws / "sub").mkdir()
+        other_src = tmp_path / "other" / "src"
+        other_src.mkdir(parents=True)
+        other_secrets = tmp_path / "other" / "secrets"
+        other_secrets.mkdir(parents=True)
+        policy = self._policy(
+            PermissionMode.ask,
+            allow_paths=("src/**",),
+            deny_paths=("*.md", "**/secrets/**"),
         )
+        write_tool = _RecordingTool("Write", "write")
+        glob_tool = _RecordingTool("Glob", "read_only")
+        ctx = ToolContext(workspace_root=ws)
+
+        assert policy.evaluate(write_tool, {"file_path": "src/a.py"}, ctx).action == "allow"
+        assert policy.evaluate(write_tool, {"file_path": "src/deep/b.py"}, ctx).action == "allow"
+        assert (
+            policy.evaluate(write_tool, {"file_path": str(other_src / "a.py")}, ctx).action == "ask"
+        )
+        assert policy.evaluate(write_tool, {"file_path": "README.md"}, ctx).action == "deny"
+        assert policy.evaluate(write_tool, {"file_path": "sub/README.md"}, ctx).action == "ask"
+        assert (
+            policy.evaluate(glob_tool, {"path": str(other_secrets / "k.txt")}, ctx).action == "deny"
+        )
+        assert policy.evaluate(glob_tool, {"path": "secrets"}, ctx).action == "deny"
+        assert policy.evaluate(write_tool, {"file_path": "other.txt"}, ctx).action == "ask"
+
+    def test_home_tilde_glob_expansion(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_home = tmp_path / "home"
+        keys_dir = fake_home / "keys"
+        keys_dir.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(fake_home))
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        policy = self._policy(PermissionMode.full_auto, deny_paths=("~/keys/**",))
+        read_tool = _RecordingTool("Read", "read_only")
+        ctx = ToolContext(workspace_root=ws)
+
+        ev = policy.evaluate(read_tool, {"file_path": str(keys_dir / "token.txt")}, ctx)
+        assert ev.action == "deny"
+
+    def test_deny_rule_preserves_is_sensitive_flag(self, tmp_path: Path) -> None:
+        (tmp_path / ".env").write_text("SECRET=1", encoding="utf-8")
+        policy = self._policy(PermissionMode.full_auto, deny_paths=("**/.env*",))
+        read_tool = _RecordingTool("Read", "read_only")
+        ctx = ToolContext(workspace_root=tmp_path)
+
+        ev = policy.evaluate(read_tool, {"file_path": ".env"}, ctx)
+        assert ev.action == "deny"
+        assert ev.is_sensitive is True
+        assert ev.reason.startswith("Error: Permission denied")
 
     def test_deny_paths_win_over_allow_paths(self, tmp_path: Path) -> None:
         ws = tmp_path / "ws"
@@ -858,7 +970,7 @@ class TestDeclarativeRules:
         ev = policy.evaluate(write_tool, {"file_path": "secret.txt"}, ctx)
         assert ev.action == "deny"
 
-    def test_app_wires_config_rules_into_policy(self, tmp_path: Path) -> None:
+    def test_app_and_harness_wire_config_rules_into_policy(self, tmp_path: Path) -> None:
         rules = PermissionRules(allow_commands=("pytest",))
         config = Config(
             provider="openai",
@@ -867,8 +979,47 @@ class TestDeclarativeRules:
             api_key_env=None,
             requires_api_key=False,
             request_timeout_seconds=30,
+            permission_rules=rules,
         )
-        config = replace(config, permission_rules=rules)
         args = SimpleNamespace(permission_mode="ask")
         policy = app._resolve_permission_policy(args, None, config)
         assert policy._rules.allow_commands == ("pytest",)
+
+        h = harness_module.Harness(config=config, workspace_root=tmp_path)
+        assert h.permission_policy._rules.allow_commands == ("pytest",)
+
+    def test_headless_tracker_reports_permission_denied_on_deny_rule(self, tmp_path: Path) -> None:
+        bash = _RecordingTool("Bash", "execute")
+        registry = ToolRegistry([bash])
+        policy = self._policy(PermissionMode.full_auto, deny_commands=("git push",))
+        client = _FakeAsyncClient(
+            [
+                _tool_stream("c1", "Bash", {"command": "git push --force"}),
+                _text_stream("Blocked by policy."),
+            ]
+        )
+        config = Config(
+            provider="openai",
+            model="m",
+            base_url="https://example.com",
+            api_key_env=None,
+            requires_api_key=False,
+            request_timeout_seconds=30,
+        )
+        loop = AgentLoop(
+            config=config,
+            registry=registry,
+            ctx=ToolContext(workspace_root=tmp_path),
+            client=client,
+            permission_policy=policy,
+        )
+        tracker = HeadlessEventTracker()
+
+        async def _run() -> None:
+            session = Session(workspace_root=str(tmp_path))
+            async for event in loop.run(session):
+                tracker.handle(event)
+
+        asyncio.run(_run())
+        assert bash.calls == []
+        assert tracker.outcome() == ("permission_denied", EXIT_PERMISSION_DENIED)

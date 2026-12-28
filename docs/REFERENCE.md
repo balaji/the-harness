@@ -168,9 +168,9 @@ deny_paths = ["**/.env*", "**/secrets/**"]
 
 - Rules are merged **additively** across user and project configs (project rules augment global rules).
 - `allow_commands`/`deny_commands` are tokenized command prefixes: a rule matches when the (shell-parsed) command tokens start with the rule's tokens. Allow matching requires a single unchained command (no `&&`, `;`, `|`, subshells, etc.), while deny matching also applies to each chained segment, so `git status && rm -rf /` is denied when `rm -rf` is denied but never allowed by `git status`.
-- `allow_paths`/`deny_paths` are `fnmatch`-style globs matched against resolved paths from path-accepting tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `LSP`) and the `Bash` `cwd`.
+- `allow_paths`/`deny_paths` use glob matching (`**`, workspace-relative paths like `src/**`, `~/` home paths, and absolute paths). `deny_paths` applies to path-accepting tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `LSP`) and the `Bash` `cwd`; `allow_paths` applies only to path-accepting tools (use `allow_commands` for `Bash`).
 - **Deny always wins**: any matching deny rule hard-denies the call across all permission modes (including `full_auto`) with `stop_reason` `permission_denied` (exit code 5), overriding allow rules. Existing sensitive-path and `plan` guardrails are never weakened by allow rules; a matching allow rule auto-approves the call without an `ApprovalRequired` prompt (unless deny or guardrails apply).
-- Invalid rule types or empty patterns raise `ConfigError` at load time.
+- Unknown keys in `[permissions]`, invalid rule types, malformed command quotes, or empty patterns raise `ConfigError` at load time.
 
 ## Permission Modes, Reasoning & Safety
 

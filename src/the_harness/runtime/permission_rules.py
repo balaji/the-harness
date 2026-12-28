@@ -12,6 +12,7 @@ from the_harness.runtime.guardrails import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
     from typing import Any
 
     from the_harness.config.models import PermissionRules
@@ -22,13 +23,21 @@ def match_deny_rule(
     args: dict[str, Any],
     inspection: PathInspection,
     rules: PermissionRules,
+    *,
+    workspace_root: Path | None = None,
 ) -> str | None:
     """Return the first configured deny rule matching this invocation."""
     if tool_name == "Bash":
         command = args.get("command")
         if isinstance(command, str) and command.strip():
-            return match_deny_commands(command, rules.deny_commands)
-    return match_path_rules(inspection.resolved_paths, rules.deny_paths)
+            cmd_match = match_deny_commands(command, rules.deny_commands)
+            if cmd_match is not None:
+                return cmd_match
+    return match_path_rules(
+        inspection.resolved_paths,
+        rules.deny_paths,
+        workspace_root=workspace_root,
+    )
 
 
 def match_allow_rule(
@@ -36,12 +45,17 @@ def match_allow_rule(
     args: dict[str, Any],
     inspection: PathInspection,
     rules: PermissionRules,
+    *,
+    workspace_root: Path | None = None,
 ) -> str | None:
     """Return a matched allow rule name, or ``None`` when nothing matches."""
     if tool_name == "Bash":
         command = args.get("command")
         if isinstance(command, str) and command.strip():
-            rule = match_allow_command(command, rules.allow_commands)
-            if rule is not None:
-                return rule
-    return match_path_rules(inspection.resolved_paths, rules.allow_paths)
+            return match_allow_command(command, rules.allow_commands)
+        return None
+    return match_path_rules(
+        inspection.resolved_paths,
+        rules.allow_paths,
+        workspace_root=workspace_root,
+    )

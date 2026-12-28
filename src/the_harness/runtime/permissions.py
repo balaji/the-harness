@@ -153,16 +153,20 @@ class PermissionPolicy:
         effective_external = is_external and not is_spill_exempt
         scope = compute_session_scope(tool.name, args, inspection)
 
-        deny_match = match_deny_rule(tool.name, args, inspection, self._rules)
+        deny_match = match_deny_rule(
+            tool.name,
+            args,
+            inspection,
+            self._rules,
+            workspace_root=ctx.workspace_root,
+        )
         if deny_match is not None:
-            return PermissionEvaluation(
-                action="deny",
-                reason=f"{tool.name} matches denied rule '{deny_match}' in permission config",
-                is_sensitive=False,
+            return self._evaluate_deny_rule(
+                tool,
+                deny_match,
+                inspection,
+                is_sensitive=is_sensitive,
                 is_external=is_external,
-                allow_session_allowed=False,
-                session_scope=None,
-                target_paths=inspection.resolved_paths,
             )
 
         if is_sensitive:
@@ -175,7 +179,13 @@ class PermissionPolicy:
             tool, effective_external=effective_external, is_spill_exempt=is_spill_exempt
         )
         if allow_reason is None:
-            allow_rule = match_allow_rule(tool.name, args, inspection, self._rules)
+            allow_rule = match_allow_rule(
+                tool.name,
+                args,
+                inspection,
+                self._rules,
+                workspace_root=ctx.workspace_root,
+            )
             if allow_rule is not None:
                 allow_reason = f"Allowed by allow rule '{allow_rule}'"
         if allow_reason is not None:
@@ -243,6 +253,25 @@ class PermissionPolicy:
         ):
             return "Allowed workspace write in auto_edit mode"
         return None
+
+    def _evaluate_deny_rule(
+        self,
+        tool: Tool,
+        deny_rule: str,
+        inspection: PathInspection,
+        *,
+        is_sensitive: bool,
+        is_external: bool,
+    ) -> PermissionEvaluation:
+        return PermissionEvaluation(
+            action="deny",
+            reason=format_rule_denial(tool.name, deny_rule),
+            is_sensitive=is_sensitive,
+            is_external=is_external,
+            allow_session_allowed=False,
+            session_scope=None,
+            target_paths=inspection.resolved_paths,
+        )
 
     def _evaluate_sensitive(
         self,
@@ -315,6 +344,13 @@ class PermissionPolicy:
             session_scope=scope,
             target_paths=inspection.resolved_paths,
         )
+
+
+def format_rule_denial(tool_name: str, rule: str) -> str:
+    """Format a hard-denial message for a declarative permission rule."""
+    return (
+        f"Error: Permission denied — {tool_name} matches denied rule '{rule}' in permission config."
+    )
 
 
 def format_plan_denial(tool_name: str, detail: str) -> str:

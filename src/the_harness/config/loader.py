@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,8 +35,6 @@ from the_harness.config.toml_loader import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-_EMPTY_PERMISSION_RULES = PermissionRules()
-
 
 @dataclass(frozen=True)
 class _ConfigState:
@@ -46,7 +44,7 @@ class _ConfigState:
     timeout: int
     context_safety_reserve: int
     model_catalog_ttl_seconds: int
-    permission_rules: PermissionRules = _EMPTY_PERMISSION_RULES
+    permission_rules: PermissionRules = field(default_factory=PermissionRules)
 
 
 def load_config(  # noqa: PLR0913

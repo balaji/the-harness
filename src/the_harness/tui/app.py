@@ -30,6 +30,7 @@ from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.approval import ApprovalPrompt
 from the_harness.tui.approval_preview import build_approval_preview
 from the_harness.tui.autocomplete import build_slash_commands
+from the_harness.tui.commands import execute_slash_command, parse_builtin_command
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.session_diff import (
     SessionDiffView,
@@ -63,9 +64,6 @@ if TYPE_CHECKING:
     from the_harness.runtime import ApprovalCallback, ApprovalRequest
     from the_harness.session import Session
 
-CLEAR_COMMAND = "/clear"
-DIFF_COMMAND = "/diff"
-EXIT_COMMAND = "/exit"
 EXIT_CONFIRM_WINDOW_SECONDS = 1.5
 EXIT_HINT_MESSAGE = "Press Ctrl+C again to exit"
 CANCELLED_TOOL_RESULT = "Cancelled by user"
@@ -78,6 +76,7 @@ class HarnessTuiApp(App[None]):
     TITLE = "the-harness"
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("shift+tab", "cycle_permission_mode", "Cycle mode", priority=True),
+        Binding("ctrl+t", "cycle_reasoning_effort", "Cycle reasoning", priority=True),
         Binding("escape", "cancel_active", "Cancel", show=False, priority=True),
         Binding("ctrl+c", "handle_ctrl_c", "Interrupt / Exit", show=False, priority=True),
     ]
@@ -178,6 +177,13 @@ class HarnessTuiApp(App[None]):
         policy.mode = new_mode
         self.query_one("#status-bar", StatusBar).update_fields(permission_mode=new_mode)
 
+    def action_cycle_reasoning_effort(self) -> None:
+        """Cycle reasoning effort across ``off``, ``low``, ``medium``, and ``high``."""
+        if self._active_approval is not None:
+            return
+        effort = self._harness.cycle_reasoning_effort()
+        self.query_one("#status-bar", StatusBar).update_fields(reasoning_effort=effort)
+
     def on_prompt_input_scroll_requested(self, message: PromptInput.ScrollRequested) -> None:
         """Forward PageUp/PageDown from an unscrollable composer to the transcript."""
         transcript = self.query_one("#transcript", TranscriptView)
@@ -186,26 +192,28 @@ class HarnessTuiApp(App[None]):
         else:
             transcript.action_page_down()
 
-    def on_prompt_composer_submitted(self, message: PromptComposer.Submitted) -> None:
+    async def on_prompt_composer_submitted(self, message: PromptComposer.Submitted) -> None:
         """Route submitted input to built-in commands or a streaming agent turn."""
         text = message.text.strip()
         if not text:
             return
-        if text == EXIT_COMMAND:
+        parsed = parse_builtin_command(text)
+        if parsed is not None and parsed[0] == "exit":
             self.exit()
             return
         composer = self.query_one("#composer", PromptComposer)
         if composer.is_busy:
             return
-        if text == CLEAR_COMMAND:
-            self._reset_exit_prompt()
-            self._run_clear()
-            return
-        if text == DIFF_COMMAND:
-            self._reset_exit_prompt()
-            self._run_diff()
-            return
         self._reset_exit_prompt()
+        if parsed is not None:
+            command, args = parsed
+            if command == "clear":
+                self._run_clear()
+            elif command == "diff":
+                self._run_diff()
+            else:
+                await self._apply_builtin_command(command, args)
+            return
         self._turn_worker = self._run_turn(text)
 
     @property
@@ -231,10 +239,26 @@ class HarnessTuiApp(App[None]):
             workspace_root=self._harness.workspace_root,
             permission_mode=self._harness.permission_policy.mode,
             context_window=resolve_context_window(config),
+            reasoning_effort=self._harness.reasoning_effort,
         )
 
     def _create_session(self) -> Session:
         return self._harness.create_session(include_user_global=self._include_user_global)
+
+    async def _apply_builtin_command(self, command: str, args: str) -> None:
+        result = execute_slash_command(
+            command,
+            args,
+            harness=self._harness,
+            session=self._session,
+        )
+        if result.status_updates:
+            self.query_one("#status-bar", StatusBar).update_fields(**result.status_updates)
+        if result.notice is not None:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await transcript.mount(TranscriptNotice(result.notice, classes=result.notice_class))
+            transcript.follow_if_enabled(force=True)
+        self.query_one("#composer", PromptComposer).focus_input()
 
     async def _request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
         async with self._approval_lock:

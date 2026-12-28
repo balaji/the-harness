@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from the_harness.config.models import ConfigError
 from the_harness.session.models import TokenUsage
 
 if TYPE_CHECKING:
-    from the_harness.config.models import ModelSpec
+    from collections.abc import Mapping
+
+    from the_harness.config.models import Config, ModelSpec
+    from the_harness.session.models import Session
 
 TOKENS_PER_MILLION = 1_000_000
 
@@ -52,6 +56,13 @@ def attach_estimated_cost(usage: TokenUsage, model_spec: ModelSpec | None) -> To
     )
 
 
+def format_usd(amount: float) -> str:
+    """Format a USD cost value with extra precision for sub-cent amounts."""
+    if 0 < amount < 0.01:
+        return f"${amount:.6f}"
+    return f"${amount:.4f}"
+
+
 def format_usage_summary(usage: TokenUsage) -> str:
     """Format a concise stderr summary of token counts and optional USD cost."""
     summary = (
@@ -60,8 +71,124 @@ def format_usage_summary(usage: TokenUsage) -> str:
         f"cached={usage.cached_tokens}"
     )
     if usage.estimated_cost is not None:
-        if 0 < usage.estimated_cost < 0.01:
-            summary += f" cost=${usage.estimated_cost:.6f}"
-        else:
-            summary += f" cost=${usage.estimated_cost:.4f}"
+        summary += f" cost={format_usd(usage.estimated_cost)}"
     return summary
+
+
+def format_cost_report(session: Session | None, config: Config) -> str:
+    """Format a multi-line session cost and token breakdown for the TUI transcript."""
+    usage = session.usage if session is not None else TokenUsage()
+    turns = len(session.turn_usage) if session is not None else 0
+    model_usage = session.model_usage if session is not None else {}
+    model_turns = session.model_turns if session is not None else {}
+
+    active_label = f"{config.provider}/{config.model}"
+    active_spec = _resolve_spec_for_key(config, f"{config.provider}:{config.model}")
+    if turns == 0:
+        cost_text = (
+            format_usd(0.0)
+            if is_model_priced(active_spec)
+            else f"unpriced (missing pricing metadata for {active_label})"
+        )
+        return _format_summary_lines(active_label, turns, usage, cost_text)
+
+    if len(model_usage) <= 1:
+        model_key = next(iter(model_usage), f"{config.provider}:{config.model}")
+        display_label = _display_model_key(model_key)
+        spec = _resolve_spec_for_key(config, model_key)
+        cost_text = (
+            format_usd(usage.estimated_cost)
+            if usage.estimated_cost is not None and is_model_priced(spec)
+            else f"unpriced (missing pricing metadata for {display_label})"
+        )
+        return _format_summary_lines(display_label, turns, usage, cost_text)
+
+    total_cost_text = _format_multimodel_total(model_usage, config)
+    header = _format_summary_lines(None, turns, usage, total_cost_text)
+    breakdown = _format_model_breakdown(model_usage, model_turns, config)
+    return f"{header}\n{breakdown}"
+
+
+def _format_summary_lines(
+    model_label: str | None,
+    turns: int,
+    usage: TokenUsage,
+    cost_text: str,
+) -> str:
+    lines = ["Session cost summary:"]
+    if model_label is not None:
+        lines.append(f"  model: {model_label}")
+    lines.extend(
+        [
+            f"  turns: {turns}",
+            (
+                f"  tokens: input={usage.input_tokens:,} "
+                f"output={usage.output_tokens:,} cached={usage.cached_tokens:,}"
+            ),
+            f"  estimated cost: {cost_text}",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _format_multimodel_total(
+    model_usage: Mapping[str, TokenUsage],
+    config: Config,
+) -> str:
+    known_sum = 0.0
+    priced_count = 0
+    unpriced_count = 0
+    for key, entry in model_usage.items():
+        spec = _resolve_spec_for_key(config, key)
+        if is_model_priced(spec) and entry.estimated_cost is not None:
+            known_sum += entry.estimated_cost
+            priced_count += 1
+        else:
+            unpriced_count += 1
+    if unpriced_count == 0:
+        return format_usd(known_sum)
+    if priced_count == 0:
+        return "unpriced (missing pricing metadata)"
+    return f"partial ({format_usd(known_sum)} + unpriced models)"
+
+
+def _format_model_breakdown(
+    model_usage: Mapping[str, TokenUsage],
+    model_turns: Mapping[str, int],
+    config: Config,
+) -> str:
+    lines = ["  Per-model breakdown:"]
+    for key in sorted(model_usage):
+        entry = model_usage[key]
+        turn_count = model_turns.get(key, 0)
+        turn_label = "1 turn" if turn_count == 1 else f"{turn_count} turns"
+        spec = _resolve_spec_for_key(config, key)
+        cost_label = (
+            format_usd(entry.estimated_cost)
+            if is_model_priced(spec) and entry.estimated_cost is not None
+            else "unpriced"
+        )
+        lines.append(
+            f"    - {_display_model_key(key)} ({turn_label}): "
+            f"input={entry.input_tokens:,} output={entry.output_tokens:,} "
+            f"cached={entry.cached_tokens:,} cost={cost_label}"
+        )
+    return "\n".join(lines)
+
+
+def _resolve_spec_for_key(config: Config, model_key: str) -> ModelSpec | None:
+    if ":" in model_key:
+        provider, model_id = model_key.split(":", 1)
+    else:
+        provider, model_id = config.provider, model_key
+    try:
+        return config.get_model_spec(model_id, provider=provider)
+    except ConfigError:
+        return None
+
+
+def _display_model_key(model_key: str) -> str:
+    if ":" in model_key:
+        provider, model_id = model_key.split(":", 1)
+        return f"{provider}/{model_id}"
+    return model_key

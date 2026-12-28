@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+DEFAULT_CONTEXT_SAFETY_RESERVE = 4_096
+
 
 class ConfigError(ValueError):
     """Raised when configuration loading or validation fails."""
@@ -23,6 +25,7 @@ class ModelSpec:
     supports_tools: bool = True
     supports_vision: bool = False
     supports_reasoning: bool = False
+    context_safety_reserve: int | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,7 @@ class Config:
     request_timeout_seconds: int
     providers: dict[str, ProviderProfile] = field(default_factory=dict)
     models: dict[str, ModelSpec] = field(default_factory=dict)
+    context_safety_reserve: int = DEFAULT_CONTEXT_SAFETY_RESERVE
 
     def active_provider(self) -> ProviderProfile:
         """Return the active provider profile or raise ConfigError."""

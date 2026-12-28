@@ -251,7 +251,8 @@ class TestComposerAndSessionPilot:
                 prompt_input.insert("/")
                 await pilot.pause()
                 assert popup.is_visible
-                assert [c.name for c in popup.matches] == ["clear", "diff", "exit"]
+                assert [c.name for c in popup.matches] == [c.name for c in BUILTIN_SLASH_COMMANDS]
+                assert "diff" in [c.name for c in popup.matches]
 
                 prompt_input.insert("di")
                 await pilot.pause()

@@ -169,6 +169,8 @@ class Session:
     messages: list[Message] = field(default_factory=list)
     usage: TokenUsage = field(default_factory=TokenUsage)
     turn_usage: list[TokenUsage] = field(default_factory=list)
+    model_usage: dict[str, TokenUsage] = field(default_factory=dict)
+    model_turns: dict[str, int] = field(default_factory=dict)
 
     def add_system_message(
         self,
@@ -250,10 +252,13 @@ class Session:
         self.updated_at = message.timestamp
         return message
 
-    def record_usage(self, usage: TokenUsage) -> None:
+    def record_usage(self, usage: TokenUsage, *, model_key: str | None = None) -> None:
         """Record per-turn usage, accumulate totals, and refresh ``updated_at``."""
         self.turn_usage.append(usage)
         self.usage = self.usage + usage
+        if model_key:
+            self.model_usage[model_key] = self.model_usage.get(model_key, TokenUsage()) + usage
+            self.model_turns[model_key] = self.model_turns.get(model_key, 0) + 1
         self.updated_at = _utc_now_iso()
 
     def to_dict(self) -> dict[str, Any]:
@@ -266,11 +271,15 @@ class Session:
             "messages": [msg.to_dict() for msg in self.messages],
             "usage": self.usage.to_dict(),
             "turn_usage": [entry.to_dict() for entry in self.turn_usage],
+            "model_usage": {k: v.to_dict() for k, v in self.model_usage.items()},
+            "model_turns": dict(self.model_turns),
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Session:
         """Deserialize a session from a dictionary."""
+        raw_model_usage = data.get("model_usage") or {}
+        raw_model_turns = data.get("model_turns") or {}
         return cls(
             id=str(data["id"]),
             workspace_root=Path(str(data["workspace_root"])),
@@ -279,4 +288,6 @@ class Session:
             messages=[Message.from_dict(m) for m in data.get("messages", ())],
             usage=TokenUsage.from_dict(data.get("usage") or {}),
             turn_usage=[TokenUsage.from_dict(entry) for entry in data.get("turn_usage", ())],
+            model_usage={k: TokenUsage.from_dict(v) for k, v in raw_model_usage.items()},
+            model_turns={k: int(v) for k, v in raw_model_turns.items()},
         )

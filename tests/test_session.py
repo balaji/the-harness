@@ -88,7 +88,45 @@ class TestSessionModels:
 
         legacy_dict = session.to_dict()
         legacy_dict.pop("turn_usage")
-        assert Session.from_dict(legacy_dict).turn_usage == []
+        legacy_dict.pop("model_usage")
+        legacy_dict.pop("model_turns")
+        restored_legacy = Session.from_dict(legacy_dict)
+        assert restored_legacy.turn_usage == []
+        assert restored_legacy.model_usage == {}
+        assert restored_legacy.model_turns == {}
+
+    def test_model_usage_accumulation_and_round_trip(self) -> None:
+        session = Session(
+            id="sess-models",
+            workspace_root=Path("/tmp/project"),
+            created_at="2026-01-01T00:00:00+00:00",
+            updated_at="2026-01-01T00:00:00+00:00",
+        )
+        session.record_usage(
+            TokenUsage(input_tokens=100, output_tokens=20, cached_tokens=10, estimated_cost=0.01),
+            model_key="openrouter:anthropic/claude-haiku-4.5",
+        )
+        session.record_usage(
+            TokenUsage(input_tokens=50, output_tokens=10, estimated_cost=0.02),
+            model_key="openrouter:anthropic/claude-haiku-4.5",
+        )
+        session.record_usage(
+            TokenUsage(input_tokens=200, output_tokens=40, estimated_cost=None),
+            model_key="openai:unlisted",
+        )
+        assert session.model_turns == {
+            "openrouter:anthropic/claude-haiku-4.5": 2,
+            "openai:unlisted": 1,
+        }
+        assert session.model_usage["openrouter:anthropic/claude-haiku-4.5"] == TokenUsage(
+            input_tokens=150,
+            output_tokens=30,
+            cached_tokens=10,
+            estimated_cost=pytest.approx(0.03),
+        )
+        restored = Session.from_dict(json.loads(json.dumps(session.to_dict())))
+        assert restored.model_usage == session.model_usage
+        assert restored.model_turns == session.model_turns
 
     def test_lossless_json_round_trip(self) -> None:
         session = Session(

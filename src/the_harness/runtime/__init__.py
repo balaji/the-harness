@@ -1,3 +1,15 @@
+from the_harness.runtime.context_budget import (
+    CONTEXT_OVERFLOW_CAUSE,
+    ContextBudget,
+    ContextBudgetExceededError,
+    PreparedRequest,
+    estimate_assistant_output_tokens,
+    estimate_message_tokens,
+    estimate_request_tokens,
+    estimate_text_tokens,
+    prepare_request_messages,
+    resolve_context_budget,
+)
 from the_harness.runtime.events import (
     AgentEvent,
     ApprovalRequired,
@@ -24,11 +36,25 @@ from the_harness.runtime.permissions import (
     PermissionPolicy,
     next_permission_mode,
 )
-from the_harness.runtime.pricing import format_usage_summary, is_model_priced
+from the_harness.runtime.pricing import (
+    format_cost_report,
+    format_usage_summary,
+    format_usd,
+    is_model_priced,
+)
+from the_harness.runtime.reasoning import (
+    REASONING_EFFORT_CYCLE,
+    ReasoningEffort,
+    build_reasoning_request_kwargs,
+    next_reasoning_effort,
+    parse_reasoning_effort,
+)
 from the_harness.runtime.retry import RetryPolicy
 
 __all__ = [
+    "CONTEXT_OVERFLOW_CAUSE",
     "DEFAULT_MAX_TURNS",
+    "REASONING_EFFORT_CYCLE",
     "AgentEvent",
     "AgentLoop",
     "ApprovalAction",
@@ -36,11 +62,15 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalRequest",
     "ApprovalRequired",
+    "ContextBudget",
+    "ContextBudgetExceededError",
     "PermissionAction",
     "PermissionEvaluation",
     "PermissionMode",
     "PermissionPolicy",
+    "PreparedRequest",
     "ReasoningDelta",
+    "ReasoningEffort",
     "RetryPolicy",
     "TextDelta",
     "ToolCallResult",
@@ -51,7 +81,18 @@ __all__ = [
     "TurnError",
     "TurnStart",
     "TurnUsage",
+    "build_reasoning_request_kwargs",
+    "estimate_assistant_output_tokens",
+    "estimate_message_tokens",
+    "estimate_request_tokens",
+    "estimate_text_tokens",
+    "format_cost_report",
     "format_usage_summary",
+    "format_usd",
     "is_model_priced",
     "next_permission_mode",
+    "next_reasoning_effort",
+    "parse_reasoning_effort",
+    "prepare_request_messages",
+    "resolve_context_budget",
 ]

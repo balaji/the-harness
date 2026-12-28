@@ -82,7 +82,7 @@ All tools are registered in `src/the_harness/tools/__init__.py` (`build_default_
 | `Glob` | `read_only` | `pattern`, `path` | `rg --files` with Python fallback, respects `.gitignore`, skips noisy dirs, newest-mtime order. |
 | `Grep` | `read_only` | `pattern`, `path`, `glob`, `type`, `case_insensitive`, `literal`, `context`, `output_mode` | `ripgrep` with Python fallback; bounded content, count, or `files_with_matches` output. |
 | `Bash` | `execute` | `command`, `timeout`, `cwd` | Async subprocess with `start_new_session=True`, process-group kill, live output streaming, default `60`s / max `600`s timeout, truncated output spilled to temp `the-harness-bash-*.log` (allow-listed for `Read`). |
-| `Skill` | `read_only` | `name`, `args` | Resolves a discovered `.claude/skills/<name>/SKILL.md` skill with argument substitution and optional forked execution. |
+| `Skill` | `read_only` | `name`, `args` | Resolves a discovered `.claude/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md` skill with argument substitution and optional forked execution. |
 | `LSP` | `read_only` | `operation`, `filePath`, `line`, `character` | Supports `goToDefinition` and `findReferences` (plus passive diagnostics after edits) when `CODECRAFTERS_LSP_URL` is configured. |
 
 ## Configuration & Providers
@@ -163,7 +163,7 @@ Supported levels: `off`, `low`, `medium`, `high`. For OpenRouter endpoints, requ
 ## Instructions, Skills, Context Budget & Session Storage
 
 - **Instruction discovery:** Loads `AGENTS.md` / `CLAUDE.md` from `~/.config/the-harness/` and from `git_root` down to `workspace_root`, ordered outermost-to-innermost (default caps: `16_000` chars per file, `32_000` chars total).
-- **Skills:** Discovers `.claude/skills/<name>/SKILL.md` with YAML frontmatter fields `name`, `description`, optional `arguments`, and optional `context: fork` (runs in an isolated subagent).
+- **Skills:** Discovers `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` (with `.agents/skills` taking precedence on name collisions) using YAML frontmatter fields `name`, `description`, optional `arguments`, and optional `context: fork` (runs in an isolated subagent).
 - **Context budget & pruning:** Estimates tokens locally (`4` UTF-8 bytes/token) when provider usage is absent, enforces `context_window - context_safety_reserve` (default reserve `4096`), and prunes bulky stale tool outputs before raising a context-overflow error.
 - **Retries & usage:** Retries transient errors (`429`, `5xx`, timeouts, connection errors) up to 3 times with exponential backoff, jitter, and `Retry-After` handling. Sends `stream_options={"include_usage": True}` with HTTP `400` fallback.
 - **Local session storage:** Persists append-only JSONL transcripts and an atomic `index.json` under `~/.local/share/the-harness/sessions/<sha256(canonical_workspace_root)>/`.

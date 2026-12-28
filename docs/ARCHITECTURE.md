@@ -70,7 +70,7 @@ flowchart TD
 | `config/` | Layered TOML config, provider/model registries, env-only key lookup, model switching. | None |
 | `lsp/` | HTTP LSP client adapter (`CODECRAFTERS_LSP_URL`). | None |
 | `session/` | Canonical `Session`/`Message`/`TokenUsage` models, OpenAI projection, crash-safe JSONL store & index. | `utils/` |
-| `skills/` | `.claude/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
+| `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery. | `skills/`, `tools/`, `utils/` |
 | `runtime/` | `AgentLoop`, `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, pricing, reasoning, `PermissionPolicy`, guardrails. | `config/`, `session/`, `tools/`, `utils/` |
@@ -109,7 +109,7 @@ flowchart TD
 1. Static prefix (core guidelines + sorted registered tool names & guidance).
 2. Dynamic workspace environment (OS, shell, workspace root, git root, branch, clean/dirty state).
 3. Hierarchically discovered `AGENTS.md` / `CLAUDE.md` files (user-global `~/.config/the-harness/` then `git_root` to `workspace_root`, outermost-to-innermost, size-capped).
-4. Discovered `.claude/skills/<name>/SKILL.md` metadata for slash-command invocation and the `Skill` tool.
+4. Discovered `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` metadata for slash-command invocation and the `Skill` tool.
 
 ## Load-Bearing Invariants ("Do NOT Break")
 
@@ -145,7 +145,7 @@ flowchart TD
 ### Add an `AgentEvent`
 1. Define the frozen dataclass and add it to the `AgentEvent` union in `src/the_harness/runtime/events.py`.
 2. Emit it from `src/the_harness/runtime/loop.py` (or `tool_execution.py`).
-3. Handle it in `src/the_harness/tui/app.py`, `src/the_harness/headless.py`, and `_PERSIST_EVENTS` in `src/the_harness/harness.py` if it affects persistence.
+3. Handle it in `src/the_harness/tui/event_controller.py`, `src/the_harness/headless.py`, and `_PERSIST_EVENTS` in `src/the_harness/harness.py` if it affects persistence.
 
 ### Add a CLI flag
 1. Add the option to `_build_parser()` in `src/the_harness/__init__.py`.

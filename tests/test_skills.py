@@ -121,3 +121,37 @@ class TestSkills:
         skills = identified_claude_skills(tmp_path)
 
         assert list(skills) == ["valid"]
+
+    def test_discovers_skills_from_agents_dir(self, tmp_path: Path) -> None:
+        skill_dir = tmp_path / ".agents" / "skills" / "agent-skill"
+        skill_dir.mkdir(parents=True)
+        skill_file = skill_dir / "SKILL.md"
+        skill_file.write_text(
+            "---\nname: agent-skill\ndescription: from agents\n---\nbody\n",
+            encoding="utf-8",
+        )
+
+        skills = identified_claude_skills(workspace_root=tmp_path)
+
+        assert list(skills) == ["agent-skill"]
+        assert skills["agent-skill"].path == skill_file
+
+    def test_merges_claude_and_agents_skills_with_agents_precedence(self, tmp_path: Path) -> None:
+        for base, name, desc in (
+            (".claude/skills", "only-claude", "claude only"),
+            (".claude/skills", "shared", "from claude"),
+            (".agents/skills", "only-agents", "agents only"),
+            (".agents/skills", "shared", "from agents"),
+        ):
+            skill_dir = tmp_path / base / name
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: {desc}\n---\n{desc}\n",
+                encoding="utf-8",
+            )
+
+        skills = identified_claude_skills(workspace_root=tmp_path)
+
+        assert sorted(skills) == ["only-agents", "only-claude", "shared"]
+        assert skills["shared"].description == "from agents"
+        assert skills["shared"].body == "from agents"

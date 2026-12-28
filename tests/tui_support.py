@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -134,6 +135,7 @@ def make_app(
     permission_mode: PermissionMode = PermissionMode.ask,
     registry: ToolRegistry | None = None,
     git_branch_detector: Any = lambda _root: "main",
+    clock: Any = time.monotonic,
 ) -> HarnessTuiApp:
     """Construct a ``HarnessTuiApp`` wired to a fake client and temporary workspace."""
     harness = Harness(
@@ -147,4 +149,5 @@ def make_app(
         harness,
         include_user_global=False,
         git_branch_detector=git_branch_detector,
+        clock=clock,
     )

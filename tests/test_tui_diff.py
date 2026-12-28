@@ -369,7 +369,7 @@ class TestSessionDiffPilot:
                 assert len(app.query(SessionDiffView)) == 0
                 assert str(app.query_one(TranscriptNotice).render()) == NOT_GIT_REPO_NOTICE
 
-                app._session_created_files[created.resolve()] = None
+                app._event_controller.record_created_file(created.resolve())
                 composer.post_message(composer.Submitted("/diff"))
                 await asyncio.sleep(0.1)
                 await pilot.pause()

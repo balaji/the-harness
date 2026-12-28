@@ -492,7 +492,7 @@ class TestTuiApprovalsPilot:
             preview_threads.append(threading.get_ident())
             return build_approval_preview(request, root)
 
-        monkeypatch.setattr("the_harness.tui.app.build_approval_preview", _fake_preview)
+        monkeypatch.setattr("the_harness.tui.overlays.build_approval_preview", _fake_preview)
 
         async def _run() -> None:
             app = _make_app(tmp_path, _FakeStreamClient([]))

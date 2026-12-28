@@ -8,16 +8,20 @@ from the_harness.skills.skill import Skill
 from the_harness.utils.text import validate_argument_names
 
 logger = logging.getLogger(__name__)
+DEFAULT_SKILL_DIRS: tuple[str, ...] = (".claude/skills", ".agents/skills")
 
 
 def identified_claude_skills(
-    skills_dir: str | Path = ".claude/skills",
+    skills_dir: str | Path | None = None,
     workspace_root: Path | None = None,
 ) -> dict[str, Skill]:
-    """Discover and load valid ``SKILL.md`` definitions from a directory.
+    """Discover and load valid ``SKILL.md`` definitions from skill directories.
 
     Args:
-        skills_dir: Root directory containing per-skill subdirectories.
+        skills_dir: Optional root directory containing per-skill subdirectories.
+            When omitted, searches ``DEFAULT_SKILL_DIRS`` (``.claude/skills`` and
+            ``.agents/skills``) in order, with later directories taking precedence
+            on name collisions.
         workspace_root: Optional base directory used to resolve relative
             ``skills_dir`` paths instead of ``Path.cwd()``.
 
@@ -25,6 +29,17 @@ def identified_claude_skills(
         A dict mapping skill name to loaded ``Skill`` instances. Entries that fail
         to parse or have invalid metadata are logged and skipped.
     """
+    dirs: tuple[str | Path, ...] = DEFAULT_SKILL_DIRS if skills_dir is None else (skills_dir,)
+    skills: dict[str, Skill] = {}
+    for directory in dirs:
+        skills.update(_load_skills_from_dir(directory, workspace_root))
+    return skills
+
+
+def _load_skills_from_dir(
+    skills_dir: str | Path,
+    workspace_root: Path | None,
+) -> dict[str, Skill]:
     root = Path(skills_dir)
     if not root.is_absolute() and workspace_root is not None:
         root = workspace_root / root

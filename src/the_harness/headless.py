@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
+    DOOM_LOOP_CAUSE,
     AgentEvent,
     PermissionMode,
     TextDelta,
@@ -31,6 +32,7 @@ StopReason = Literal[
     "max_turns",
     "max_budget",
     "permission_denied",
+    "doom_loop",
     "error",
     "interrupted",
 ]
@@ -43,11 +45,13 @@ EXIT_INVALID_ARGS = 2
 EXIT_MAX_TURNS = 3
 EXIT_MAX_BUDGET = 4
 EXIT_PERMISSION_DENIED = 5
+EXIT_DOOM_LOOP = 6
 EXIT_INTERRUPTED = 130
 
 _ERROR_OUTCOMES: dict[str | None, tuple[StopReason, int]] = {
     "max_turns": ("max_turns", EXIT_MAX_TURNS),
     "max_budget": ("max_budget", EXIT_MAX_BUDGET),
+    DOOM_LOOP_CAUSE: ("doom_loop", EXIT_DOOM_LOOP),
 }
 
 

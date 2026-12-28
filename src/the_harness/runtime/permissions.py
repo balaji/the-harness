@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
+from the_harness.config.models import PermissionRules
 from the_harness.runtime.guardrails import (
     PathInspection,
     compute_session_scope,
     inspect_tool_paths,
 )
+from the_harness.runtime.permission_rules import match_allow_rule, match_deny_rule
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -110,9 +112,11 @@ class PermissionPolicy:
         self,
         mode: PermissionMode | str = PermissionMode.ask,
         approval_callback: ApprovalCallback | None = None,
+        rules: PermissionRules | None = None,
     ) -> None:
         self._mode = PermissionMode(mode)
         self._approval_callback = approval_callback
+        self._rules = rules or PermissionRules()
         self._session_grants: set[str] = set()
 
     @property
@@ -149,6 +153,22 @@ class PermissionPolicy:
         effective_external = is_external and not is_spill_exempt
         scope = compute_session_scope(tool.name, args, inspection)
 
+        deny_match = match_deny_rule(
+            tool.name,
+            args,
+            inspection,
+            self._rules,
+            workspace_root=ctx.workspace_root,
+        )
+        if deny_match is not None:
+            return self._evaluate_deny_rule(
+                tool,
+                deny_match,
+                inspection,
+                is_sensitive=is_sensitive,
+                is_external=is_external,
+            )
+
         if is_sensitive:
             return self._evaluate_sensitive(tool, inspection, is_external=is_external)
 
@@ -158,6 +178,16 @@ class PermissionPolicy:
         allow_reason = self._auto_allow_reason(
             tool, effective_external=effective_external, is_spill_exempt=is_spill_exempt
         )
+        if allow_reason is None:
+            allow_rule = match_allow_rule(
+                tool.name,
+                args,
+                inspection,
+                self._rules,
+                workspace_root=ctx.workspace_root,
+            )
+            if allow_rule is not None:
+                allow_reason = f"Allowed by allow rule '{allow_rule}'"
         if allow_reason is not None:
             return self._allow(
                 allow_reason, inspection, is_external=effective_external, scope=scope
@@ -223,6 +253,25 @@ class PermissionPolicy:
         ):
             return "Allowed workspace write in auto_edit mode"
         return None
+
+    def _evaluate_deny_rule(
+        self,
+        tool: Tool,
+        deny_rule: str,
+        inspection: PathInspection,
+        *,
+        is_sensitive: bool,
+        is_external: bool,
+    ) -> PermissionEvaluation:
+        return PermissionEvaluation(
+            action="deny",
+            reason=format_rule_denial(tool.name, deny_rule),
+            is_sensitive=is_sensitive,
+            is_external=is_external,
+            allow_session_allowed=False,
+            session_scope=None,
+            target_paths=inspection.resolved_paths,
+        )
 
     def _evaluate_sensitive(
         self,
@@ -295,6 +344,13 @@ class PermissionPolicy:
             session_scope=scope,
             target_paths=inspection.resolved_paths,
         )
+
+
+def format_rule_denial(tool_name: str, rule: str) -> str:
+    """Format a hard-denial message for a declarative permission rule."""
+    return (
+        f"Error: Permission denied — {tool_name} matches denied rule '{rule}' in permission config."
+    )
 
 
 def format_plan_denial(tool_name: str, detail: str) -> str:

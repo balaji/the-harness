@@ -8,9 +8,11 @@ from the_harness.config import (
     DEFAULT_CONTEXT_SAFETY_RESERVE,
     ConfigError,
     ModelSpec,
+    PermissionRules,
     ProviderProfile,
     load_config,
 )
+from the_harness.config.models import PermissionRules as ModelPermissionRules
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -449,3 +451,100 @@ class TestConfigErrors:
                 project_config_path=bad_cfg,
                 env={},
             )
+
+
+class TestPermissionRules:
+    def _load(self, tmp_path: Path, user_toml: str = "", project_toml: str = ""):
+        user_cfg = tmp_path / "user.toml"
+        project_cfg = tmp_path / "project.toml"
+        user_cfg.write_text(user_toml, encoding="utf-8")
+        project_cfg.write_text(project_toml, encoding="utf-8")
+        return load_config(
+            cwd=tmp_path,
+            user_config_path=user_cfg,
+            project_config_path=project_cfg,
+            env={},
+        )
+
+    def test_no_permissions_table_yields_empty_rules(self, tmp_path: Path) -> None:
+        config = self._load(tmp_path)
+        assert config.permission_rules.allow_commands == ()
+        assert config.permission_rules.deny_paths == ()
+        assert not config.permission_rules
+
+    def test_project_rules_merge_additively_with_user_rules(self, tmp_path: Path) -> None:
+        config = self._load(
+            tmp_path,
+            user_toml='[permissions]\nallow_commands = ["git status", "pytest"]\n'
+            'deny_commands = ["rm -rf /"]\n',
+            project_toml='[permissions]\nallow_commands = ["ruff"]\ndeny_paths = ["**/.env*"]\n',
+        )
+        rules = config.permission_rules
+        assert rules.allow_commands == ("git status", "pytest", "ruff")
+        assert rules.deny_commands == ("rm -rf /",)
+        assert rules.allow_paths == ()
+        assert rules.deny_paths == ("**/.env*",)
+
+    @pytest.mark.parametrize(
+        "toml",
+        [
+            'allow_commands = [""]',
+            "allow_commands = [42]",
+            'deny_commands = ["  "]',
+            "allow_paths = [1]",
+            "deny_paths = [true]",
+        ],
+    )
+    def test_invalid_rule_lists_raise_config_error(self, tmp_path: Path, toml: str) -> None:
+        cfg = tmp_path / "bad.toml"
+        cfg.write_text(f"[permissions]\n{toml}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="permissions"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=cfg,
+                env={},
+            )
+
+    def test_permissions_not_a_table_rejected(self, tmp_path: Path) -> None:
+        cfg = tmp_path / "bad.toml"
+        cfg.write_text("permissions = 3\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="must be a table"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=cfg,
+                env={},
+            )
+
+    def test_unknown_permissions_key_rejected(self, tmp_path: Path) -> None:
+        cfg = tmp_path / "bad.toml"
+        cfg.write_text('[permissions]\ndeny_command = ["rm -rf"]\n', encoding="utf-8")
+        with pytest.raises(ConfigError, match="deny_command"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=cfg,
+                env={},
+            )
+
+    @pytest.mark.parametrize(
+        "toml",
+        [
+            'allow_commands = ["git commit -m \'unterminated"]',
+            'deny_commands = ["rm -rf \\"unterminated"]',
+        ],
+    )
+    def test_malformed_command_rule_quotes_rejected(self, tmp_path: Path, toml: str) -> None:
+        cfg = tmp_path / "bad.toml"
+        cfg.write_text(f"[permissions]\n{toml}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="Invalid command rule"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=cfg,
+                env={},
+            )
+
+    def test_permission_rules_exported_from_config_package(self) -> None:
+        assert PermissionRules is ModelPermissionRules

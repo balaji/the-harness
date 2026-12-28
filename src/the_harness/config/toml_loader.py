@@ -1,13 +1,15 @@
+import shlex
 import tomllib
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from the_harness.config.models import ConfigError, ProviderProfile
+from the_harness.config.models import ConfigError, PermissionRules, ProviderProfile
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 _FORBIDDEN_SECRET_KEYS = frozenset({"api_key"})
+_PERMISSION_RULE_KEYS = frozenset({"allow_commands", "deny_commands", "allow_paths", "deny_paths"})
 
 
 def read_toml(path: Path) -> dict[str, Any]:
@@ -86,6 +88,57 @@ def optional_positive_int(data: Mapping[str, Any], key: str, path: Path, default
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ConfigError(f"'{key}' in '{path}' must be a positive integer")
     return value
+
+
+def parse_permission_rules(data: Mapping[str, Any], path: Path) -> PermissionRules:
+    """Parse the optional ``[permissions]`` table into validated rules."""
+    raw = data.get("permissions")
+    if raw is None:
+        return PermissionRules()
+    if not isinstance(raw, Mapping):
+        raise ConfigError(f"'permissions' in '{path}' must be a table")
+    unknown = sorted(set(raw) - _PERMISSION_RULE_KEYS)
+    if unknown:
+        valid = ", ".join(sorted(_PERMISSION_RULE_KEYS))
+        bad = ", ".join(unknown)
+        raise ConfigError(
+            f"Unknown key(s) in '[permissions]' of '{path}': {bad}. Valid keys: {valid}"
+        )
+    return PermissionRules(
+        allow_commands=_command_rule_list(raw, "allow_commands", path),
+        deny_commands=_command_rule_list(raw, "deny_commands", path),
+        allow_paths=_rule_list(raw, "allow_paths", path),
+        deny_paths=_rule_list(raw, "deny_paths", path),
+    )
+
+
+def _command_rule_list(raw: Mapping[str, Any], key: str, path: Path) -> tuple[str, ...]:
+    items = _rule_list(raw, key, path)
+    for item in items:
+        try:
+            tokens = shlex.split(item)
+        except ValueError as exc:
+            raise ConfigError(
+                f"Invalid command rule {item!r} in '{key}' of '[permissions]' in '{path}': {exc}"
+            ) from exc
+        if not tokens:
+            raise ConfigError(
+                f"'{key}' in '[permissions]' of '{path}' must be a list of non-empty strings"
+            )
+    return items
+
+
+def _rule_list(raw: Mapping[str, Any], key: str, path: Path) -> tuple[str, ...]:
+    if key not in raw or raw[key] is None:
+        return ()
+    value = raw[key]
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and item.strip() for item in value
+    ):
+        raise ConfigError(
+            f"'{key}' in '[permissions]' of '{path}' must be a list of non-empty strings"
+        )
+    return tuple(item.strip() for item in value)
 
 
 def _build_provider(

@@ -86,7 +86,7 @@ def the_loop(  # noqa: PLR0913
         return None
 
     _warn_if_unpriced_budget(resolved_config, resolved_budget)
-    active_policy = _resolve_permission_policy(args, permission_policy)
+    active_policy = _resolve_permission_policy(args, permission_policy, resolved_config)
     harness = Harness(
         config=resolved_config,
         workspace_root=workspace_root,
@@ -150,7 +150,7 @@ def run_tui(  # noqa: PLR0913
     except (HeadlessUsageError, ConfigError) as exc:
         write_stderr_line(str(exc))
         raise SystemExit(EXIT_INVALID_ARGS) from exc
-    active_policy = _resolve_permission_policy(args, permission_policy)
+    active_policy = _resolve_permission_policy(args, permission_policy, resolved_config)
     harness = Harness(
         config=resolved_config,
         workspace_root=workspace_root,
@@ -244,12 +244,14 @@ def _warn_if_unpriced_budget(config: Config, max_budget_usd: float | None) -> No
 def _resolve_permission_policy(
     args: Any,
     permission_policy: PermissionPolicy | None,
+    config: Config | None = None,
 ) -> PermissionPolicy:
     if permission_policy is not None:
         return permission_policy
     raw_mode = getattr(args, "permission_mode", None)
     mode = PermissionMode(raw_mode) if raw_mode is not None else PermissionMode.ask
-    return PermissionPolicy(mode=mode)
+    rules = config.permission_rules if isinstance(config, Config) else None
+    return PermissionPolicy(mode=mode, rules=rules)
 
 
 def _ensure_cli_logging(*, verbose: bool, debug: bool, log_file: str | None) -> None:

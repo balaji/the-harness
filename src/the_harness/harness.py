@@ -100,10 +100,11 @@ class Harness:
         self.registry = registry if registry is not None else _DEFAULT_REGISTRY
         self.max_turns = max_turns
         self.max_budget_usd = max_budget_usd
+        default_rules = config.permission_rules if isinstance(config, Config) else None
         self.permission_policy = (
             permission_policy
             if permission_policy is not None
-            else PermissionPolicy(mode=PermissionMode.ask)
+            else PermissionPolicy(mode=PermissionMode.ask, rules=default_rules)
         )
         self._explicit_workspace_root = workspace_root
         self._lsp_tool = lsp_tool

@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -15,11 +15,18 @@ from the_harness.config.defaults import (
     PROJECT_CONFIG_RELATIVE_PATH,
     USER_CONFIG_PATH,
 )
-from the_harness.config.models import Config, ConfigError, ModelSpec, ProviderProfile
+from the_harness.config.models import (
+    Config,
+    ConfigError,
+    ModelSpec,
+    PermissionRules,
+    ProviderProfile,
+)
 from the_harness.config.toml_loader import (
     merge_providers,
     optional_positive_int,
     optional_str,
+    parse_permission_rules,
     read_toml,
     reject_embedded_secrets,
     reject_models_table,
@@ -37,6 +44,7 @@ class _ConfigState:
     timeout: int
     context_safety_reserve: int
     model_catalog_ttl_seconds: int
+    permission_rules: PermissionRules = field(default_factory=PermissionRules)
 
 
 def load_config(  # noqa: PLR0913
@@ -70,6 +78,7 @@ def load_config(  # noqa: PLR0913
         DEFAULT_REQUEST_TIMEOUT_SECONDS,
         DEFAULT_CONTEXT_SAFETY_RESERVE,
         DEFAULT_CATALOG_TTL_SECONDS,
+        PermissionRules(),
     )
 
     for path in paths:
@@ -124,6 +133,7 @@ def _apply_toml_layer(
         model_catalog_ttl_seconds=optional_positive_int(
             data, "model_catalog_ttl_seconds", path, state.model_catalog_ttl_seconds
         ),
+        permission_rules=state.permission_rules.merged_with(parse_permission_rules(data, path)),
     )
 
 
@@ -152,6 +162,7 @@ def _apply_env_overrides(
         timeout=timeout,
         context_safety_reserve=context_safety_reserve,
         model_catalog_ttl_seconds=catalog_ttl,
+        permission_rules=state.permission_rules,
     )
 
 
@@ -205,6 +216,7 @@ def _apply_cli_overrides(
         timeout=timeout,
         context_safety_reserve=context_safety_reserve,
         model_catalog_ttl_seconds=catalog_ttl,
+        permission_rules=state.permission_rules,
     )
 
 
@@ -249,4 +261,5 @@ def _build_config(
         context_safety_reserve=state.context_safety_reserve,
         model_catalog_ttl_seconds=state.model_catalog_ttl_seconds,
         enabled_providers=enabled_providers,
+        permission_rules=state.permission_rules,
     )

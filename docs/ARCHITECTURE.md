@@ -74,7 +74,7 @@ flowchart TD
 | `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery, `@file` mention parsing/fuzzy indexing/context resolution. | `skills/`, `tools/`, `utils/` |
-| `runtime/` | `AgentLoop`, `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails. | `config/`, `session/`, `tools/`, `utils/` |
+| `runtime/` | `AgentLoop`, `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails, declarative permission-rule matching (`permission_rules.py`). | `config/`, `session/`, `tools/`, `utils/` |
 | `tui/` | Textual app, transcript/composer/status widgets, inline approval prompts, diffs, slash commands, autocomplete (slash commands + `@file` picker). | `config/`, `harness`, `logging`, `prompt/`, `runtime/`, `session/`, `skills/`, `utils/` (never `openai`, `tools/`, `lsp/`) |
 
 ### Root Composition Modules
@@ -100,7 +100,7 @@ flowchart TD
 3. `AsyncOpenAI` streams chat completions (`stream=True`, `include_usage=True` with HTTP 400 fallback). `StreamAccumulator` reassembles indexed `tool_calls` chunks, normalizes reasoning fields, and emits `TextDelta` / `ReasoningDelta`.
 4. `AgentLoop` executes requested tool calls sequentially via `runtime/tool_execution.py`:
    - `ToolRegistry.prepare_call()` parses and validates JSON arguments against the tool's JSON Schema.
-   - `PermissionPolicy.evaluate()` checks risk tier, active `PermissionMode`, workspace boundaries, and sensitive-file guardrails; emits `ApprovalRequired` when interactive approval is needed.
+   - `PermissionPolicy.evaluate()` checks configured deny/allow rules (`[permissions]` in `config.toml`, matched via `runtime/permission_rules.py`; deny always wins across all modes), risk tier, active `PermissionMode`, workspace boundaries, and sensitive-file guardrails; emits `ApprovalRequired` when interactive approval is needed.
    - `ToolRegistry.execute_prepared()` runs the tool, optionally streaming `ToolOutputDelta` chunks (`Bash`).
 5. `Harness._stream_and_persist()` forwards typed `AgentEvent` objects to the UI/headless consumer and incrementally persists updates via `SessionStore` on `TurnUsage`, `ToolCallStart`, `ToolCallResult`, `TurnComplete`, and `TurnError`.
 

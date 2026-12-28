@@ -27,6 +27,7 @@ class TranscriptView(VerticalScroll):
     def __init__(self, *, id: str | None = None) -> None:  # noqa: A002
         super().__init__(id=id)
         self._auto_follow = True
+        self._follow_generation = 0
 
     def on_mount(self) -> None:
         """Anchor the transcript to the bottom as content streams in."""
@@ -45,6 +46,7 @@ class TranscriptView(VerticalScroll):
             self._auto_follow = True
         elif new_value < old_value:
             self._auto_follow = False
+            self._follow_generation += 1
 
     def follow_if_enabled(self, *, force: bool = False) -> None:
         """Scroll to the bottom when auto-follow is active or ``force`` is true."""
@@ -52,13 +54,24 @@ class TranscriptView(VerticalScroll):
             self._auto_follow = True
             self.anchor()
         if self._auto_follow:
-            self.scroll_end(animate=False)
+            self._schedule_follow_scroll()
 
     async def clear_entries(self) -> None:
         """Remove all rendered transcript entries and re-enable auto-follow."""
         await self.remove_children()
         self._auto_follow = True
+        self._follow_generation += 1
         self.anchor()
+
+    def _schedule_follow_scroll(self) -> None:
+        self._follow_generation += 1
+        generation = self._follow_generation
+        self.call_after_refresh(self._apply_follow_scroll, generation)
+
+    def _apply_follow_scroll(self, generation: int) -> None:
+        if generation != self._follow_generation or not self._auto_follow:
+            return
+        self.scroll_end(animate=False, immediate=True)
 
 
 class UserMessage(VerticalGroup):

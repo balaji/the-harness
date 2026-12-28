@@ -51,12 +51,15 @@ The TUI provides a scrollable conversation transcript, a live status bar (model,
 | :--- | :--- |
 | `Enter` | Submit the prompt (or accept the highlighted slash-command suggestion). |
 | `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert a newline in the composer. |
+| `Up` / `Down` | Navigate persistent prompt history at the first / last line (or move cursor inside multi-line drafts). |
 | `Alt+F` / `Alt+B` | Move cursor forward / backward by word. |
 | `PageUp` / `PageDown` | Scroll the transcript when the composer is not scrollable. |
 | `Shift+Tab` | Cycle permission mode (`plan` → `ask` → `auto_edit` → `full_auto`). |
 | `Ctrl+T` | Cycle reasoning effort (`off` → `low` → `medium` → `high`). |
 | `Esc` | Cancel the active turn or dismiss active prompts. |
 | `Ctrl+C` | Interrupt the active turn; press twice within 1.5s while idle to exit. |
+
+Prefix a prompt with `!` (e.g. `!git status`) to run a shell command asynchronously in the workspace root without sending an LLM turn or mutating the session transcript. Prompt history is persisted to `~/.config/the-harness/history.jsonl` (bounded, skipping empty entries and consecutive duplicates).
 
 ## Built-in Slash Commands
 
@@ -68,6 +71,7 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | `/cost` | Show session token usage and estimated USD cost breakdown (including per-model totals after switches). |
 | `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
 | `/exit` | Exit `the-harness`. |
+| `/help` | Display built-in slash commands, loaded skills, `!command` usage, and active keybindings without starting an LLM turn. |
 | `/model` | Open the interactive filterable model picker (`/model`, `/model <query>` — `↑`/`↓`, `PgUp`/`PgDn`, live filter, `Enter` select, `Esc` cancel), or switch directly with `/model <id>`, `/model <provider>:<id>` (including unlisted models), or `/model <#>`. |
 | `/reasoning` | Open the interactive reasoning picker (`/reasoning` — `↑`/`↓`, `Enter` select, `Esc` cancel), or set explicitly with `/reasoning off\|minimal\|low\|medium\|high\|xhigh\|max`. |
 | `/undo` | Roll back file edits and deletions created by `Write`/`Edit` in the last checkpointed turn (LIFO, without touching git state). |

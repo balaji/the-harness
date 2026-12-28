@@ -13,14 +13,16 @@ from the_harness.tui.autocomplete import (
     extract_slash_query,
     filter_slash_commands,
 )
+from the_harness.tui.history import ComposerHistory
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from textual import events
     from textual.app import ComposeResult
 
-NEWLINE_KEYS: frozenset[str] = frozenset({"shift+enter", "alt+enter", "ctrl+j"})
+NEWLINE_KEYS: tuple[str, ...] = ("shift+enter", "alt+enter", "ctrl+j")
 BUSY_LABEL = "Thinking..."
 
 
@@ -47,9 +49,11 @@ class PromptInput(TextArea):
                 event.stop()
                 event.prevent_default()
             return
-        if self._handle_word_navigation(event):
-            return
-        if self._handle_autocomplete_key(event):
+        if (
+            self._handle_word_navigation(event)
+            or self._handle_autocomplete_key(event)
+            or self._handle_history_key(event)
+        ):
             return
         if event.key == "enter":
             event.stop()
@@ -70,17 +74,16 @@ class PromptInput(TextArea):
         await super()._on_key(event)
 
     def _handle_word_navigation(self, event: events.Key) -> bool:
-        if event.key == "alt+f":
-            event.stop()
-            event.prevent_default()
-            self.action_cursor_word_right()
-            return True
-        if event.key == "alt+b":
-            event.stop()
-            event.prevent_default()
-            self.action_cursor_word_left()
-            return True
-        return False
+        action = {
+            "alt+f": self.action_cursor_word_right,
+            "alt+b": self.action_cursor_word_left,
+        }.get(event.key)
+        if action is None:
+            return False
+        event.stop()
+        event.prevent_default()
+        action()
+        return True
 
     def _handle_autocomplete_key(self, event: events.Key) -> bool:
         composer = self.parent if isinstance(self.parent, PromptComposer) else None
@@ -109,10 +112,34 @@ class PromptInput(TextArea):
             event.prevent_default()
         return handled
 
+    def _handle_history_key(self, event: events.Key) -> bool:
+        composer = self.parent if isinstance(self.parent, PromptComposer) else None
+        if composer is None or event.key not in ("up", "down"):
+            return False
+        row, _col = self.cursor_location
+        if event.key == "up" and row == 0:
+            recalled = composer.history_previous(self.text)
+        elif event.key == "down" and row == self.document.line_count - 1:
+            recalled = composer.history_next()
+        else:
+            return False
+        if recalled is None:
+            return False
+        event.stop()
+        event.prevent_default()
+        composer.suppress_autocomplete_once()
+        self.load_text(recalled)
+        target_row = 0 if event.key == "up" else self.document.line_count - 1
+        self.move_cursor((target_row, len(self.document.get_line(target_row))))
+        return True
+
     def _submit_current_text(self) -> None:
         text = self.text.strip()
         if not text:
             return
+        composer = self.parent if isinstance(self.parent, PromptComposer) else None
+        if composer is not None:
+            composer.record_history(text)
         self.clear()
         self.post_message(self.Submitted(text))
 
@@ -132,11 +159,13 @@ class PromptComposer(Vertical):
         *,
         id: str | None = None,  # noqa: A002
         slash_commands: Sequence[SlashCommand] = BUILTIN_SLASH_COMMANDS,
+        history_path: Path | None = None,
     ) -> None:
         super().__init__(id=id)
         self._busy = False
         self._suppress_autocomplete_once = False
         self._slash_commands: tuple[SlashCommand, ...] = tuple(slash_commands)
+        self._history = ComposerHistory(history_path)
 
     def compose(self) -> ComposeResult:
         """Build the busy indicator, slash-command autocomplete, and prompt input widgets."""
@@ -154,10 +183,31 @@ class PromptComposer(Vertical):
         """Return whether the slash-command autocomplete popup is currently visible."""
         return self.query_one("#slash-autocomplete", SlashAutocomplete).is_visible
 
+    @property
+    def slash_commands(self) -> tuple[SlashCommand, ...]:
+        """Return the currently registered slash commands (built-ins and skills)."""
+        return self._slash_commands
+
     def set_slash_commands(self, commands: Sequence[SlashCommand]) -> None:
         """Replace the available slash commands and refresh active suggestions."""
         self._slash_commands = tuple(commands)
         self._refresh_autocomplete()
+
+    def record_history(self, text: str) -> None:
+        """Persist a submitted entry in composer history."""
+        self._history.append(text)
+
+    def history_previous(self, current_text: str) -> str | None:
+        """Return the previous history entry, preserving ``current_text`` as draft."""
+        return self._history.previous(current_text)
+
+    def history_next(self) -> str | None:
+        """Return the next history entry or restore the stashed draft."""
+        return self._history.next()
+
+    def suppress_autocomplete_once(self) -> None:
+        """Skip opening the autocomplete popup on the next programmatic text change."""
+        self._suppress_autocomplete_once = True
 
     def is_exact_slash_command(self, name: str) -> bool:
         """Return whether ``name`` exactly matches a registered slash command."""
@@ -207,19 +257,18 @@ class PromptComposer(Vertical):
 
     def show_hint(self, text: str) -> None:
         """Display a transient hint message in the indicator bar when idle."""
+        self._set_indicator(text, visible=True)
+
+    def clear_hint(self) -> None:
+        """Hide any transient hint message when the composer is idle."""
+        self._set_indicator("", visible=False)
+
+    def _set_indicator(self, text: str, *, visible: bool) -> None:
         if self._busy:
             return
         indicator = self.query_one("#busy-indicator", Static)
         indicator.update(text)
-        indicator.add_class("visible")
-
-    def clear_hint(self) -> None:
-        """Hide any transient hint message when the composer is idle."""
-        if self._busy:
-            return
-        indicator = self.query_one("#busy-indicator", Static)
-        indicator.update("")
-        indicator.remove_class("visible")
+        indicator.set_class(visible, "visible")
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         """Refresh slash-command autocomplete whenever the prompt text changes."""

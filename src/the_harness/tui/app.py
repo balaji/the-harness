@@ -20,17 +20,24 @@ from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.continuation import CONTINUATION_PROMPT_TEXT
 from the_harness.tui.event_controller import TranscriptEventController
 from the_harness.tui.exit_guard import ExitConfirmGuard
+from the_harness.tui.help import format_help_notice
 from the_harness.tui.overlays import OverlayController
 from the_harness.tui.session_diff import (
     SessionDiffView,
     collect_session_diff,
     format_session_diff_notice,
 )
+from the_harness.tui.shell import (
+    EMPTY_SHELL_WARNING,
+    ShellCommandView,
+    parse_shell_command,
+)
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
 from the_harness.tui.widgets import TranscriptNotice, TranscriptView, UserMessage
 from the_harness.utils.files import display_path
 from the_harness.utils.git import detect_git_branch
+from the_harness.utils.shell import DEFAULT_SHELL_TIMEOUT, run_shell_process
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -60,12 +67,14 @@ class HarnessTuiApp(App[None]):
         Binding("ctrl+c", "handle_ctrl_c", "Interrupt / Exit", show=False, priority=True),
     ]
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         harness: Harness,
         *,
         session: Session | None = None,
         include_user_global: bool = True,
+        history_path: Path | None = None,
+        shell_timeout_seconds: int = DEFAULT_SHELL_TIMEOUT,
         git_branch_detector: Callable[[Path], str | None] = detect_git_branch,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -73,6 +82,8 @@ class HarnessTuiApp(App[None]):
         self._harness = harness
         self._session = session
         self._include_user_global = include_user_global
+        self._history_path = history_path
+        self._shell_timeout_seconds = shell_timeout_seconds
         self._git_branch_detector = git_branch_detector
         self._previous_approval_callback: ApprovalCallback | None = None
         self._turn_worker: Worker[None] | None = None
@@ -102,7 +113,7 @@ class HarnessTuiApp(App[None]):
     def compose(self) -> ComposeResult:
         """Compose the transcript, sticky prompt composer, and live status bar."""
         yield TranscriptView(id="transcript")
-        yield PromptComposer(id="composer")
+        yield PromptComposer(id="composer", history_path=self._history_path)
         yield StatusBar(self._initial_snapshot, id="status-bar")
 
     async def on_mount(self) -> None:
@@ -174,7 +185,7 @@ class HarnessTuiApp(App[None]):
             transcript.action_page_down()
 
     async def on_prompt_composer_submitted(self, message: PromptComposer.Submitted) -> None:
-        """Route submitted input to built-in commands or a streaming agent turn."""
+        """Route submitted input to built-in commands, inline shell, or a streaming agent turn."""
         text = message.text.strip()
         if not text:
             return
@@ -182,22 +193,40 @@ class HarnessTuiApp(App[None]):
         if parsed is not None and parsed[0] == "exit":
             self.exit()
             return
-        composer = self.query_one("#composer", PromptComposer)
-        if composer.is_busy:
+        if self.query_one("#composer", PromptComposer).is_busy:
             return
         self._exit_guard.reset()
         if parsed is not None:
-            command, args = parsed
-            if command == "clear":
-                self._run_clear()
-            elif command == "diff":
-                self._run_diff()
-            elif command == "undo":
-                self._run_undo()
-            else:
-                await self._apply_builtin_command(command, args)
+            await self._dispatch_builtin_command(*parsed)
+            return
+        if await self._dispatch_shell_command(text):
             return
         self._turn_worker = self._run_turn(text)
+
+    async def _dispatch_builtin_command(self, command: str, args: str) -> None:
+        if command == "clear":
+            self._run_clear()
+        elif command == "diff":
+            self._run_diff()
+        elif command == "help":
+            await self._run_help()
+        elif command == "undo":
+            self._run_undo()
+        else:
+            await self._apply_builtin_command(command, args)
+
+    async def _dispatch_shell_command(self, text: str) -> bool:
+        shell_command = parse_shell_command(text)
+        if shell_command is None:
+            return False
+        if not shell_command:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await transcript.mount(TranscriptNotice(EMPTY_SHELL_WARNING, classes="notice-warning"))
+            transcript.follow_if_enabled(force=True)
+            self.query_one("#composer", PromptComposer).focus_input()
+            return True
+        self._turn_worker = self._run_shell_command(shell_command)
+        return True
 
     @property
     def session(self) -> Session | None:
@@ -349,6 +378,50 @@ class HarnessTuiApp(App[None]):
                 with suppress(NoMatches):
                     composer.set_busy(busy=False)
                     composer.focus_input()
+
+    async def _run_help(self) -> None:
+        composer = self.query_one("#composer", PromptComposer)
+        transcript = self.query_one("#transcript", TranscriptView)
+        help_text = format_help_notice(composer.slash_commands, self.BINDINGS)
+        await transcript.mount(TranscriptNotice(help_text, classes="notice-info"))
+        transcript.follow_if_enabled(force=True)
+        composer.focus_input()
+
+    @work(exclusive=True, group="turn")
+    async def _run_shell_command(self, command: str) -> None:
+        transcript = self.query_one("#transcript", TranscriptView)
+        composer = self.query_one("#composer", PromptComposer)
+        composer.set_busy(busy=True)
+        view = ShellCommandView(command)
+        await transcript.mount(view)
+        transcript.follow_if_enabled(force=True)
+        try:
+
+            def _on_output(stream: str, chunk: str) -> None:
+                if self.is_mounted:
+                    view.append_output(chunk, stream=stream)
+                    transcript.follow_if_enabled()
+
+            result = await run_shell_process(
+                command,
+                self._harness.workspace_root,
+                timeout_seconds=self._shell_timeout_seconds,
+                on_output=_on_output,
+            )
+            if self.is_mounted:
+                view.finish(result)
+                transcript.follow_if_enabled()
+        except asyncio.CancelledError:
+            if self.is_mounted:
+                view.mark_cancelled()
+                transcript.follow_if_enabled()
+            raise
+        finally:
+            self._turn_worker = None
+            if self.is_mounted:
+                with suppress(NoMatches):
+                    composer.set_busy(busy=False)
+                    self._refresh_git_branch()
 
     @work(exclusive=True, group="turn")
     async def _run_turn(self, prompt: str) -> None:

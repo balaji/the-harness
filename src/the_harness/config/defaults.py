@@ -14,11 +14,13 @@ __all__ = [
     "DEFAULT_REQUEST_TIMEOUT_SECONDS",
     "PROJECT_CONFIG_RELATIVE_PATH",
     "USER_CONFIG_PATH",
+    "USER_HISTORY_PATH",
 ]
 
 DEFAULT_PROVIDER = "openrouter"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 120
 USER_CONFIG_PATH = Path.home() / ".config" / "the-harness" / "config.toml"
+USER_HISTORY_PATH = USER_CONFIG_PATH.parent / "history.jsonl"
 PROJECT_CONFIG_RELATIVE_PATH = Path(".harness") / "config.toml"
 
 DEFAULT_PROVIDERS: dict[str, ProviderProfile] = {

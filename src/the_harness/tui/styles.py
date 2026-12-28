@@ -117,6 +117,40 @@ SessionDiffView {
 }
 """
 
+SHELL_COMMAND_CSS = """
+ShellCommandView {
+    height: auto;
+    margin: 1 0 0 0;
+    padding: 0 1;
+    border-left: thick $accent;
+    background: $surface;
+}
+ShellCommandView.status-ok {
+    border-left: thick $success;
+}
+ShellCommandView.status-error {
+    border-left: thick $error;
+}
+ShellCommandView.status-cancelled {
+    border-left: thick $warning;
+}
+.shell-header {
+    height: auto;
+    text-style: bold;
+    color: $text;
+}
+.shell-output {
+    height: auto;
+    padding: 0 0 0 1;
+    color: $text-muted;
+}
+.shell-status {
+    height: auto;
+    padding: 0 0 0 1;
+    color: $text-disabled;
+}
+"""
+
 TOOL_CARD_CSS = """
 ToolCard {
     height: auto;

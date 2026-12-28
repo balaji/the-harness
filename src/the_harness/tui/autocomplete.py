@@ -33,6 +33,7 @@ BUILTIN_SLASH_COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(name="cost", description="Show session token and cost breakdown"),
     SlashCommand(name="diff", description="Review uncommitted workspace and session changes"),
     SlashCommand(name="exit", description="Exit the-harness"),
+    SlashCommand(name="help", description="Show slash commands, skills, and keybindings"),
     SlashCommand(name="model", description="List, filter, or switch the active model"),
     SlashCommand(name="reasoning", description="Choose or set reasoning effort"),
     SlashCommand(name="undo", description="Undo file edits and creations from the last turn"),

@@ -1,12 +1,12 @@
-import asyncio
-import codecs
-import inspect
-import os
-import signal
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from the_harness.utils.shell import (
+    DEFAULT_SHELL_TIMEOUT,
+    combine_shell_streams,
+    run_shell_process,
+)
 from the_harness.utils.text import (
     MAX_OUTPUT_CHARS,
     optional_str,
@@ -19,13 +19,10 @@ if TYPE_CHECKING:
         RiskTier,
         ToolContext,
         ToolOutputCallback,
-        ToolOutputStream,
     )
 
-DEFAULT_BASH_TIMEOUT = 60
+DEFAULT_BASH_TIMEOUT = DEFAULT_SHELL_TIMEOUT
 MAX_BASH_TIMEOUT = 600
-READ_CHUNK_SIZE = 4096
-KILL_WAIT_SECONDS = 5.0
 SPILL_FILE_PREFIX = "the-harness-bash-"
 SPILL_FILE_SUFFIX = ".log"
 
@@ -128,32 +125,14 @@ class BashTool:
         on_tool_output: ToolOutputCallback | None,
         allowed_read_paths: set[Path],
     ) -> str:
-        try:
-            proc = await asyncio.create_subprocess_shell(
-                command,
-                cwd=str(cwd),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
-            )
-        except (OSError, ValueError) as e:
-            return f"Error executing command: {e}"
+        result = await run_shell_process(command, cwd, timeout_seconds, on_tool_output)
+        if result.timed_out:
+            return f"Error: {result.error or f'command timed out after {timeout_seconds}s'}"
+        if result.error is not None:
+            return f"Error executing command: {result.error}"
 
-        stdout_chunks: list[str] = []
-        stderr_chunks: list[str] = []
-        stdout_task = asyncio.create_task(
-            _read_stream(proc.stdout, "stdout", stdout_chunks, on_tool_output)
-        )
-        stderr_task = asyncio.create_task(
-            _read_stream(proc.stderr, "stderr", stderr_chunks, on_tool_output)
-        )
-
-        error = await _await_process(proc, stdout_task, stderr_task, timeout_seconds)
-        if error is not None:
-            return error
-
-        combined = _combine_streams("".join(stdout_chunks), "".join(stderr_chunks))
-        return self._format_result(combined, proc.returncode, allowed_read_paths)
+        combined = combine_shell_streams(result.stdout, result.stderr)
+        return self._format_result(combined, result.returncode, allowed_read_paths)
 
     def _format_result(
         self, output: str, returncode: int | None, allowed_read_paths: set[Path]
@@ -171,106 +150,6 @@ class BashTool:
                 else f"Command exited with code {returncode}"
             )
         return formatted or "(no output)"
-
-
-async def _await_process(
-    proc: asyncio.subprocess.Process,
-    stdout_task: asyncio.Task[None],
-    stderr_task: asyncio.Task[None],
-    timeout_seconds: int,
-) -> str | None:
-    try:
-        async with asyncio.timeout(timeout_seconds):
-            await asyncio.gather(stdout_task, stderr_task, proc.wait())
-    except TimeoutError:
-        await _terminate_process_group(proc, stdout_task, stderr_task)
-        return f"Error: command timed out after {timeout_seconds}s"
-    except asyncio.CancelledError:
-        await _terminate_process_group(proc, stdout_task, stderr_task)
-        raise
-    except OSError as e:
-        await _terminate_process_group(proc, stdout_task, stderr_task)
-        return f"Error executing command: {e}"
-    except BaseException:
-        await _terminate_process_group(proc, stdout_task, stderr_task)
-        raise
-    return None
-
-
-async def _read_stream(
-    reader: asyncio.StreamReader | None,
-    stream_name: ToolOutputStream,
-    chunks: list[str],
-    on_tool_output: ToolOutputCallback | None,
-) -> None:
-    if reader is None:
-        return
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    while True:
-        data = await reader.read(READ_CHUNK_SIZE)
-        if not data:
-            tail = decoder.decode(b"", final=True)
-            if tail:
-                chunks.append(tail)
-                await _emit_output(on_tool_output, stream_name, tail)
-            break
-        text = decoder.decode(data, final=False)
-        if text:
-            chunks.append(text)
-            await _emit_output(on_tool_output, stream_name, text)
-
-
-async def _emit_output(
-    callback: ToolOutputCallback | None,
-    stream: ToolOutputStream,
-    chunk: str,
-) -> None:
-    if callback is None:
-        return
-    result = callback(stream, chunk)
-    if inspect.isawaitable(result):
-        await result
-
-
-async def _terminate_process_group(
-    proc: asyncio.subprocess.Process,
-    *reader_tasks: asyncio.Task[None],
-) -> None:
-    if proc.pid is not None and proc.returncode is None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError:
-            proc.kill()
-
-    for task in reader_tasks:
-        task.cancel()
-
-    try:
-        await asyncio.shield(
-            asyncio.wait_for(
-                asyncio.gather(*reader_tasks, proc.wait(), return_exceptions=True),
-                timeout=KILL_WAIT_SECONDS,
-            )
-        )
-    except TimeoutError, asyncio.CancelledError:
-        pass
-    finally:
-        _close_process_transport(proc)
-
-
-def _close_process_transport(proc: asyncio.subprocess.Process) -> None:
-    transport = getattr(proc, "_transport", None)
-    if transport is not None:
-        transport.close()
-
-
-def _combine_streams(stdout: str, stderr: str) -> str:
-    if stdout and stderr:
-        separator = "" if stdout.endswith("\n") else "\n"
-        return f"{stdout}{separator}{stderr}"
-    return stdout or stderr
 
 
 def _spill_and_truncate(output: str, max_chars: int) -> tuple[str, Path | None]:

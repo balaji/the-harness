@@ -25,7 +25,7 @@ Create a well-structured pull request for `the-harness`.
    - Check formatting: `uv run ruff format --check`
    - Run the unit test suite: `uv run pytest`
    - Run the live LLM eval suite: `uv run pytest evals -v` (if provider API credentials are unavailable in the environment, note that explicitly in the PR).
-   - Ensure unit tests (`tests/`) and, for new features, tools, or user-facing capabilities, live evals (`evals/`) are added/updated, and docs/README are updated if user-facing behavior or milestones changed.
+   - Ensure unit tests (`tests/`) and, for new features, tools, or user-facing capabilities, live evals (`evals/`) are added/updated; update `docs/REFERENCE.md` for user-facing changes, `docs/ARCHITECTURE.md` for boundary/flow changes, and `docs/decisions/` when a core design contract changes.
 
 3. **Draft the PR body**
    Use the following structure:

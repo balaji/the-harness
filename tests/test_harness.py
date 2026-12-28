@@ -9,7 +9,7 @@ from the_harness import harness as harness_module
 from the_harness.config import load_config
 from the_harness.harness import Harness
 from the_harness.runtime import AgentEvent, TurnComplete
-from the_harness.session import session_from_raw_messages
+from the_harness.session import SessionStore, session_from_raw_messages
 
 
 def _config():
@@ -24,6 +24,33 @@ async def _stream_text(text: str):
     delta = SimpleNamespace(content=text, tool_calls=None, refusal=None, model_extra=None)
     yield SimpleNamespace(
         choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
+        usage=None,
+    )
+
+
+async def _stream_text_with_usage(text: str, prompt_tokens: int, completion_tokens: int):
+    delta = SimpleNamespace(content=text, tool_calls=None, refusal=None, model_extra=None)
+    yield SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
+        usage=SimpleNamespace(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            prompt_tokens_details=None,
+        ),
+    )
+
+
+async def _stream_tool_call(call_id: str, name: str, arguments: str):
+    tc_delta = SimpleNamespace(
+        index=0,
+        id=call_id,
+        type="function",
+        function=SimpleNamespace(name=name, arguments=arguments),
+        model_extra=None,
+    )
+    delta = SimpleNamespace(content=None, tool_calls=[tc_delta], refusal=None, model_extra=None)
+    yield SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason="tool_calls")],
         usage=None,
     )
 
@@ -103,3 +130,112 @@ class TestHarness:
         assert assistant.tool_calls[0].id == "tc-1"
         assert assistant.tool_calls[0].name == "Read"
         assert session.messages[2].tool_call_id == "tc-1"
+
+    def test_create_session_and_run_prompt_persist_to_store(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(return_value=_stream_text_with_usage("saved!", 12, 6))
+                )
+            )
+        )
+        harness = Harness(
+            config=_config(),
+            workspace_root=ws,
+            client=client,  # type: ignore[arg-type]
+            session_store=store,
+        )
+
+        created = harness.create_session(include_user_global=False)
+        assert store.load_session(ws, created.id).messages == created.messages
+
+        completed = []
+        result = asyncio.run(
+            harness.run_prompt(
+                "persist this prompt",
+                on_complete=completed.append,
+                include_user_global=False,
+            )
+        )
+
+        assert result == "saved!"
+        ran = completed[0]
+        loaded = store.load_session(ws, ran.id)
+        assert loaded.messages == ran.messages
+        assert loaded.turn_usage == ran.turn_usage
+        assert loaded.usage == ran.usage
+        assert len(loaded.turn_usage) == 1
+        assert loaded.turn_usage[0].input_tokens == 12
+        assert loaded.turn_usage[0].output_tokens == 6
+        assert loaded.usage.estimated_cost is not None
+        summaries = store.list_sessions(ws)
+        assert {s.id for s in summaries} == {created.id, ran.id}
+        ran_summary = store.get_summary(ws, ran.id)
+        assert ran_summary is not None
+        assert ran_summary.title == "persist this prompt"
+        assert ran_summary.turn_count == 1
+
+    def test_stream_persists_cancelled_tool_result_backfill(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(
+                        return_value=_stream_tool_call("tc-cancel", "Read", '{"file_path": "a.py"}')
+                    )
+                )
+            )
+        )
+        harness = Harness(
+            config=_config(),
+            workspace_root=ws,
+            client=client,  # type: ignore[arg-type]
+            session_store=store,
+        )
+        session = harness.create_session(include_user_global=False)
+        session.add_user_message("read file")
+
+        async def _cancel_on_tool_start() -> None:
+            stream = harness.stream(session)
+            try:
+                async for event in stream:
+                    if type(event).__name__ == "ToolCallStart":
+                        break
+            finally:
+                await stream.aclose()
+
+        asyncio.run(_cancel_on_tool_start())
+        loaded = store.load_session(ws, session.id)
+        tool_messages = [m for m in loaded.messages if m.role == "tool"]
+        assert len(tool_messages) == 1
+        assert tool_messages[0].tool_call_id == "tc-cancel"
+        assert tool_messages[0].content == "Cancelled by user"
+
+    def test_subagent_runner_does_not_persist_to_workspace_store(self, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+        client = SimpleNamespace(
+            chat=SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=AsyncMock(return_value=_stream_text("subagent answer"))
+                )
+            )
+        )
+        harness = Harness(
+            config=_config(),
+            workspace_root=ws,
+            client=client,  # type: ignore[arg-type]
+            session_store=store,
+        )
+
+        runner = harness.make_subagent_runner(client=client)  # type: ignore[arg-type]
+        result = asyncio.run(runner("run isolated subtask"))
+
+        assert result == "subagent answer"
+        assert store.list_sessions(ws) == []

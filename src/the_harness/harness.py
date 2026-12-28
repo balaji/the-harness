@@ -71,6 +71,7 @@ class Harness:
         client: AsyncOpenAI | None = None,
         client_factory: Callable[[Config], AsyncOpenAI] | None = None,
         reasoning_effort: ReasoningEffort = ReasoningEffort.off,
+        context_safety_reserve: int | None = None,
     ) -> None:
         self._config = config
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
@@ -89,6 +90,7 @@ class Harness:
         self._client_factory = client_factory
         self._reasoning_effort = reasoning_effort
         self._known_models: set[tuple[str, str]] = set()
+        self._context_safety_reserve = context_safety_reserve
 
     @property
     def config(self) -> Config:
@@ -214,6 +216,7 @@ class Harness:
             max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
             reasoning_effort=self._reasoning_effort,
+            context_safety_reserve=self._context_safety_reserve,
         )
         try:
             async for event in loop.run(session):
@@ -315,6 +318,7 @@ class Harness:
                 max_budget_usd=self.max_budget_usd,
                 permission_policy=self.permission_policy,
                 reasoning_effort=self._reasoning_effort,
+                context_safety_reserve=self._context_safety_reserve,
             )
             return await _drain_loop(sub_loop, sub_session, on_event=on_event)
 
@@ -344,6 +348,7 @@ class Harness:
             max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
             reasoning_effort=self._reasoning_effort,
+            context_safety_reserve=self._context_safety_reserve,
         )
         return await _drain_loop(loop, session, on_event=on_event)
 

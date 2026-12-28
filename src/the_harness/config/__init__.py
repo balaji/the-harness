@@ -1,4 +1,5 @@
 from the_harness.config.defaults import (
+    DEFAULT_CONTEXT_SAFETY_RESERVE,
     DEFAULT_MODELS,
     DEFAULT_PROVIDER,
     DEFAULT_PROVIDERS,
@@ -16,6 +17,7 @@ from the_harness.config.switching import (
 )
 
 __all__ = [
+    "DEFAULT_CONTEXT_SAFETY_RESERVE",
     "DEFAULT_MODELS",
     "DEFAULT_PROVIDER",
     "DEFAULT_PROVIDERS",

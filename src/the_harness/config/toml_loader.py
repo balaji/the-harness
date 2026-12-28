@@ -85,6 +85,18 @@ def optional_positive_int(data: Mapping[str, Any], key: str, path: Path, default
     return value
 
 
+def optional_positive_int_or_none(
+    data: Mapping[str, Any], key: str, path: Path, default: int | None
+) -> int | None:
+    """Read an optional positive integer field from a TOML mapping, allowing ``None``."""
+    if key not in data or data[key] is None:
+        return default
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigError(f"'{key}' in '{path}' must be a positive integer")
+    return value
+
+
 def _build_provider(
     name: str, raw: Mapping[str, Any], existing: ProviderProfile | None, path: Path
 ) -> ProviderProfile:
@@ -117,12 +129,24 @@ def _build_model(
     key: str, raw: Mapping[str, Any], existing: ModelSpec | None, path: Path
 ) -> ModelSpec:
     provider, model_id = _split_model_key(key, raw, existing, path)
+    context_window = optional_positive_int(
+        raw, "context_window", path, existing.context_window if existing else 128_000
+    )
+    context_safety_reserve = optional_positive_int_or_none(
+        raw,
+        "context_safety_reserve",
+        path,
+        existing.context_safety_reserve if existing else None,
+    )
+    if context_safety_reserve is not None and context_safety_reserve >= context_window:
+        raise ConfigError(
+            f"Model '{key}' in '{path}': 'context_safety_reserve' ({context_safety_reserve}) "
+            f"must be less than 'context_window' ({context_window})"
+        )
     return ModelSpec(
         id=model_id,
         provider=provider,
-        context_window=optional_positive_int(
-            raw, "context_window", path, existing.context_window if existing else 128_000
-        ),
+        context_window=context_window,
         input_cost_per_million=_optional_float(
             raw,
             "input_cost_per_million",
@@ -153,6 +177,7 @@ def _build_model(
             path,
             default=existing.supports_reasoning if existing else False,
         ),
+        context_safety_reserve=context_safety_reserve,
     )
 
 

@@ -47,6 +47,31 @@ class ProviderProfile:
 
 
 @dataclass(frozen=True)
+class PermissionRules:
+    """Declarative allow/deny rules for command prefixes and path globs."""
+
+    allow_commands: tuple[str, ...] = ()
+    deny_commands: tuple[str, ...] = ()
+    allow_paths: tuple[str, ...] = ()
+    deny_paths: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        """Return ``True`` when any rule list is non-empty."""
+        return bool(
+            self.allow_commands or self.deny_commands or self.allow_paths or self.deny_paths
+        )
+
+    def merged_with(self, other: PermissionRules) -> PermissionRules:
+        """Return rules with ``other``'s lists appended additively."""
+        return PermissionRules(
+            allow_commands=self.allow_commands + other.allow_commands,
+            deny_commands=self.deny_commands + other.deny_commands,
+            allow_paths=self.allow_paths + other.allow_paths,
+            deny_paths=self.deny_paths + other.deny_paths,
+        )
+
+
+@dataclass(frozen=True)
 class Config:
     """Resolved runtime configuration without embedded secret values."""
 
@@ -61,6 +86,7 @@ class Config:
     context_safety_reserve: int = DEFAULT_CONTEXT_SAFETY_RESERVE
     model_catalog_ttl_seconds: int = DEFAULT_CATALOG_TTL_SECONDS
     enabled_providers: frozenset[str] = field(default_factory=frozenset)
+    permission_rules: PermissionRules = field(default_factory=PermissionRules)
 
     def active_providers(self) -> dict[str, ProviderProfile]:
         """Return enabled providers (or all configured presets when unrestricted)."""

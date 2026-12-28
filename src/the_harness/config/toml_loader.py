@@ -2,7 +2,7 @@ import tomllib
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from the_harness.config.models import ConfigError, ProviderProfile
+from the_harness.config.models import ConfigError, PermissionRules, ProviderProfile
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -86,6 +86,34 @@ def optional_positive_int(data: Mapping[str, Any], key: str, path: Path, default
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ConfigError(f"'{key}' in '{path}' must be a positive integer")
     return value
+
+
+def parse_permission_rules(data: Mapping[str, Any], path: Path) -> PermissionRules:
+    """Parse the optional ``[permissions]`` table into validated rules."""
+    raw = data.get("permissions")
+    if raw is None:
+        return PermissionRules()
+    if not isinstance(raw, Mapping):
+        raise ConfigError(f"'permissions' in '{path}' must be a table")
+    return PermissionRules(
+        allow_commands=_rule_list(raw, "allow_commands", path),
+        deny_commands=_rule_list(raw, "deny_commands", path),
+        allow_paths=_rule_list(raw, "allow_paths", path),
+        deny_paths=_rule_list(raw, "deny_paths", path),
+    )
+
+
+def _rule_list(raw: Mapping[str, Any], key: str, path: Path) -> tuple[str, ...]:
+    if key not in raw or raw[key] is None:
+        return ()
+    value = raw[key]
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and item.strip() for item in value
+    ):
+        raise ConfigError(
+            f"'{key}' in '[permissions]' of '{path}' must be a list of non-empty strings"
+        )
+    return tuple(item.strip() for item in value)
 
 
 def _build_provider(

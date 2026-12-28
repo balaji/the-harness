@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal
 
+from the_harness.config.models import PermissionRules
 from the_harness.runtime.guardrails import (
     PathInspection,
     compute_session_scope,
     inspect_tool_paths,
 )
+from the_harness.runtime.permission_rules import match_allow_rule, match_deny_rule
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -110,9 +112,11 @@ class PermissionPolicy:
         self,
         mode: PermissionMode | str = PermissionMode.ask,
         approval_callback: ApprovalCallback | None = None,
+        rules: PermissionRules | None = None,
     ) -> None:
         self._mode = PermissionMode(mode)
         self._approval_callback = approval_callback
+        self._rules = rules or PermissionRules()
         self._session_grants: set[str] = set()
 
     @property
@@ -149,6 +153,18 @@ class PermissionPolicy:
         effective_external = is_external and not is_spill_exempt
         scope = compute_session_scope(tool.name, args, inspection)
 
+        deny_match = match_deny_rule(tool.name, args, inspection, self._rules)
+        if deny_match is not None:
+            return PermissionEvaluation(
+                action="deny",
+                reason=f"{tool.name} matches denied rule '{deny_match}' in permission config",
+                is_sensitive=False,
+                is_external=is_external,
+                allow_session_allowed=False,
+                session_scope=None,
+                target_paths=inspection.resolved_paths,
+            )
+
         if is_sensitive:
             return self._evaluate_sensitive(tool, inspection, is_external=is_external)
 
@@ -158,6 +174,10 @@ class PermissionPolicy:
         allow_reason = self._auto_allow_reason(
             tool, effective_external=effective_external, is_spill_exempt=is_spill_exempt
         )
+        if allow_reason is None:
+            allow_rule = match_allow_rule(tool.name, args, inspection, self._rules)
+            if allow_rule is not None:
+                allow_reason = f"Allowed by allow rule '{allow_rule}'"
         if allow_reason is not None:
             return self._allow(
                 allow_reason, inspection, is_external=effective_external, scope=scope

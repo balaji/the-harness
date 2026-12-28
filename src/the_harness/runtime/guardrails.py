@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import shlex
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -120,3 +121,72 @@ def _has_shell_operator(tokens: list[str]) -> bool:
         if token and all(ch in _SHELL_OPERATOR_CHARS for ch in token):
             return True
     return False
+
+
+def match_deny_commands(command: str, deny_rules: tuple[str, ...]) -> str | None:
+    """Return the first deny prefix matching any chained segment of ``command``."""
+    if not deny_rules:
+        return None
+    for segment in _command_segments(command):
+        if segment is None:
+            return None
+        for rule in deny_rules:
+            if _matches_prefix(segment, rule):
+                return rule
+    return None
+
+
+def match_allow_command(command: str, allow_rules: tuple[str, ...]) -> str | None:
+    """Return the first allow prefix matching an unchained ``command``."""
+    if not allow_rules:
+        return None
+    segments = _command_segments(command)
+    if len(segments) != 1 or segments[0] is None:
+        return None
+    for rule in allow_rules:
+        if _matches_prefix(segments[0], rule):
+            return rule
+    return None
+
+
+def match_path_rules(paths: tuple[Path, ...], globs: tuple[str, ...]) -> str | None:
+    """Return the first glob matching any resolved path, or ``None``."""
+    for path in paths:
+        for pattern in globs:
+            if fnmatch.fnmatch(str(path), pattern):
+                return pattern
+    return None
+
+
+def _command_segments(command: str) -> list[str | None]:
+    if "\n" in command or "`" in command or "$(" in command:
+        return [None]
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = False
+        tokens = list(lexer)
+    except ValueError:
+        return [None]
+    segments: list[str | None] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in _SHELL_CHAIN_OPERATORS or (
+            token and all(c in _SHELL_OPERATOR_CHARS for c in token)
+        ):
+            segments.append(" ".join(current) if current else None)
+            current = []
+        else:
+            current.append(token)
+    segments.append(" ".join(current) if current else None)
+    return segments
+
+
+def _matches_prefix(segment: str, rule: str) -> bool:
+    try:
+        rule_tokens = shlex.split(rule)
+        segment_tokens = shlex.split(segment)
+    except ValueError:
+        return False
+    if not rule_tokens or len(segment_tokens) < len(rule_tokens):
+        return False
+    return segment_tokens[: len(rule_tokens)] == rule_tokens

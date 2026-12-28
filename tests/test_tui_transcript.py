@@ -131,7 +131,9 @@ class TestTranscriptPilot:
                 notices = [str(n.render()) for n in app.query(TranscriptNotice)]
                 assert TRUNCATED_NOTICE in notices
 
-                await app._handle_event(TurnError(turn=1, message="bad [markup] error"))
+                await app._event_controller.handle_event(
+                    TurnError(turn=1, message="bad [markup] error")
+                )
                 await pilot.pause()
                 notices = [str(n.render()) for n in app.query(TranscriptNotice)]
                 assert any("[error] bad [markup] error" in text for text in notices)

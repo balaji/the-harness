@@ -1,0 +1,238 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from the_harness.runtime import (
+    AgentEvent,
+    ApprovalRequired,
+    ReasoningDelta,
+    TextDelta,
+    ToolCallResult,
+    ToolCallStart,
+    ToolOutputDelta,
+    TurnComplete,
+    TurnError,
+    TurnStart,
+    TurnUsage,
+)
+from the_harness.tui.session_diff import extract_created_write_path
+from the_harness.tui.tool_card import ToolCard
+from the_harness.tui.widgets import (
+    INTERRUPTED_NOTICE,
+    TRUNCATED_NOTICE,
+    AssistantMessage,
+    TranscriptNotice,
+    format_turn_error,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from the_harness.session import Session
+    from the_harness.tui.status import StatusBar
+    from the_harness.tui.widgets import TranscriptView
+
+CANCELLED_TOOL_RESULT = "Cancelled by user"
+
+
+class TranscriptEventController:
+    """Projects runtime ``AgentEvent`` updates onto transcript and status bar widgets."""
+
+    def __init__(
+        self,
+        *,
+        workspace_root: Path,
+        get_session: Callable[[], Session | None],
+        get_transcript: Callable[[], TranscriptView],
+        get_status_bar: Callable[[], StatusBar],
+    ) -> None:
+        self._workspace_root = workspace_root
+        self._get_session = get_session
+        self._get_transcript = get_transcript
+        self._get_status_bar = get_status_bar
+        self._active_assistant: AssistantMessage | None = None
+        self._tool_cards: dict[str, ToolCard] = {}
+        self._pending_tool_args: dict[str, str] = {}
+        self._session_created_files: dict[Path, None] = {}
+
+    @property
+    def created_files(self) -> tuple[Path, ...]:
+        """Return paths created by successful ``Write`` calls in the current session."""
+        return tuple(self._session_created_files)
+
+    def record_created_file(self, path: Path) -> None:
+        """Track a file created in the current session for ``/diff`` reporting."""
+        self._session_created_files[path] = None
+
+    def mark_tool_running(self, tool_call_id: str) -> None:
+        """Transition an awaiting-approval tool card back to running state."""
+        card = self._tool_cards.get(tool_call_id)
+        if card is not None:
+            card.set_running()
+
+    def reset(self) -> None:
+        """Clear tracked tool cards, pending arguments, and session-created files."""
+        self._tool_cards.clear()
+        self._pending_tool_args.clear()
+        self._session_created_files.clear()
+
+    async def handle_event(self, event: AgentEvent) -> None:
+        """Route a single runtime ``AgentEvent`` to its transcript or status handler."""
+        transcript = self._get_transcript()
+        if isinstance(event, (TurnStart, TurnComplete)):
+            await self._handle_turn_boundary(transcript, event)
+        elif isinstance(event, (ReasoningDelta, TextDelta)):
+            await self._handle_assistant_delta(transcript, event)
+        elif isinstance(event, ToolCallStart):
+            await self._handle_tool_start(transcript, event)
+        elif isinstance(event, ToolOutputDelta):
+            self._handle_tool_output(transcript, event)
+        elif isinstance(event, ApprovalRequired):
+            self._handle_approval_required(transcript, event)
+        elif isinstance(event, ToolCallResult):
+            await self._handle_tool_result(transcript, event)
+        elif isinstance(event, TurnError):
+            await self._mount_error_notice(transcript, event)
+        elif isinstance(event, TurnUsage):
+            self._update_usage(event)
+
+    async def finalize_assistant(self) -> None:
+        """Finalize the currently streaming assistant message, if any."""
+        if self._active_assistant is None:
+            return
+        assistant = self._active_assistant
+        self._active_assistant = None
+        await assistant.finalize()
+        self._get_transcript().follow_if_enabled()
+
+    async def handle_turn_cancelled(self, transcript: TranscriptView) -> None:
+        """Mark in-flight tool cards denied and append an interruption notice."""
+        await self.finalize_assistant()
+        for tool_call_id, card in list(self._tool_cards.items()):
+            card.complete(
+                ToolCallResult(
+                    turn=0,
+                    tool_call_id=tool_call_id,
+                    name=card.tool_name,
+                    result=CANCELLED_TOOL_RESULT,
+                    is_error=True,
+                    status="denied",
+                )
+            )
+        self._tool_cards.clear()
+        self._pending_tool_args.clear()
+        await transcript.mount(TranscriptNotice(INTERRUPTED_NOTICE, classes="notice-warning"))
+        transcript.follow_if_enabled()
+
+    async def _handle_turn_boundary(
+        self,
+        transcript: TranscriptView,
+        event: TurnStart | TurnComplete,
+    ) -> None:
+        await self.finalize_assistant()
+        if isinstance(event, TurnComplete) and event.truncated:
+            await transcript.mount(TranscriptNotice(TRUNCATED_NOTICE, classes="notice-warning"))
+            transcript.follow_if_enabled()
+
+    async def _handle_assistant_delta(
+        self,
+        transcript: TranscriptView,
+        event: ReasoningDelta | TextDelta,
+    ) -> None:
+        assistant = await self._ensure_active_assistant(transcript)
+        if isinstance(event, ReasoningDelta):
+            await assistant.append_reasoning(event.delta)
+        else:
+            await assistant.append_text(event.delta)
+        transcript.follow_if_enabled()
+
+    async def _handle_tool_start(
+        self,
+        transcript: TranscriptView,
+        event: ToolCallStart,
+    ) -> None:
+        await self.finalize_assistant()
+        if event.name == "Write":
+            self._pending_tool_args[event.tool_call_id] = event.arguments
+        card = ToolCard(event)
+        self._tool_cards[event.tool_call_id] = card
+        await transcript.mount(card)
+        transcript.follow_if_enabled()
+
+    def _handle_tool_output(
+        self,
+        transcript: TranscriptView,
+        event: ToolOutputDelta,
+    ) -> None:
+        card = self._tool_cards.get(event.tool_call_id)
+        if card is None:
+            return
+        card.append_output(event.chunk)
+        transcript.follow_if_enabled()
+
+    def _handle_approval_required(
+        self,
+        transcript: TranscriptView,
+        event: ApprovalRequired,
+    ) -> None:
+        card = self._tool_cards.get(event.tool_call_id)
+        if card is not None:
+            card.set_awaiting_approval(event.reason)
+            transcript.follow_if_enabled()
+
+    async def _handle_tool_result(
+        self,
+        transcript: TranscriptView,
+        event: ToolCallResult,
+    ) -> None:
+        await self.finalize_assistant()
+        raw_args = self._pending_tool_args.pop(event.tool_call_id, "")
+        if event.status == "success":
+            created_path = extract_created_write_path(
+                event.name,
+                event.result,
+                raw_args,
+                self._workspace_root,
+            )
+            if created_path is not None:
+                self._session_created_files[created_path] = None
+        card = self._tool_cards.pop(event.tool_call_id, None)
+        if card is None:
+            fallback_start = ToolCallStart(
+                turn=event.turn,
+                tool_call_id=event.tool_call_id,
+                name=event.name,
+                arguments="",
+            )
+            card = ToolCard(fallback_start)
+            await transcript.mount(card)
+        card.complete(event)
+        transcript.follow_if_enabled()
+
+    async def _mount_error_notice(
+        self,
+        transcript: TranscriptView,
+        event: TurnError,
+    ) -> None:
+        await self.finalize_assistant()
+        await transcript.mount(TranscriptNotice(format_turn_error(event), classes="notice-error"))
+        transcript.follow_if_enabled()
+
+    def _update_usage(self, event: TurnUsage) -> None:
+        session = self._get_session()
+        cumulative_cost = (
+            event.cumulative.estimated_cost
+            if event.cumulative is not None
+            else (session.usage.estimated_cost if session is not None else None)
+        )
+        self._get_status_bar().update_fields(
+            context_tokens=event.usage.input_tokens,
+            estimated_cost=cumulative_cost,
+        )
+
+    async def _ensure_active_assistant(self, transcript: TranscriptView) -> AssistantMessage:
+        if self._active_assistant is None:
+            self._active_assistant = AssistantMessage()
+            await transcript.mount(self._active_assistant)
+        return self._active_assistant

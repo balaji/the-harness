@@ -25,8 +25,8 @@ from the_harness.session import Session, to_openai_messages
 from the_harness.tools import ToolContext, ToolRegistry
 from the_harness.tools.bash import BashTool
 from the_harness.tui import ApprovalPrompt, HarnessTuiApp, ToolCard
-from the_harness.tui.app import EXIT_CONFIRM_WINDOW_SECONDS, EXIT_HINT_MESSAGE
 from the_harness.tui.composer import PromptComposer
+from the_harness.tui.exit_guard import EXIT_CONFIRM_WINDOW_SECONDS, EXIT_HINT_MESSAGE
 from the_harness.tui.widgets import INTERRUPTED_NOTICE, TranscriptNotice
 
 if TYPE_CHECKING:
@@ -373,8 +373,7 @@ class TestTuiCancellationPilot:
         now = [100.0]
 
         async def _run() -> None:
-            harness_app = make_app(tmp_path, FakeStreamClient([]))
-            harness_app._clock = lambda: now[0]
+            harness_app = make_app(tmp_path, FakeStreamClient([]), clock=lambda: now[0])
             async with harness_app.run_test() as pilot:
                 await pilot.pause()
 

@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+
+from the_harness.tui.approval import ApprovalPrompt
+from the_harness.tui.approval_preview import build_approval_preview
+from the_harness.tui.model_picker import ModelPicker
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from pathlib import Path
+
+    from the_harness.config import ConfiguredModel
+    from the_harness.runtime import ApprovalDecision, ApprovalRequest
+    from the_harness.tui.widgets import TranscriptView
+
+
+class OverlayController:
+    """Manages interactive approval prompt and model picker overlays."""
+
+    def __init__(
+        self,
+        *,
+        workspace_root: Path,
+        get_transcript: Callable[[], TranscriptView],
+        mount_before_composer: Callable[[ModelPicker], Awaitable[None]],
+        on_tool_approved: Callable[[str], None],
+    ) -> None:
+        self._workspace_root = workspace_root
+        self._get_transcript = get_transcript
+        self._mount_before_composer = mount_before_composer
+        self._on_tool_approved = on_tool_approved
+        self._approval_lock = asyncio.Lock()
+        self._active_approval: ApprovalPrompt | None = None
+        self._active_model_picker: ModelPicker | None = None
+
+    @property
+    def has_active(self) -> bool:
+        """Return whether an approval prompt or model picker is currently open."""
+        return self._active_approval is not None or self._active_model_picker is not None
+
+    def cancel_approval(self) -> None:
+        """Deny the active approval prompt if one is open."""
+        if self._active_approval is not None:
+            self._active_approval.cancel()
+
+    def cancel_active(self) -> bool:
+        """Deny an open approval prompt or dismiss the model picker."""
+        if self._active_approval is not None:
+            self._active_approval.cancel()
+            return True
+        if self._active_model_picker is not None:
+            self._active_model_picker.cancel()
+            return True
+        return False
+
+    async def request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
+        """Mount an inline approval prompt serially and return the user's decision."""
+        async with self._approval_lock:
+            transcript = self._get_transcript()
+            preview = await asyncio.to_thread(
+                build_approval_preview,
+                request,
+                self._workspace_root,
+            )
+            prompt = ApprovalPrompt(request, preview=preview)
+            self._active_approval = prompt
+            await transcript.mount(prompt)
+            transcript.follow_if_enabled(force=True)
+            try:
+                decision = await prompt.wait_for_decision()
+            finally:
+                self._active_approval = None
+                if prompt.is_mounted:
+                    await prompt.remove()
+            if decision.action in {"allow_once", "allow_session"}:
+                self._on_tool_approved(request.tool_call_id)
+            return decision
+
+    async def open_model_picker(
+        self,
+        models: tuple[ConfiguredModel, ...],
+        query: str,
+    ) -> None:
+        """Replace any open model picker with a new picker mounted above the composer."""
+        await self.close_model_picker()
+        picker = ModelPicker(models, initial_query=query, id="model-picker")
+        self._active_model_picker = picker
+        await self._mount_before_composer(picker)
+
+    async def close_model_picker(self) -> None:
+        """Remove the active model picker if one is mounted."""
+        if self._active_model_picker is not None:
+            picker = self._active_model_picker
+            self._active_model_picker = None
+            if picker.is_mounted:
+                await picker.remove()

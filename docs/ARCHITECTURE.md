@@ -145,7 +145,7 @@ flowchart TD
 ### Add an `AgentEvent`
 1. Define the frozen dataclass and add it to the `AgentEvent` union in `src/the_harness/runtime/events.py`.
 2. Emit it from `src/the_harness/runtime/loop.py` (or `tool_execution.py`).
-3. Handle it in `src/the_harness/tui/app.py`, `src/the_harness/headless.py`, and `_PERSIST_EVENTS` in `src/the_harness/harness.py` if it affects persistence.
+3. Handle it in `src/the_harness/tui/event_controller.py`, `src/the_harness/headless.py`, and `_PERSIST_EVENTS` in `src/the_harness/harness.py` if it affects persistence.
 
 ### Add a CLI flag
 1. Add the option to `_build_parser()` in `src/the_harness/__init__.py`.

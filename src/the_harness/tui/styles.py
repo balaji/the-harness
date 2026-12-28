@@ -85,6 +85,10 @@ Screen {
     padding: 0 1;
 }
 
+.notice-info {
+    color: $text-muted;
+}
+
 .notice-warning {
     color: $warning;
 }

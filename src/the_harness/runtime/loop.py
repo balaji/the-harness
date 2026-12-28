@@ -29,6 +29,7 @@ from the_harness.runtime.events import (
 )
 from the_harness.runtime.permissions import PermissionMode, PermissionPolicy
 from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
+from the_harness.runtime.reasoning import ReasoningEffort, build_reasoning_request_kwargs
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
 from the_harness.runtime.tool_execution import ToolExecutionContext, execute_tool_call
@@ -67,6 +68,7 @@ class AgentLoop:
         max_budget_usd: float | None = None,
         retry_policy: RetryPolicy | None = None,
         permission_policy: PermissionPolicy | None = None,
+        reasoning_effort: ReasoningEffort = ReasoningEffort.off,
         context_safety_reserve: int | None = None,
     ) -> None:
         if context_safety_reserve is not None and (
@@ -87,6 +89,7 @@ class AgentLoop:
             if permission_policy is not None
             else PermissionPolicy(mode=PermissionMode.ask)
         )
+        self._reasoning_effort = reasoning_effort
         self._context_safety_reserve = context_safety_reserve
         self._include_usage = True
 
@@ -131,7 +134,8 @@ class AgentLoop:
 
             recorded = accumulator.record_assistant_message(session)
             turn_usage = self._resolve_turn_usage(turn, accumulator, recorded, prepared)
-            session.record_usage(turn_usage)
+            model_key = f"{self._config.provider}:{self._config.model}"
+            session.record_usage(turn_usage, model_key=model_key)
             yield TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
 
             terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
@@ -222,6 +226,13 @@ class AgentLoop:
         }
         if self._include_usage:
             kwargs["stream_options"] = dict(_STREAM_OPTIONS)
+        kwargs.update(
+            build_reasoning_request_kwargs(
+                self._config,
+                self._reasoning_effort,
+                self._resolve_model_spec(),
+            )
+        )
         try:
             return await self._client.chat.completions.create(**kwargs)
         except APIError as exc:

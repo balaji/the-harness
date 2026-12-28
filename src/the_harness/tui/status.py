@@ -6,7 +6,7 @@ from pathlib import Path
 from textual.widgets import Static
 
 from the_harness.config import Config, ConfigError
-from the_harness.runtime import PermissionMode
+from the_harness.runtime import PermissionMode, ReasoningEffort, format_usd
 
 MISSING_VALUE = "—"
 
@@ -23,6 +23,7 @@ class StatusSnapshot:
     context_tokens: int = 0
     context_window: int | None = None
     estimated_cost: float | None = None
+    reasoning_effort: ReasoningEffort = ReasoningEffort.off
 
 
 def resolve_context_window(config: Config) -> int | None:
@@ -58,9 +59,7 @@ def format_cost(estimated_cost: float | None) -> str:
     """Format cumulative estimated USD cost, returning ``—`` when unpriced."""
     if estimated_cost is None:
         return MISSING_VALUE
-    if 0 < estimated_cost < 0.01:
-        return f"${estimated_cost:.6f}"
-    return f"${estimated_cost:.4f}"
+    return format_usd(estimated_cost)
 
 
 def format_status_bar(snapshot: StatusSnapshot) -> str:
@@ -71,7 +70,8 @@ def format_status_bar(snapshot: StatusSnapshot) -> str:
     cost = format_cost(snapshot.estimated_cost)
     return (
         f"{snapshot.provider}/{snapshot.model} | {cwd} | git:{branch} | "
-        f"ctx:{context} | cost:{cost} | mode:{snapshot.permission_mode.value}"
+        f"ctx:{context} | cost:{cost} | reasoning:{snapshot.reasoning_effort.value} | "
+        f"mode:{snapshot.permission_mode.value}"
     )
 
 

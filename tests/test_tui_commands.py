@@ -1,0 +1,317 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+from tests.tui_support import FakeStreamClient, make_chunk, make_config, make_usage
+from the_harness.config import Config, ModelSpec
+from the_harness.harness import Harness
+from the_harness.runtime import (
+    ApprovalRequest,
+    PermissionMode,
+    PermissionPolicy,
+    ReasoningEffort,
+)
+from the_harness.tools import ToolRegistry
+from the_harness.tui import HarnessTuiApp
+from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS
+from the_harness.tui.composer import PromptComposer
+from the_harness.tui.status import StatusBar
+from the_harness.tui.widgets import TranscriptNotice
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _rich_config() -> Config:
+    base = make_config()
+    models = {
+        **base.models,
+        "openrouter:nvidia/nemotron-3.5-super-vl:free": ModelSpec(
+            id="nvidia/nemotron-3.5-super-vl:free",
+            provider="openrouter",
+            context_window=1_000_000,
+            input_cost_per_million=0.0,
+            output_cost_per_million=0.0,
+            supports_reasoning=True,
+        ),
+        "openai:gpt-4o": ModelSpec(
+            id="gpt-4o",
+            provider="openai",
+            context_window=128_000,
+            input_cost_per_million=2.5,
+            output_cost_per_million=10.0,
+            supports_reasoning=False,
+        ),
+    }
+    return replace(base, models=models)
+
+
+def _make_rich_app(
+    tmp_path: Path,
+    client: Any,
+    *,
+    client_factory: Any = None,
+    config: Config | None = None,
+) -> HarnessTuiApp:
+    harness = Harness(
+        config=config or _rich_config(),
+        workspace_root=tmp_path,
+        registry=ToolRegistry(),
+        permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+        client=client,
+        client_factory=client_factory,
+    )
+    return HarnessTuiApp(
+        harness,
+        include_user_global=False,
+        git_branch_detector=lambda _root: "main",
+    )
+
+
+async def _wait_for_idle(app: HarnessTuiApp, *, timeout_seconds: float = 5.0) -> None:
+    composer = app.query_one("#composer", PromptComposer)
+    elapsed = 0.0
+    while composer.is_busy or elapsed < 0.05:
+        await asyncio.sleep(0.02)
+        elapsed += 0.02
+        if elapsed >= timeout_seconds:
+            raise TimeoutError("Timed out waiting for TUI turn to finish")
+
+
+class TestBuiltinSlashCommands:
+    def test_autocomplete_includes_model_cost_and_reasoning(self) -> None:
+        names = {cmd.name for cmd in BUILTIN_SLASH_COMMANDS}
+        assert {"clear", "cost", "exit", "model", "reasoning"} <= names
+
+    def test_model_list_and_invalid_target_do_not_call_api(self, tmp_path: Path) -> None:
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+
+                composer.post_message(PromptComposer.Submitted("/model"))
+                await pilot.pause()
+                assert client.requests == []
+                list_notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "Configured models:" in list_notice
+                assert "openrouter/nvidia/nemotron-3.5-super-vl:free" in list_notice
+                assert "openai/gpt-4o" in list_notice
+
+                composer.post_message(PromptComposer.Submitted("/model bogus:missing"))
+                await pilot.pause()
+                assert app.status_snapshot.model == "anthropic/claude-haiku-4.5"
+                assert "Unknown provider" in str(list(app.query(TranscriptNotice))[-1].render())
+                assert client.requests == []
+
+        asyncio.run(_run())
+
+    def test_model_switch_rebind_preserves_history_and_reports_multimodel_cost(
+        self, tmp_path: Path
+    ) -> None:
+        client_or = FakeStreamClient(
+            [
+                [
+                    make_chunk(content="remembered ALPHA", finish_reason="stop"),
+                    make_chunk(usage=make_usage(1_000, 100)),
+                ]
+            ]
+        )
+        client_oa = FakeStreamClient(
+            [
+                [
+                    make_chunk(content="ALPHA", finish_reason="stop"),
+                    make_chunk(usage=make_usage(500, 50)),
+                ]
+            ]
+        )
+        rebound: list[str] = []
+
+        def _factory(next_cfg: Config) -> Any:
+            rebound.append(f"{next_cfg.provider}:{next_cfg.model}")
+            return client_oa
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client_or, client_factory=_factory)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+
+                composer.post_message(PromptComposer.Submitted("Remember ALPHA"))
+                await _wait_for_idle(app)
+                await pilot.pause()
+                assert app.session is not None
+                usage_before = app.session.usage
+                messages_before = list(app.session.messages)
+
+                composer.post_message(
+                    PromptComposer.Submitted("/model nvidia/nemotron-3.5-super-vl:free")
+                )
+                await pilot.pause()
+                assert rebound == []
+                assert app.status_snapshot.provider == "openrouter"
+                assert app.status_snapshot.model == "nvidia/nemotron-3.5-super-vl:free"
+                assert app.status_snapshot.context_window == 1_000_000
+                assert app.session.messages == messages_before
+                assert app.session.usage == usage_before
+
+                composer.post_message(PromptComposer.Submitted("/model openai:gpt-4o"))
+                await pilot.pause()
+                assert rebound == ["openai:gpt-4o"]
+                assert app.status_snapshot.provider == "openai"
+                assert app.status_snapshot.model == "gpt-4o"
+                assert app.status_snapshot.context_window == 128_000
+                assert app.session.messages == messages_before
+                assert app.session.usage == usage_before
+                assert "openai/gpt-4o" in str(app.query_one("#status-bar", StatusBar).render())
+
+                composer.post_message(PromptComposer.Submitted("Recall"))
+                await _wait_for_idle(app)
+                await pilot.pause()
+                assert len(client_oa.requests) == 1
+                assert any(
+                    "ALPHA" in (m.get("content") or "")
+                    for m in client_oa.requests[0]["messages"]
+                    if m["role"] == "user"
+                )
+                assert len(app.session.model_usage) == 2
+
+                composer.post_message(PromptComposer.Submitted("/cost"))
+                await pilot.pause()
+                assert len(client_oa.requests) == 1
+                cost_notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "Per-model breakdown:" in cost_notice
+                assert "openrouter/anthropic/claude-haiku-4.5" in cost_notice
+                assert "openai/gpt-4o" in cost_notice
+
+        asyncio.run(_run())
+
+    def test_cost_zero_turns_and_invalid_args_do_not_call_api(self, tmp_path: Path) -> None:
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+
+                composer.post_message(PromptComposer.Submitted("/cost"))
+                await pilot.pause()
+                assert client.requests == []
+                notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "turns: 0" in notice
+                assert "$0.0000" in notice
+
+                composer.post_message(PromptComposer.Submitted("/cost extra"))
+                await pilot.pause()
+                assert "Usage: /cost" in str(list(app.query(TranscriptNotice))[-1].render())
+                assert client.requests == []
+
+        asyncio.run(_run())
+
+    def test_reasoning_command_ctrl_t_unsupported_note_and_clear_persistence(
+        self, tmp_path: Path
+    ) -> None:
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                status_bar = app.query_one("#status-bar", StatusBar)
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.off
+                assert "reasoning:off" in str(status_bar.render())
+
+                composer.post_message(PromptComposer.Submitted("/reasoning high"))
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
+                assert "reasoning:high" in str(status_bar.render())
+
+                composer.post_message(PromptComposer.Submitted("/reasoning invalid"))
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
+                assert "Invalid reasoning effort" in str(
+                    list(app.query(TranscriptNotice))[-1].render()
+                )
+
+                # Switch to model with supports_reasoning=False warns cleanly.
+                composer.post_message(PromptComposer.Submitted("/model openai:gpt-4o"))
+                await pilot.pause()
+                switch_notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "supports_reasoning=false" in switch_notice
+
+                # Cycling with /reasoning and Ctrl+T wraps cleanly.
+                composer.post_message(PromptComposer.Submitted("/reasoning"))
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.off
+
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
+
+                # /clear preserves reasoning effort.
+                composer.post_message(PromptComposer.Submitted("/clear"))
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
+
+                # Ctrl+T is ignored while an approval prompt is active.
+                callback = app._harness.permission_policy.approval_callback
+                assert callback is not None
+                req = ApprovalRequest(
+                    tool_call_id="tc-1",
+                    tool_name="Write",
+                    arguments='{"file_path": "a.txt"}',
+                    parsed_args={"file_path": "a.txt"},
+                    risk_tier="write",
+                    mode=PermissionMode.ask,
+                    reason="confirm",
+                )
+                task = asyncio.create_task(callback(req))
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
+                await pilot.press("escape")
+                decision = await task
+                assert decision.action == "deny"
+
+        asyncio.run(_run())
+        assert client.requests == []
+
+    def test_unpriced_cost_report_shows_unpriced_indicator(self, tmp_path: Path) -> None:
+        client = FakeStreamClient(
+            [
+                [
+                    make_chunk(content="hi", finish_reason="stop"),
+                    make_chunk(usage=make_usage(100, 25)),
+                ]
+            ]
+        )
+        cfg = replace(make_config(provider="openai", model="unlisted-model", models={}))
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, config=cfg)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("hello"))
+                await _wait_for_idle(app)
+                await pilot.pause()
+
+                composer.post_message(PromptComposer.Submitted("/cost"))
+                await pilot.pause()
+                notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "unpriced" in notice
+                assert "input=100" in notice
+                assert "output=25" in notice
+                assert "$0.00" not in notice
+                assert len(client.requests) == 1
+
+        asyncio.run(_run())

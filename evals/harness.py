@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -79,6 +80,7 @@ class EvalRun:
     messages: tuple[Message, ...] = ()
     truncated: bool = False
     turn_usage: tuple[TokenUsage, ...] = ()
+    projected_requests: tuple[tuple[dict[str, Any], ...], ...] = ()
 
     def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
         """Return all captured tool calls matching ``tool_name``."""
@@ -127,6 +129,7 @@ def run_eval(
     user_config_dir: Path | None = None,
     include_user_global: bool = False,
     permission_policy: PermissionPolicy | None = None,
+    context_safety_reserve: int | None = None,
 ) -> EvalRun:
     """Execute ``AgentLoop`` synchronously for an eval case and capture its trace."""
     return asyncio.run(
@@ -142,6 +145,7 @@ def run_eval(
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
             permission_policy=permission_policy,
+            context_safety_reserve=context_safety_reserve,
         )
     )
 
@@ -159,6 +163,7 @@ async def _run_eval_async(
     user_config_dir: Path | None,
     include_user_global: bool,
     permission_policy: PermissionPolicy | None = None,
+    context_safety_reserve: int | None = None,
 ) -> EvalRun:
     resolved_root = await asyncio.to_thread(workspace_root.resolve)
     active_registry = registry if registry is not None else build_default_registry()
@@ -169,6 +174,7 @@ async def _run_eval_async(
     )
     allowed_read_paths: set[Path] = set()
     subagent_runs: list[SubagentTrace] = []
+    projected_requests: list[tuple[dict[str, Any], ...]] = []
 
     async with AsyncOpenAI(
         api_key=config.resolve_api_key(),
@@ -176,6 +182,7 @@ async def _run_eval_async(
         timeout=config.request_timeout_seconds,
         max_retries=0,
     ) as client:
+        recording_client = _RecordingAsyncOpenAI(client, projected_requests)
         runner = _make_subagent_runner(
             client=client,
             max_turns=max_turns,
@@ -210,9 +217,10 @@ async def _run_eval_async(
             config=config,
             registry=active_registry,
             ctx=ctx,
-            client=client,
+            client=recording_client,
             max_turns=max_turns,
             permission_policy=active_policy,
+            context_safety_reserve=context_safety_reserve,
         )
         events = [event async for event in loop.run(session)]
 
@@ -223,6 +231,7 @@ async def _run_eval_async(
         initial_user_message,
         tuple(session.messages),
         tuple(session.turn_usage),
+        tuple(projected_requests),
     )
 
 
@@ -325,6 +334,7 @@ def _build_eval_run(
     initial_user_message: str | None = None,
     messages: tuple[Message, ...] = (),
     turn_usage: tuple[TokenUsage, ...] = (),
+    projected_requests: tuple[tuple[dict[str, Any], ...], ...] = (),
 ) -> EvalRun:
     tool_calls, final_content, finish_reason, truncated, error, turns = _collect_trace(events)
     return EvalRun(
@@ -340,7 +350,36 @@ def _build_eval_run(
         messages=messages,
         truncated=truncated,
         turn_usage=turn_usage,
+        projected_requests=projected_requests,
     )
+
+
+class _RecordingCompletions:
+    def __init__(
+        self,
+        completions: Any,
+        recorded: list[tuple[dict[str, Any], ...]],
+    ) -> None:
+        self._completions = completions
+        self._recorded = recorded
+
+    async def create(self, **kwargs: Any) -> Any:
+        messages = kwargs.get("messages", ())
+        self._recorded.append(tuple(copy.deepcopy(dict(m)) for m in messages))
+        return await self._completions.create(**kwargs)
+
+
+class _RecordingAsyncOpenAI:
+    def __init__(
+        self,
+        client: AsyncOpenAI,
+        recorded: list[tuple[dict[str, Any], ...]],
+    ) -> None:
+        self._client = client
+        self.api_key = client.api_key
+        self.chat = type(
+            "_Chat", (), {"completions": _RecordingCompletions(client.chat.completions, recorded)}
+        )()
 
 
 def _collect_trace(

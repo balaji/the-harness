@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 
 import the_harness
+from tests.tui_support import make_config
 from the_harness import _build_parser, app, main
+from the_harness.session import Session, SessionStore, TokenUsage
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TestCliDispatch:
@@ -186,8 +192,9 @@ class TestCliDispatch:
         captured: dict[str, object] = {}
 
         class _FakeTuiApp:
-            def __init__(self, harness) -> None:
+            def __init__(self, harness, *, session=None) -> None:
                 captured["harness"] = harness
+                captured["session"] = session
 
             def run(self) -> None:
                 captured["ran"] = True
@@ -209,6 +216,7 @@ class TestCliDispatch:
             dotenv=True,
         )
         assert captured["ran"] is True
+        assert captured["session"] is None
         harness = captured["harness"]
         assert harness.permission_policy.mode.value == "plan"  # type: ignore[attr-defined]
 
@@ -217,8 +225,9 @@ class TestCliDispatch:
         captured: dict[str, object] = {}
 
         class _FakeTuiApp:
-            def __init__(self, harness) -> None:
+            def __init__(self, harness, *, session=None) -> None:
                 captured["harness"] = harness
+                captured["session"] = session
 
             def run(self) -> None:
                 captured["ran"] = True
@@ -253,3 +262,271 @@ class TestCliDispatch:
         help_text = _build_parser().format_help()
         assert "headless" in help_text
         assert "TUI" in help_text
+
+    def test_parser_supports_continue_and_resume_flags(self) -> None:
+        parser = _build_parser()
+        default_args = parser.parse_args([])
+        assert default_args.continue_session is False
+        assert default_args.resume is False
+
+        assert parser.parse_args(["-c"]).continue_session is True
+        assert parser.parse_args(["--continue"]).continue_session is True
+        assert parser.parse_args(["-r"]).resume is True
+        assert parser.parse_args(["--resume"]).resume is True
+
+    @pytest.mark.parametrize("flags", [["-c", "-r"], ["--continue", "--resume"]])
+    def test_continue_and_resume_are_mutually_exclusive(
+        self,
+        flags: list[str],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        with pytest.raises(SystemExit) as exc_info:
+            main(flags)
+        assert exc_info.value.code == 2
+        assert "not allowed" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("flag", ["-c", "-r"])
+    def test_continue_and_resume_reject_prompt_flag(
+        self,
+        flag: str,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        with (
+            patch.object(the_harness, "configure_logging"),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main(["-p", "hi", flag])
+        assert exc_info.value.code == 2
+        assert "cannot be used with -p" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("flag", ["-c", "-r"])
+    def test_continue_and_resume_require_tty(
+        self,
+        flag: str,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        with (
+            patch.object(the_harness.sys.stdin, "isatty", return_value=False),
+            patch.object(the_harness.sys.stdout, "isatty", return_value=True),
+            patch.object(the_harness, "configure_logging"),
+            patch.object(the_harness, "run_tui") as mock_tui,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main([flag])
+        assert exc_info.value.code == 2
+        mock_tui.assert_not_called()
+        assert "TTY" in capsys.readouterr().err
+
+    def test_run_tui_forwards_explicit_session(self, tmp_path: Path) -> None:
+        args = _build_parser().parse_args([])
+        explicit = Session(id="explicit-session", workspace_root=tmp_path)
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["harness"] = harness
+                captured["session"] = session
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(
+                args,
+                session=explicit,
+                config=make_config(),
+                workspace_root=tmp_path,
+            )
+
+        assert captured["ran"] is True
+        assert captured["session"] is explicit
+
+    def test_run_tui_continue_loads_latest_session_for_workspace(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "repo"
+        other = tmp_path / "other"
+        workspace.mkdir()
+        other.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+
+        older = Session(
+            id="older",
+            workspace_root=workspace,
+            created_at="2026-01-01T10:00:00+00:00",
+            updated_at="2026-01-01T10:00:00+00:00",
+        )
+        older.add_user_message("Old question", timestamp="2026-01-01T10:00:00+00:00")
+        store.save_session(older)
+
+        latest = Session(
+            id="latest",
+            workspace_root=workspace,
+            created_at="2026-01-02T10:00:00+00:00",
+            updated_at="2026-01-02T10:00:00+00:00",
+        )
+        latest.add_user_message("Latest question", timestamp="2026-01-02T10:00:00+00:00")
+        latest.add_assistant_message("Latest answer", timestamp="2026-01-02T10:01:00+00:00")
+        latest.record_usage(TokenUsage(input_tokens=120, output_tokens=30, estimated_cost=0.005))
+        store.save_session(latest)
+
+        unrelated = Session(
+            id="unrelated",
+            workspace_root=other,
+            created_at="2026-01-03T10:00:00+00:00",
+            updated_at="2026-01-03T10:00:00+00:00",
+        )
+        unrelated.add_user_message("Other workspace", timestamp="2026-01-03T10:00:00+00:00")
+        store.save_session(unrelated)
+
+        args = _build_parser().parse_args(["-c"])
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["session"] = session
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(
+                args,
+                session_store=store,
+                config=make_config(),
+                workspace_root=workspace,
+            )
+
+        assert captured["ran"] is True
+        loaded = captured["session"]
+        assert isinstance(loaded, Session)
+        assert loaded.id == "latest"
+        assert loaded.usage.estimated_cost == pytest.approx(0.005)
+
+    def test_run_tui_continue_errors_when_no_saved_session(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        workspace = tmp_path / "empty-repo"
+        workspace.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+        args = _build_parser().parse_args(["-c"])
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "HarnessTuiApp") as mock_tui,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            app.run_tui(
+                args,
+                session_store=store,
+                config=make_config(),
+                workspace_root=workspace,
+            )
+        assert exc_info.value.code == 2
+        mock_tui.assert_not_called()
+        assert "No saved session" in capsys.readouterr().err
+
+    def test_run_tui_resume_errors_when_no_saved_sessions(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        workspace = tmp_path / "empty-repo"
+        workspace.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+        args = _build_parser().parse_args(["-r"])
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "HarnessTuiApp") as mock_tui,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            app.run_tui(
+                args,
+                session_store=store,
+                config=make_config(),
+                workspace_root=workspace,
+            )
+        assert exc_info.value.code == 2
+        mock_tui.assert_not_called()
+        assert "No saved sessions" in capsys.readouterr().err
+
+    def test_run_tui_resume_selects_and_loads_session(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+        saved = Session(id="pick-me", workspace_root=workspace)
+        saved.add_user_message("Pick this session")
+        store.save_session(saved)
+
+        args = _build_parser().parse_args(["-r"])
+        captured: dict[str, object] = {}
+
+        class _FakePickerApp:
+            def __init__(self, summaries, *, workspace_root) -> None:
+                captured["summaries"] = summaries
+                captured["workspace_root"] = workspace_root
+
+            def run(self) -> str | None:
+                return "pick-me"
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["session"] = session
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "SessionPickerApp", _FakePickerApp),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(
+                args,
+                session_store=store,
+                config=make_config(),
+                workspace_root=workspace,
+            )
+
+        assert captured["ran"] is True
+        assert captured["workspace_root"] == workspace.resolve()
+        assert isinstance(captured["session"], Session)
+        assert captured["session"].id == "pick-me"
+
+    def test_run_tui_resume_cancel_exits_cleanly_without_launching_tui(
+        self, tmp_path: Path
+    ) -> None:
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+        saved = Session(id="s1", workspace_root=workspace)
+        saved.add_user_message("Hello")
+        store.save_session(saved)
+
+        args = _build_parser().parse_args(["-r"])
+
+        class _FakePickerApp:
+            def __init__(self, summaries, *, workspace_root) -> None:
+                pass
+
+            def run(self) -> str | None:
+                return None
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "SessionPickerApp", _FakePickerApp),
+            patch.object(app, "HarnessTuiApp") as mock_tui,
+        ):
+            app.run_tui(
+                args,
+                session_store=store,
+                config=make_config(),
+                workspace_root=workspace,
+            )
+
+        mock_tui.assert_not_called()

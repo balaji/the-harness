@@ -13,6 +13,7 @@ from textual.css.query import NoMatches
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
 from the_harness.runtime import UndoResult, allowed_reasoning_efforts, next_permission_mode
+from the_harness.session import SessionStorageError
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
@@ -21,6 +22,7 @@ from the_harness.tui.continuation import CONTINUATION_PROMPT_TEXT
 from the_harness.tui.event_controller import TranscriptEventController
 from the_harness.tui.exit_guard import ExitConfirmGuard
 from the_harness.tui.help import format_help_notice
+from the_harness.tui.hydration import hydrate_transcript, status_updates_for_session
 from the_harness.tui.overlays import OverlayController
 from the_harness.tui.session_diff import (
     SessionDiffView,
@@ -53,6 +55,7 @@ if TYPE_CHECKING:
     from the_harness.session import Session
     from the_harness.tui.model_picker import ModelPicker
     from the_harness.tui.reasoning_picker import ReasoningPicker
+    from the_harness.tui.session_picker import SessionPicker
 
 
 class HarnessTuiApp(App[None]):
@@ -125,6 +128,8 @@ class HarnessTuiApp(App[None]):
         self.query_one("#composer", PromptComposer).focus_input()
         if self._session is None:
             self._session = await asyncio.to_thread(self._create_session)
+        else:
+            await self._hydrate_current_session()
         skills = await asyncio.to_thread(
             identified_claude_skills,
             workspace_root=self._harness.workspace_root,
@@ -210,6 +215,8 @@ class HarnessTuiApp(App[None]):
             self._run_diff()
         elif command == "help":
             await self._run_help()
+        elif command == "resume":
+            self._run_resume()
         elif command == "undo":
             self._run_undo()
         else:
@@ -267,6 +274,41 @@ class HarnessTuiApp(App[None]):
         await self._overlays.close_reasoning_picker()
         self.query_one("#composer", PromptComposer).focus_input()
 
+    async def on_session_picker_selected(self, event: SessionPicker.Selected) -> None:
+        """Load the selected session, re-hydrate transcript and status bar, and refocus."""
+        event.stop()
+        await self._overlays.close_session_picker()
+        composer = self.query_one("#composer", PromptComposer)
+        try:
+            loaded = await asyncio.to_thread(
+                self._harness.session_store.load_session,
+                self._harness.workspace_root,
+                event.session_id,
+            )
+        except (OSError, SessionStorageError) as exc:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await transcript.mount(
+                TranscriptNotice(
+                    f"[error] Failed to load session '{event.session_id}': {exc}",
+                    classes="notice-error",
+                )
+            )
+            transcript.follow_if_enabled(force=True)
+            composer.focus_input()
+            return
+        await self._event_controller.finalize_assistant()
+        self._event_controller.reset()
+        self._harness.reset_turn_state()
+        self._session = loaded
+        await self._hydrate_current_session()
+        composer.focus_input()
+
+    async def on_session_picker_cancelled(self, event: SessionPicker.Cancelled) -> None:
+        """Dismiss the session picker and return focus to the composer."""
+        event.stop()
+        await self._overlays.close_session_picker()
+        self.query_one("#composer", PromptComposer).focus_input()
+
     def _build_initial_snapshot(self) -> StatusSnapshot:
         config = self._harness.config
         return StatusSnapshot(
@@ -280,6 +322,18 @@ class HarnessTuiApp(App[None]):
 
     def _create_session(self) -> Session:
         return self._harness.create_session(include_user_global=self._include_user_global)
+
+    async def _hydrate_current_session(self) -> None:
+        if self._session is None:
+            return
+        transcript = self.query_one("#transcript", TranscriptView)
+        status_bar = self.query_one("#status-bar", StatusBar)
+        await hydrate_transcript(
+            transcript,
+            self._session,
+            secrets=self._harness.known_secrets(),
+        )
+        status_bar.update_fields(**status_updates_for_session(self._session))
 
     async def _mount_before_composer(self, widget: Widget) -> None:
         composer = self.query_one("#composer", PromptComposer)
@@ -353,6 +407,28 @@ class HarnessTuiApp(App[None]):
             await transcript.mount(SessionDiffView(report))
         transcript.follow_if_enabled(force=True)
         composer.focus_input()
+
+    @work(exclusive=True, group="turn")
+    async def _run_resume(self) -> None:
+        summaries = await asyncio.to_thread(
+            self._harness.session_store.list_sessions,
+            self._harness.workspace_root,
+        )
+        if not self.is_mounted:
+            return
+        if not summaries:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await transcript.mount(
+                TranscriptNotice(
+                    "No saved sessions found for this workspace.",
+                    classes="notice-info",
+                )
+            )
+            transcript.follow_if_enabled(force=True)
+            self.query_one("#composer", PromptComposer).focus_input()
+            return
+        current_id = self._session.id if self._session is not None else None
+        await self._overlays.open_session_picker(summaries, current_session_id=current_id)
 
     @work(exclusive=True, group="turn")
     async def _run_undo(self) -> None:

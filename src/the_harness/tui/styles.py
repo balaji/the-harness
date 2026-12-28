@@ -317,6 +317,45 @@ ReasoningPicker {
 }
 """
 
+SESSION_PICKER_CSS = """
+SessionPicker {
+    height: auto;
+    max-height: 18;
+    margin: 0 1 1 1;
+    padding: 0 1;
+    border: round $primary;
+    background: $surface;
+}
+.model-picker-header {
+    height: 1;
+    text-style: bold;
+    color: $text;
+}
+#session-picker-list {
+    height: auto;
+    max-height: 14;
+    overflow-y: auto;
+    border: none;
+    background: transparent;
+}
+.model-picker-hint {
+    height: 1;
+    color: $text-muted;
+}
+"""
+
+SESSION_PICKER_APP_CSS = """
+Screen {
+    layout: vertical;
+    padding: 1 2;
+}
+#session-picker-workspace {
+    height: 1;
+    margin: 0 1 1 1;
+    color: $text-muted;
+}
+"""
+
 CONTINUATION_PROMPT_CSS = """
 ContinuationPrompt {
     height: auto;

@@ -142,7 +142,7 @@ async def execute_tool_call(
             yield item
         else:
             result = item
-    is_error, status = _classify_execution_result(tool.name, result)
+    is_error, status = classify_execution_result(tool.name, result)
     yield _record_tool_result(
         exec_ctx.session,
         ToolCallResult(
@@ -214,7 +214,8 @@ def _approval_event(
     )
 
 
-def _classify_execution_result(tool_name: str, result: str) -> tuple[bool, ToolCallStatus]:
+def classify_execution_result(tool_name: str, result: str) -> tuple[bool, ToolCallStatus]:
+    """Classify a tool result string into ``(is_error, status)``."""
     is_error = result.startswith("Error:")
     if result.startswith(_TIMEOUT_PREFIXES):
         return is_error, "timeout"

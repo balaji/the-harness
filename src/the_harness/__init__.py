@@ -30,6 +30,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         write_stderr_line(f"Error: Unable to open log file '{args.log_file}': {exc}")
         raise SystemExit(EXIT_INVALID_ARGS) from exc
     if args.p is not None:
+        if args.continue_session or args.resume:
+            write_stderr_line("Error: -c/--continue and -r/--resume cannot be used with -p.")
+            raise SystemExit(EXIT_INVALID_ARGS)
         the_loop(args, exit_on_nonzero=True, read_stdin=True)
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -47,6 +50,22 @@ def _build_parser() -> argparse.ArgumentParser:
         const="",
         default=None,
         help="Run a single prompt headlessly (reads piped stdin when non-TTY)",
+    )
+    session_group = p.add_mutually_exclusive_group()
+    session_group.add_argument(
+        "-c",
+        "--continue",
+        dest="continue_session",
+        action="store_true",
+        default=False,
+        help="Continue the most recent saved session for the current workspace",
+    )
+    session_group.add_argument(
+        "-r",
+        "--resume",
+        action="store_true",
+        default=False,
+        help="Open an interactive picker to resume a saved session for the current workspace",
     )
     p.add_argument("--provider", default=None)
     p.add_argument("--model", default=None)

@@ -15,6 +15,8 @@ cat diff.txt | th -p "Review these changes" [options]
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `-p` | `None` | Run a single prompt headlessly. Reads piped stdin when stdin is non-TTY. |
+| `-c`, `--continue` | `False` | Continue the most recent saved session for the current workspace (requires TTY; mutually exclusive with `-r`/`--resume` and `-p`). |
+| `-r`, `--resume` | `False` | Open an interactive picker to resume a saved session for the current workspace (requires TTY; mutually exclusive with `-c`/`--continue` and `-p`). |
 | `--provider` | Config/env | Override the active provider profile name. |
 | `--model` | Config/env | Override the active model identifier. |
 | `--base-url` | Config/env | Override the OpenAI-compatible API base URL. |
@@ -74,6 +76,7 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | `/help` | Display built-in slash commands, loaded skills, `!command` usage, and active keybindings without starting an LLM turn. |
 | `/model` | Open the interactive filterable model picker (`/model`, `/model <query>` — `↑`/`↓`, `PgUp`/`PgDn`, live filter, `Enter` select, `Esc` cancel), or switch directly with `/model <id>`, `/model <provider>:<id>` (including unlisted models), or `/model <#>`. |
 | `/reasoning` | Open the interactive reasoning picker (`/reasoning` — `↑`/`↓`, `Enter` select, `Esc` cancel), or set explicitly with `/reasoning off\|minimal\|low\|medium\|high\|xhigh\|max`. |
+| `/resume` | Open the interactive session picker to load a saved session for the current workspace, re-hydrating the transcript and status bar. |
 | `/undo` | Roll back file edits and deletions created by `Write`/`Edit` in the last checkpointed turn (LIFO, without touching git state). |
 
 ## Built-in Tools

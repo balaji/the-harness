@@ -105,15 +105,23 @@ class SessionStore:
         canonical_root = canonical_workspace_root(session.workspace_root)
         path = self.session_path(canonical_root, session.id)
         persisted, _, _ = self._resolve_persisted_state(path, canonical_root, session.id)
-        session.messages = list(compacted_messages)
-        session.updated_at = datetime.now(UTC).isoformat()
-        record = make_compaction_record(
-            session.messages, updated_at=session.updated_at, summary=summary
-        )
+        compacted_list = list(compacted_messages)
+        updated_at = datetime.now(UTC).isoformat()
+        record = make_compaction_record(compacted_list, updated_at=updated_at, summary=summary)
         append_jsonl_records(path, [record])
+        session.messages = compacted_list
+        session.updated_at = updated_at
         plan = DeltaPlan([], persisted.raw_messages, persisted.compaction_count + 1)
         self._store_sync_state(path, session, plan, persisted.initial_usage)
-        return self._upsert_index(canonical_root, session, persisted.raw_messages)
+        try:
+            return self._upsert_index(canonical_root, session, persisted.raw_messages)
+        except OSError as exc:
+            logger.warning(
+                "Compaction persisted for session %s, but failed to update index: %s",
+                session.id,
+                exc,
+            )
+            return derive_session_summary(session, raw_messages=persisted.raw_messages)
 
     def load_session(self, workspace_root: Path | str, session_id: str) -> Session:
         """Load the active view of ``session_id`` for ``workspace_root``."""

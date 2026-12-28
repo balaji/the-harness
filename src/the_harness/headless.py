@@ -10,6 +10,8 @@ from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
     DOOM_LOOP_CAUSE,
     AgentEvent,
+    CompactionComplete,
+    CompactionFailed,
     PermissionMode,
     TextDelta,
     ToolCallResult,
@@ -286,6 +288,13 @@ def _render_cli_event(event: AgentEvent, *, verbose: bool = False) -> None:
         write_stderr_line(event.result)
     elif isinstance(event, TurnError):
         write_stderr_line(event.message)
+    elif isinstance(event, CompactionFailed):
+        write_stderr_line(f"[compaction failed] {event.message}")
+    elif verbose and isinstance(event, CompactionComplete):
+        write_stderr_line(
+            f"[compacted] {event.summarized_messages} message(s) summarized "
+            f"(~{event.tokens_before:,} -> ~{event.tokens_after:,} tokens)"
+        )
     elif isinstance(event, TurnComplete) and event.truncated:
         write_stderr_line("[truncated: response reached max output length]")
 

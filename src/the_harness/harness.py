@@ -19,6 +19,8 @@ from the_harness.runtime import (
     AgentEvent,
     AgentLoop,
     CheckpointStore,
+    CompactionResult,
+    Compactor,
     PermissionMode,
     PermissionPolicy,
     ReasoningEffort,
@@ -32,7 +34,7 @@ from the_harness.runtime import (
     clamp_reasoning_effort,
     next_reasoning_effort,
 )
-from the_harness.session import Session, SessionStore, session_from_raw_messages
+from the_harness.session import Message, Session, SessionStore, session_from_raw_messages
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools import FileSnapshot, ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
 
     from openai.types.chat import ChatCompletionMessageParam
 
+    from the_harness.runtime import RetryPolicy
     from the_harness.skills.skill import AsyncSubagentRunner, Skill
 
 SUBAGENT_SYSTEM_PROMPT = (
@@ -86,6 +89,7 @@ class Harness:
         context_safety_reserve: int | None = None,
         session_store: SessionStore | None = None,
         checkpoint_store: CheckpointStore | None = None,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
         self._config = config
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
@@ -109,6 +113,7 @@ class Harness:
         self._checkpoint_store = (
             checkpoint_store if checkpoint_store is not None else CheckpointStore()
         )
+        self._retry_policy = retry_policy
         self._file_snapshots: dict[Path, FileSnapshot] = {}
 
     @property
@@ -282,18 +287,7 @@ class Harness:
             file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
         )
-        loop = AgentLoop(
-            config=self._resolve_config(),
-            registry=self.registry,
-            ctx=ctx,
-            client=client,
-            max_turns=self.max_turns,
-            max_budget_usd=self.max_budget_usd,
-            permission_policy=self.permission_policy,
-            reasoning_effort=self._reasoning_effort,
-            context_safety_reserve=self._context_safety_reserve,
-            checkpoint_store=self._checkpoint_store,
-        )
+        loop = self._build_loop(ctx, client)
         try:
             async with aclosing(self._stream_and_persist(loop, session)) as events:
                 async for event in events:
@@ -316,6 +310,32 @@ class Harness:
             if isinstance(event, TurnComplete):
                 final_content = event.content
         return final_content
+
+    async def compact_session(
+        self,
+        session: Session,
+        *,
+        focus: str | None = None,
+    ) -> CompactionResult:
+        """Summarize ``session`` history, persisting the raw transcript before replacing it.
+
+        Raises ``CompactionError`` (leaving ``session`` unchanged) when compaction fails.
+        """
+        client = self._resolve_client()
+        owns_client = self._client is None
+        compactor = Compactor(
+            self._resolve_config(),
+            client,
+            applier=self._record_compaction,
+            safety_reserve_override=self._context_safety_reserve,
+            retry_policy=self._retry_policy,
+            secrets=self.known_secrets(),
+        )
+        try:
+            return await compactor.compact(session, focus=focus, tools=self.registry.catalog())
+        finally:
+            if owns_client:
+                await _close_if_async(client)
 
     async def run_prompt(  # noqa: PLR0913
         self,
@@ -387,18 +407,7 @@ class Harness:
                 file_snapshots=self._file_snapshots,
                 allowed_read_paths=shared_read_paths,
             )
-            sub_loop = AgentLoop(
-                config=self._resolve_config(),
-                registry=self.registry,
-                ctx=sub_ctx,
-                client=client,
-                max_turns=self.max_turns,
-                max_budget_usd=self.max_budget_usd,
-                permission_policy=self.permission_policy,
-                reasoning_effort=self._reasoning_effort,
-                context_safety_reserve=self._context_safety_reserve,
-                checkpoint_store=self._checkpoint_store,
-            )
+            sub_loop = self._build_loop(sub_ctx, client, persist_compaction=False)
             return await _drain_loop(sub_loop, sub_session, on_event=on_event)
 
         return _runner
@@ -419,18 +428,7 @@ class Harness:
             file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
         )
-        loop = AgentLoop(
-            config=self._resolve_config(),
-            registry=self.registry,
-            ctx=ctx,
-            client=client,
-            max_turns=self.max_turns,
-            max_budget_usd=self.max_budget_usd,
-            permission_policy=self.permission_policy,
-            reasoning_effort=self._reasoning_effort,
-            context_safety_reserve=self._context_safety_reserve,
-            checkpoint_store=self._checkpoint_store,
-        )
+        loop = self._build_loop(ctx, client)
         final_content: str | None = None
         async with aclosing(self._stream_and_persist(loop, session)) as events:
             async for event in events:
@@ -439,6 +437,31 @@ class Harness:
                 if isinstance(event, TurnComplete):
                     final_content = event.content
         return final_content
+
+    def _build_loop(
+        self,
+        ctx: ToolContext,
+        client: AsyncOpenAI,
+        *,
+        persist_compaction: bool = True,
+    ) -> AgentLoop:
+        return AgentLoop(
+            config=self._resolve_config(),
+            registry=self.registry,
+            ctx=ctx,
+            client=client,
+            max_turns=self.max_turns,
+            max_budget_usd=self.max_budget_usd,
+            permission_policy=self.permission_policy,
+            retry_policy=self._retry_policy,
+            reasoning_effort=self._reasoning_effort,
+            context_safety_reserve=self._context_safety_reserve,
+            checkpoint_store=self._checkpoint_store,
+            compaction_applier=self._record_compaction if persist_compaction else None,
+        )
+
+    def _record_compaction(self, session: Session, messages: list[Message], summary: str) -> None:
+        self._session_store.record_compaction(session, messages, summary=summary)
 
     async def _stream_and_persist(
         self,

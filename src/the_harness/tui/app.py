@@ -17,6 +17,7 @@ from the_harness.session import SessionStorageError
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
+from the_harness.tui.compaction import run_manual_compaction
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.continuation import CONTINUATION_PROMPT_TEXT
 from the_harness.tui.event_controller import TranscriptEventController
@@ -211,6 +212,8 @@ class HarnessTuiApp(App[None]):
     async def _dispatch_builtin_command(self, command: str, args: str) -> None:
         if command == "clear":
             self._run_clear()
+        elif command == "compact":
+            self._turn_worker = self._run_compact(args)
         elif command == "diff":
             self._run_diff()
         elif command == "help":
@@ -391,6 +394,42 @@ class HarnessTuiApp(App[None]):
         status_bar.update_fields(context_tokens=0, estimated_cost=None)
         self._refresh_git_branch()
         composer.focus_input()
+
+    @work(exclusive=True, group="turn")
+    async def _run_compact(self, focus: str) -> None:
+        composer = self.query_one("#composer", PromptComposer)
+        composer.set_busy(busy=True)
+        try:
+            if self._session is None:
+                self._session = await asyncio.to_thread(self._create_session)
+            if not self.is_mounted:
+                return
+            await run_manual_compaction(
+                self._harness,
+                self._session,
+                focus or None,
+                transcript=self.query_one("#transcript", TranscriptView),
+                status_bar=self.query_one("#status-bar", StatusBar),
+                is_mounted=lambda: self.is_mounted,
+            )
+        except asyncio.CancelledError:
+            if self.is_mounted:
+                with suppress(NoMatches):
+                    transcript = self.query_one("#transcript", TranscriptView)
+                    await transcript.mount(
+                        TranscriptNotice(
+                            "Compaction cancelled. Conversation left unchanged.",
+                            classes="notice-warning",
+                        )
+                    )
+                    transcript.follow_if_enabled(force=True)
+            raise
+        finally:
+            self._turn_worker = None
+            if self.is_mounted:
+                with suppress(NoMatches):
+                    composer.set_busy(busy=False)
+                    composer.focus_input()
 
     @work(exclusive=True, group="turn")
     async def _run_diff(self) -> None:

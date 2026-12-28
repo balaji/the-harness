@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING, Any
 
 from the_harness.config import Config, ConfigError, load_config, start_background_catalog_refresh
@@ -30,16 +31,19 @@ from the_harness.runtime import (
     PermissionPolicy,
     is_model_priced,
 )
-from the_harness.session import Session, session_from_raw_messages
-from the_harness.tui import HarnessTuiApp
+from the_harness.session import Session, SessionStorageError, session_from_raw_messages
+from the_harness.tui import HarnessTuiApp, SessionPickerApp
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from openai.types.chat import ChatCompletionMessageParam
 
+    from the_harness.session import SessionStore, SessionSummary
     from the_harness.tools import ToolRegistry
     from the_harness.tools.lsp import LSPTool
+
+logger = logging.getLogger(__name__)
 
 
 def the_loop(  # noqa: PLR0913
@@ -121,6 +125,8 @@ def the_loop(  # noqa: PLR0913
 def run_tui(  # noqa: PLR0913
     args: Any,
     *,
+    session: Session | None = None,
+    session_store: SessionStore | None = None,
     max_turns: int | None = None,
     config: Config | None = None,
     lsp_tool_override: LSPTool | None = None,
@@ -152,10 +158,19 @@ def run_tui(  # noqa: PLR0913
         max_turns=resolved_turns,
         permission_policy=active_policy,
         lsp_tool=lsp_tool_override,
+        session_store=session_store,
     )
+    resolved_session = session
+    if resolved_session is None:
+        if bool(getattr(args, "continue_session", False)):
+            resolved_session = _load_latest_session(harness)
+        elif bool(getattr(args, "resume", False)):
+            resolved_session = _pick_session_to_resume(harness)
+            if resolved_session is None:
+                return
     if config is None and isinstance(resolved_config, Config):
         start_background_catalog_refresh(resolved_config, on_refresh=harness.update_catalog_models)
-    tui_app = HarnessTuiApp(harness)
+    tui_app = HarnessTuiApp(harness, session=resolved_session)
     with suppress_stderr_logging():
         tui_app.run()
 
@@ -253,3 +268,48 @@ def _cli_overrides(args: Any) -> dict[str, Any]:
         "model": getattr(args, "model", None),
         "base_url": getattr(args, "base_url", None),
     }
+
+
+def _list_sessions_or_exit(harness: Harness) -> list[SessionSummary]:
+    try:
+        return harness.session_store.list_sessions(harness.workspace_root)
+    except (OSError, SessionStorageError) as exc:
+        logger.warning("Failed to list sessions for %s: %s", harness.workspace_root, exc)
+        write_stderr_line(
+            f"Error: Unable to list saved sessions for workspace '{harness.workspace_root}': {exc}"
+        )
+        raise SystemExit(EXIT_INVALID_ARGS) from exc
+
+
+def _load_latest_session(harness: Harness) -> Session:
+    summaries = _list_sessions_or_exit(harness)
+    if not summaries:
+        write_stderr_line(
+            f"Error: No saved session found for workspace '{harness.workspace_root}'."
+        )
+        raise SystemExit(EXIT_INVALID_ARGS)
+    return _load_session_or_exit(harness, summaries[0].id)
+
+
+def _pick_session_to_resume(harness: Harness) -> Session | None:
+    summaries = _list_sessions_or_exit(harness)
+    if not summaries:
+        write_stderr_line(
+            f"Error: No saved sessions found for workspace '{harness.workspace_root}'."
+        )
+        raise SystemExit(EXIT_INVALID_ARGS)
+    picker_app = SessionPickerApp(summaries, workspace_root=harness.workspace_root)
+    with suppress_stderr_logging():
+        selected_id = picker_app.run()
+    if selected_id is None:
+        return None
+    return _load_session_or_exit(harness, selected_id)
+
+
+def _load_session_or_exit(harness: Harness, session_id: str) -> Session:
+    try:
+        return harness.session_store.load_session(harness.workspace_root, session_id)
+    except (OSError, SessionStorageError) as exc:
+        logger.warning("Failed to load session %s: %s", session_id, exc)
+        write_stderr_line(f"Error: Unable to load saved session '{session_id}': {exc}")
+        raise SystemExit(EXIT_INVALID_ARGS) from exc

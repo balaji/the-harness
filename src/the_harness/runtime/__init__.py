@@ -65,6 +65,7 @@ from the_harness.runtime.reasoning import (
     parse_reasoning_effort,
 )
 from the_harness.runtime.retry import RetryPolicy
+from the_harness.runtime.tool_execution import classify_execution_result
 
 __all__ = [
     "CONTEXT_OVERFLOW_CAUSE",
@@ -107,6 +108,7 @@ __all__ = [
     "allowed_reasoning_efforts",
     "build_reasoning_request_kwargs",
     "clamp_reasoning_effort",
+    "classify_execution_result",
     "estimate_assistant_output_tokens",
     "estimate_message_tokens",
     "estimate_request_tokens",

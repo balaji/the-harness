@@ -36,6 +36,7 @@ BUILTIN_SLASH_COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(name="help", description="Show slash commands, skills, and keybindings"),
     SlashCommand(name="model", description="List, filter, or switch the active model"),
     SlashCommand(name="reasoning", description="Choose or set reasoning effort"),
+    SlashCommand(name="resume", description="Resume a saved session for this workspace"),
     SlashCommand(name="undo", description="Undo file edits and creations from the last turn"),
 )
 

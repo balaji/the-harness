@@ -214,12 +214,12 @@ class ToolCard(VerticalGroup):
         else:
             self._flush_pending = True
 
-    def complete(self, event: ToolCallResult) -> None:
+    def complete(self, event: ToolCallResult, *, show_elapsed: bool = True) -> None:
         """Finalize the card with the outcome, elapsed duration, and formatted body."""
         self._stop_spinner()
         self._stop_flush_timer()
         self._live_output.clear()
-        self._elapsed_seconds = max(0.0, self._clock() - self._started_at)
+        self._elapsed_seconds = max(0.0, self._clock() - self._started_at) if show_elapsed else None
         self._result_text = event.result
         self._approval_reason = None
         self._set_state(event.status)

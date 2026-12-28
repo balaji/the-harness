@@ -121,7 +121,7 @@ def the_loop(  # noqa: PLR0913
 def run_tui(  # noqa: PLR0913
     args: Any,
     *,
-    max_turns: int = DEFAULT_MAX_TURNS,
+    max_turns: int | None = None,
     config: Config | None = None,
     lsp_tool_override: LSPTool | None = None,
     workspace_root: Path | None = None,
@@ -137,13 +137,19 @@ def run_tui(  # noqa: PLR0913
     except OSError as exc:
         write_stderr_line(f"Error: Unable to open log file '{log_file}': {exc}")
         raise SystemExit(EXIT_INVALID_ARGS) from exc
-    resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
+    raw_turns = max_turns if max_turns is not None else getattr(args, "max_turns", None)
+    try:
+        resolved_turns, _ = validate_headless_limits(raw_turns, None)
+        resolved_config = config or load_config(cli_overrides=_cli_overrides(args), dotenv=True)
+    except (HeadlessUsageError, ConfigError) as exc:
+        write_stderr_line(str(exc))
+        raise SystemExit(EXIT_INVALID_ARGS) from exc
     active_policy = _resolve_permission_policy(args, permission_policy)
     harness = Harness(
         config=resolved_config,
         workspace_root=workspace_root,
         registry=registry,
-        max_turns=max_turns,
+        max_turns=resolved_turns,
         permission_policy=active_policy,
         lsp_tool=lsp_tool_override,
     )

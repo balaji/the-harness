@@ -211,3 +211,45 @@ class TestCliDispatch:
         assert captured["ran"] is True
         harness = captured["harness"]
         assert harness.permission_policy.mode.value == "plan"  # type: ignore[attr-defined]
+
+    def test_run_tui_forwards_and_validates_max_turns(self) -> None:
+        args = _build_parser().parse_args(["--max-turns", "7"])
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness) -> None:
+                captured["harness"] = harness
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "load_config", return_value=object()),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(args)
+
+        assert captured["ran"] is True
+        assert captured["harness"].max_turns == 7  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize("bad_turns", ["0", "-2"])
+    def test_run_tui_rejects_non_positive_max_turns(
+        self,
+        bad_turns: str,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        args = _build_parser().parse_args(["--max-turns", bad_turns])
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            app.run_tui(args)
+
+        assert exc_info.value.code == 2
+        assert "--max-turns" in capsys.readouterr().err
+
+    def test_max_turns_help_mentions_tui_and_headless(self) -> None:
+        help_text = _build_parser().format_help()
+        assert "headless" in help_text
+        assert "TUI" in help_text

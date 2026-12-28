@@ -282,3 +282,19 @@ ReasoningPicker {
     background: transparent;
 }
 """
+
+CONTINUATION_PROMPT_CSS = """
+ContinuationPrompt {
+    height: auto;
+    margin: 1 0 0 0;
+    padding: 1;
+    border: round $warning;
+    background: $surface;
+}
+.continuation-header { height: auto; text-style: bold; color: $warning; }
+.continuation-message { height: auto; color: $text; margin: 0 0 1 0; }
+.continuation-options { height: auto; }
+.continuation-option { height: 1; padding: 0 1; color: $text; }
+.continuation-option.selected { background: $boost; color: $text; text-style: bold; }
+.continuation-hint { height: 1; margin: 1 0 0 0; color: $text-muted; }
+"""

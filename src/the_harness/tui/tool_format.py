@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import json
 from collections import deque
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from the_harness.runtime import redact_secrets
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 TARGET_MAX_CHARS = 80
 COLLAPSE_LINE_THRESHOLD = 6
@@ -75,11 +80,13 @@ class LiveOutputBuffer:
         *,
         max_lines: int = LIVE_OUTPUT_TAIL_LINES,
         max_chars: int = LIVE_OUTPUT_TAIL_CHARS,
+        secrets: Iterable[str] = (),
     ) -> str:
         """Return the bounded trailing preview with an ellipsis prefix when truncated."""
         text = "".join(self._chunks)
         if not text:
             return ""
+        text = redact_secrets(text, secrets)
         lines = text.splitlines()
         omitted = self._truncated or len(lines) > max_lines
         visible = lines[-max_lines:] if len(lines) > max_lines else lines

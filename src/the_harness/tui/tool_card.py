@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 from textual.containers import VerticalGroup
 from textual.widgets import Static
 
+from the_harness.runtime import redact_secrets
 from the_harness.tui.diff import (
     ParsedUnifiedDiff,
     is_created_write_result,
@@ -29,7 +30,7 @@ from the_harness.tui.tool_format import (
 from the_harness.utils.text import truncate_output
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from rich.text import Text
     from textual.app import ComposeResult
@@ -83,11 +84,16 @@ class ToolCard(VerticalGroup):
         event: ToolCallStart,
         *,
         clock: Callable[[], float] = time.monotonic,
+        secrets: Iterable[str] = (),
     ) -> None:
         self._tool_call_id = event.tool_call_id
         self._tool_name = event.name
         self._raw_arguments = event.arguments
-        self._target = extract_tool_target(event.name, event.arguments)
+        self._secrets: tuple[str, ...] = tuple(secrets)
+        self._target = redact_secrets(
+            extract_tool_target(event.name, event.arguments),
+            self._secrets,
+        )
         self._clock = clock
         self._started_at = clock()
         self._elapsed_seconds: float | None = None
@@ -283,7 +289,7 @@ class ToolCard(VerticalGroup):
         if not self._mounted or self._state != "running":
             return
         body_widget = self.query_one(".tool-card-body", Static)
-        body = self._live_output.tail_preview()
+        body = self._live_output.tail_preview(secrets=self._secrets)
         body_widget.update(body)
         body_widget.set_class(not body, "hidden")
 
@@ -343,12 +349,16 @@ class ToolCard(VerticalGroup):
 
     def _build_body(self) -> str | Text | None:
         if self._state == "running":
-            return self._live_output.tail_preview() or None
+            return self._live_output.tail_preview(secrets=self._secrets) or None
         if self._state == "awaiting_approval":
             return self._approval_reason or None
         if self._parsed_diff is not None:
             max_lines = None if self._expanded else DIFF_PREVIEW_LINES
-            return render_unified_diff(self._parsed_diff, max_lines=max_lines)
+            return render_unified_diff(
+                self._parsed_diff,
+                max_lines=max_lines,
+                secrets=self._secrets,
+            )
         if self._state == "success" and is_created_write_result(self._tool_name, self._result_text):
             return self._format_created_body()
         return self._format_text_body()
@@ -356,15 +366,18 @@ class ToolCard(VerticalGroup):
     def _format_text_body(self) -> str | None:
         if not self._result_text:
             return None
+        redacted = redact_secrets(self._result_text, self._secrets)
         if self._collapsible and not self._expanded:
-            return build_preview(self._result_text)
-        return truncate_output(self._result_text, max_chars=MAX_DISPLAY_CHARS)
+            return build_preview(redacted)
+        return truncate_output(redacted, max_chars=MAX_DISPLAY_CHARS)
 
     def _format_created_body(self) -> str:
+        header = redact_secrets(self._result_text, self._secrets)
         if self._expanded and self._created_content:
-            preview = truncate_output(self._created_content, max_chars=MAX_DISPLAY_CHARS)
-            return f"{self._result_text}\n\n{preview}"
-        return self._result_text
+            redacted = redact_secrets(self._created_content, self._secrets)
+            preview = truncate_output(redacted, max_chars=MAX_DISPLAY_CHARS)
+            return f"{header}\n\n{preview}"
+        return header
 
     def _build_toggle_label(self) -> str | None:
         if not self._collapsible:

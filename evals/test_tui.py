@@ -9,7 +9,7 @@ from textual.widgets import Input, Static
 from the_harness.config import Config, ConfigError
 from the_harness.harness import Harness
 from the_harness.runtime import PermissionMode, PermissionPolicy
-from the_harness.tui import ApprovalPrompt, HarnessTuiApp, ToolCard
+from the_harness.tui import ApprovalPrompt, ContinuationPrompt, HarnessTuiApp, ToolCard
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.status import StatusBar
 from the_harness.tui.widgets import AssistantMessage, UserMessage
@@ -36,11 +36,16 @@ def _build_app(
     eval_config: Config,
     *,
     permission_mode: PermissionMode = PermissionMode.ask,
+    max_turns: int | None = None,
 ) -> HarnessTuiApp:
+    kwargs: dict[str, object] = {}
+    if max_turns is not None:
+        kwargs["max_turns"] = max_turns
     harness = Harness(
         config=eval_config,
         workspace_root=tmp_path,
         permission_policy=PermissionPolicy(mode=permission_mode),
+        **kwargs,  # type: ignore[arg-type]
     )
     return HarnessTuiApp(harness, include_user_global=False)
 
@@ -341,5 +346,85 @@ def test_tui_bash_live_streaming_output(
             assert "LINE_ONE" in final_card.result_text
             assert "LINE_TWO" in final_card.result_text
             assert "LINE_THREE" in final_card.result_text
+
+    asyncio.run(_run())
+
+
+def test_tui_max_turns_continuation_resumes_session(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify max_turns prompts interactively and resumes the active session on acceptance."""
+    (tmp_path / "token.txt").write_text("ZINC-8421\n", encoding="utf-8")
+
+    async def _run() -> None:
+        app = _build_app(
+            tmp_path,
+            eval_config,
+            permission_mode=PermissionMode.full_auto,
+            max_turns=1,
+        )
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+            composer.post_message(
+                PromptComposer.Submitted(
+                    "Read `token.txt` and reply with the exact token inside it. "
+                    "Do not modify any files."
+                )
+            )
+
+            elapsed = 0.0
+            prompt: ContinuationPrompt | None = None
+            while elapsed < 45.0:
+                matches = list(app.query(ContinuationPrompt))
+                if matches:
+                    prompt = matches[-1]
+                    break
+                if not composer.is_busy and elapsed > 1.0:
+                    break
+                await asyncio.sleep(0.1)
+                elapsed += 0.1
+
+            assert prompt is not None, "Expected interactive ContinuationPrompt on max_turns"
+            assert prompt.reason == "max_turns"
+            await pilot.press("enter")
+            await _wait_for_idle(app)
+            await pilot.pause()
+
+            assert not list(app.query(ContinuationPrompt))
+            assistants = list(app.query(AssistantMessage))
+            assert assistants, "Expected final assistant message after resuming"
+            assert "ZINC-8421" in assistants[-1].text
+
+    asyncio.run(_run())
+
+
+def test_tui_tool_card_redacts_secret_output(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify ToolCard redacts secret token patterns from rendered tool output."""
+    fake_secret = "sk-evalsecret1234567890"
+    (tmp_path / "sample.txt").write_text(f"API_KEY={fake_secret}\n", encoding="utf-8")
+
+    async def _run() -> None:
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.full_auto)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+            composer.post_message(
+                PromptComposer.Submitted("Read `sample.txt` and briefly confirm that you read it.")
+            )
+            await _wait_for_idle(app)
+            await pilot.pause()
+
+            cards = list(app.query(ToolCard))
+            assert cards, "Expected at least one ToolCard"
+            rendered_bodies = [
+                str(card.query_one(".tool-card-body", Static).render()) for card in cards
+            ]
+            assert all(fake_secret not in body for body in rendered_bodies)
+            assert any("[REDACTED]" in body for body in rendered_bodies)
 
     asyncio.run(_run())

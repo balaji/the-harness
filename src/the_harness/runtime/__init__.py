@@ -10,6 +10,7 @@ from the_harness.runtime.context_budget import (
     prepare_request_messages,
     resolve_context_budget,
 )
+from the_harness.runtime.errors import redact_secrets
 from the_harness.runtime.events import (
     AgentEvent,
     ApprovalRequired,
@@ -98,5 +99,6 @@ __all__ = [
     "next_reasoning_effort",
     "parse_reasoning_effort",
     "prepare_request_messages",
+    "redact_secrets",
     "resolve_context_budget",
 ]

@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from rich.text import Text
+
+from the_harness.runtime import redact_secrets
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 DIFF_HEADER_STYLE = "bold yellow"
 DIFF_HUNK_STYLE = "bold cyan"
@@ -50,18 +56,20 @@ def render_unified_diff(
     *,
     max_lines: int | None = None,
     include_header: bool = True,
+    secrets: Iterable[str] = (),
 ) -> Text:
     """Render ``diff`` as a syntax-colored ``rich.text.Text`` without markup parsing."""
     rendered = Text()
+    secret_values = tuple(secrets)
     if include_header and diff.header:
-        rendered.append(diff.header, style="bold")
+        rendered.append(redact_secrets(diff.header, secret_values), style="bold")
         rendered.append("\n")
     selected = diff.diff_lines if max_lines is None else diff.diff_lines[:max_lines]
     for idx, line in enumerate(selected):
         if idx > 0:
             rendered.append("\n")
         style = _diff_line_style(line)
-        rendered.append(line, style=style)
+        rendered.append(redact_secrets(line, secret_values), style=style)
     return rendered
 
 

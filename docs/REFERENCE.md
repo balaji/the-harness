@@ -20,7 +20,7 @@ cat diff.txt | th -p "Review these changes" [options]
 | `--base-url` | Config/env | Override the OpenAI-compatible API base URL. |
 | `--permission-mode` | `ask` | Permission mode controlling tool approvals (`plan`, `ask`, `auto_edit`, `full_auto`). |
 | `--output-format` | `text` | Headless output format: `text`, `json`, or `stream-json`. |
-| `--max-turns` | `30` | Maximum number of agent turns in headless mode. |
+| `--max-turns` | `30` | Maximum number of agent turns before stopping (headless) or prompting to continue (TUI). |
 | `--max-budget-usd` | `None` | Maximum estimated USD spend in headless mode (warned and skipped for unpriced models). |
 | `-v`, `--verbose` | `False` | Enable `INFO` logs on stderr and verbose headless progress output. |
 | `--debug` | `False` | Enable `DEBUG` logs (overrides `--verbose`); third-party loggers stay quiet. |

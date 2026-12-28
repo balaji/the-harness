@@ -26,10 +26,11 @@ from the_harness.tui.widgets import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from the_harness.session import Session
+    from the_harness.tui.continuation import ContinuationReason
     from the_harness.tui.status import StatusBar
     from the_harness.tui.widgets import TranscriptView
 
@@ -46,15 +47,24 @@ class TranscriptEventController:
         get_session: Callable[[], Session | None],
         get_transcript: Callable[[], TranscriptView],
         get_status_bar: Callable[[], StatusBar],
+        get_secrets: Callable[[], Iterable[str]] = tuple,
     ) -> None:
         self._workspace_root = workspace_root
         self._get_session = get_session
         self._get_transcript = get_transcript
         self._get_status_bar = get_status_bar
+        self._get_secrets = get_secrets
         self._active_assistant: AssistantMessage | None = None
         self._tool_cards: dict[str, ToolCard] = {}
         self._pending_tool_args: dict[str, str] = {}
         self._session_created_files: dict[Path, None] = {}
+        self._pending_continuation: ContinuationReason | None = None
+
+    def consume_pending_continuation(self) -> ContinuationReason | None:
+        """Return and clear any pending continuation reason from the finished stream."""
+        reason = self._pending_continuation
+        self._pending_continuation = None
+        return reason
 
     @property
     def created_files(self) -> tuple[Path, ...]:
@@ -76,6 +86,7 @@ class TranscriptEventController:
         self._tool_cards.clear()
         self._pending_tool_args.clear()
         self._session_created_files.clear()
+        self._pending_continuation = None
 
     async def handle_event(self, event: AgentEvent) -> None:
         """Route a single runtime ``AgentEvent`` to its transcript or status handler."""
@@ -131,7 +142,11 @@ class TranscriptEventController:
         event: TurnStart | TurnComplete,
     ) -> None:
         await self.finalize_assistant()
-        if isinstance(event, TurnComplete) and event.truncated:
+        if isinstance(event, TurnStart):
+            self._pending_continuation = None
+            return
+        if event.truncated:
+            self._pending_continuation = "truncated"
             await transcript.mount(TranscriptNotice(TRUNCATED_NOTICE, classes="notice-warning"))
             transcript.follow_if_enabled()
 
@@ -155,7 +170,7 @@ class TranscriptEventController:
         await self.finalize_assistant()
         if event.name == "Write":
             self._pending_tool_args[event.tool_call_id] = event.arguments
-        card = ToolCard(event)
+        card = ToolCard(event, secrets=self._get_secrets())
         self._tool_cards[event.tool_call_id] = card
         await transcript.mount(card)
         transcript.follow_if_enabled()
@@ -205,7 +220,7 @@ class TranscriptEventController:
                 name=event.name,
                 arguments="",
             )
-            card = ToolCard(fallback_start)
+            card = ToolCard(fallback_start, secrets=self._get_secrets())
             await transcript.mount(card)
         card.complete(event)
         transcript.follow_if_enabled()
@@ -216,6 +231,11 @@ class TranscriptEventController:
         event: TurnError,
     ) -> None:
         await self.finalize_assistant()
+        if event.cause == "max_turns":
+            self._pending_continuation = "max_turns"
+            await transcript.mount(TranscriptNotice(event.message, classes="notice-warning"))
+            transcript.follow_if_enabled()
+            return
         await transcript.mount(TranscriptNotice(format_turn_error(event), classes="notice-error"))
         transcript.follow_if_enabled()
 

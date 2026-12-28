@@ -348,11 +348,23 @@ class TestNonRetryableErrorsAndRedaction:
         assert "Traceback" not in error.message
 
     def test_redact_secrets_handles_common_formats(self) -> None:
-        raw = "api_key=customval123 AIzaSyAbCdEfGhIjKlMnOpQrStUv sk-1234567890"
+        raw = (
+            "api_key=customval123 AIzaSyAbCdEfGhIjKlMnOpQrStUv sk-1234567890 "
+            "ghp_abcdefghijklmnopqrstuvwxyz123456 AKIAIOSFODNN7EXAMPLE "
+            "xoxb-1234567890-abcdefghij secret=mysecretvalue password=mypassword1"
+        )
         cleaned = redact_secrets(raw, secrets=("customval123",))
-        assert "customval123" not in cleaned
-        assert "AIzaSyAbCdEfGhIjKlMnOpQrStUv" not in cleaned
-        assert "sk-1234567890" not in cleaned
+        for leaked in (
+            "customval123",
+            "AIzaSyAbCdEfGhIjKlMnOpQrStUv",
+            "sk-1234567890",
+            "ghp_abcdefghijklmnopqrstuvwxyz123456",
+            "AKIAIOSFODNN7EXAMPLE",
+            "xoxb-1234567890-abcdefghij",
+            "mysecretvalue",
+            "mypassword1",
+        ):
+            assert leaked not in cleaned
         assert "[REDACTED]" in cleaned
 
 

@@ -32,6 +32,12 @@ from the_harness.tui.approval_preview import build_approval_preview
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
 from the_harness.tui.composer import PromptComposer, PromptInput
+from the_harness.tui.session_diff import (
+    SessionDiffView,
+    collect_session_diff,
+    extract_created_write_path,
+    format_session_diff_notice,
+)
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
 from the_harness.tui.tool_card import ToolCard
@@ -92,6 +98,8 @@ class HarnessTuiApp(App[None]):
         self._clock = clock
         self._active_assistant: AssistantMessage | None = None
         self._tool_cards: dict[str, ToolCard] = {}
+        self._pending_tool_args: dict[str, str] = {}
+        self._session_created_files: dict[Path, None] = {}
         self._approval_lock = asyncio.Lock()
         self._active_approval: ApprovalPrompt | None = None
         self._previous_approval_callback: ApprovalCallback | None = None
@@ -201,6 +209,8 @@ class HarnessTuiApp(App[None]):
             command, args = parsed
             if command == "clear":
                 self._run_clear()
+            elif command == "diff":
+                self._run_diff()
             else:
                 await self._apply_builtin_command(command, args)
             return
@@ -210,6 +220,11 @@ class HarnessTuiApp(App[None]):
     def session(self) -> Session | None:
         """Return the active conversation session, once initialized."""
         return self._session
+
+    @property
+    def session_created_files(self) -> tuple[Path, ...]:
+        """Return paths created by successful ``Write`` calls in the current session."""
+        return tuple(self._session_created_files)
 
     @property
     def status_snapshot(self) -> StatusSnapshot:
@@ -281,10 +296,32 @@ class HarnessTuiApp(App[None]):
         status_bar = self.query_one("#status-bar", StatusBar)
         await self._finalize_active_assistant()
         self._tool_cards.clear()
+        self._pending_tool_args.clear()
+        self._session_created_files.clear()
         await transcript.clear_entries()
         self._session = await asyncio.to_thread(self._create_session)
         status_bar.update_fields(context_tokens=0, estimated_cost=None)
         self._refresh_git_branch()
+        composer.focus_input()
+
+    @work(exclusive=True, group="turn")
+    async def _run_diff(self) -> None:
+        created_files = tuple(self._session_created_files)
+        report = await asyncio.to_thread(
+            collect_session_diff,
+            self._harness.workspace_root,
+            created_files,
+        )
+        if not self.is_mounted:
+            return
+        transcript = self.query_one("#transcript", TranscriptView)
+        composer = self.query_one("#composer", PromptComposer)
+        notice = format_session_diff_notice(report)
+        if notice is not None:
+            await transcript.mount(TranscriptNotice(notice[0], classes=notice[1]))
+        if report.has_changes:
+            await transcript.mount(SessionDiffView(report))
+        transcript.follow_if_enabled(force=True)
         composer.focus_input()
 
     @work(exclusive=True, group="turn")
@@ -364,6 +401,8 @@ class HarnessTuiApp(App[None]):
         event: ToolCallStart,
     ) -> None:
         await self._finalize_active_assistant()
+        if event.name == "Write":
+            self._pending_tool_args[event.tool_call_id] = event.arguments
         card = ToolCard(event)
         self._tool_cards[event.tool_call_id] = card
         await transcript.mount(card)
@@ -396,6 +435,16 @@ class HarnessTuiApp(App[None]):
         event: ToolCallResult,
     ) -> None:
         await self._finalize_active_assistant()
+        raw_args = self._pending_tool_args.pop(event.tool_call_id, "")
+        if event.status == "success":
+            created_path = extract_created_write_path(
+                event.name,
+                event.result,
+                raw_args,
+                self._harness.workspace_root,
+            )
+            if created_path is not None:
+                self._session_created_files[created_path] = None
         card = self._tool_cards.pop(event.tool_call_id, None)
         if card is None:
             fallback_start = ToolCallStart(
@@ -457,6 +506,7 @@ class HarnessTuiApp(App[None]):
                 )
             )
         self._tool_cards.clear()
+        self._pending_tool_args.clear()
         await transcript.mount(TranscriptNotice(INTERRUPTED_NOTICE, classes="notice-warning"))
         transcript.follow_if_enabled()
 

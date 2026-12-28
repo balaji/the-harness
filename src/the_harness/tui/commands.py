@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from the_harness.harness import Harness
     from the_harness.session import Session
 
-_EXACT_COMMANDS: frozenset[str] = frozenset({"/clear", "/exit"})
+_EXACT_COMMANDS: frozenset[str] = frozenset({"/clear", "/diff", "/exit"})
 _ARG_COMMANDS: frozenset[str] = frozenset({"/model", "/cost", "/reasoning"})
 
 

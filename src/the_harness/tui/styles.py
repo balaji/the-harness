@@ -98,6 +98,25 @@ Screen {
 }
 """
 
+SESSION_DIFF_CSS = """
+SessionDiffView {
+    height: auto;
+    margin: 1 0 0 0;
+    padding: 0 1;
+    border-left: thick $primary;
+    background: $surface;
+}
+.session-diff-header {
+    height: auto;
+    text-style: bold;
+    color: $text;
+}
+.session-diff-body {
+    height: auto;
+    padding: 0 0 0 1;
+}
+"""
+
 TOOL_CARD_CSS = """
 ToolCard {
     height: auto;

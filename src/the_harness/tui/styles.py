@@ -326,7 +326,7 @@ SessionPicker {
     border: round $primary;
     background: $surface;
 }
-.model-picker-header {
+.session-picker-header {
     height: 1;
     text-style: bold;
     color: $text;
@@ -338,7 +338,7 @@ SessionPicker {
     border: none;
     background: transparent;
 }
-.model-picker-hint {
+.session-picker-hint {
     height: 1;
     color: $text-muted;
 }

@@ -57,7 +57,7 @@ def format_session_label(summary: SessionSummary, *, is_active: bool = False) ->
         f"{summary.turn_count} turn" if summary.turn_count == 1 else f"{summary.turn_count} turns"
     )
     cost = format_cost(summary.estimated_cost)
-    return f"{marker} {title:<{_MAX_TITLE_CHARS}} | {updated} | {turns:<8} | {cost}"
+    return f"{marker} {title:<{_MAX_TITLE_CHARS}} | {updated} | {turns:<9} | {cost}"
 
 
 class SessionPicker(VerticalGroup):
@@ -104,10 +104,10 @@ class SessionPicker(VerticalGroup):
         """Compose header, scrollable session option list, and key hint."""
         header = f"Select session to resume ({len(self._summaries)})"
         yield Static(
-            header, id="session-picker-header", classes="model-picker-header", markup=False
+            header, id="session-picker-header", classes="session-picker-header", markup=False
         )
         yield OptionList(id="session-picker-list")
-        yield Static(_HINT_TEXT, classes="model-picker-hint", markup=False)
+        yield Static(_HINT_TEXT, classes="session-picker-hint", markup=False)
 
     def on_mount(self) -> None:
         """Populate saved session options, highlight the first/active entry, and focus."""

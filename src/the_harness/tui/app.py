@@ -286,6 +286,8 @@ class HarnessTuiApp(App[None]):
                 event.session_id,
             )
         except (OSError, SessionStorageError) as exc:
+            if not self.is_mounted:
+                return
             transcript = self.query_one("#transcript", TranscriptView)
             await transcript.mount(
                 TranscriptNotice(
@@ -295,6 +297,8 @@ class HarnessTuiApp(App[None]):
             )
             transcript.follow_if_enabled(force=True)
             composer.focus_input()
+            return
+        if not self.is_mounted:
             return
         await self._event_controller.finalize_assistant()
         self._event_controller.reset()
@@ -410,10 +414,24 @@ class HarnessTuiApp(App[None]):
 
     @work(exclusive=True, group="turn")
     async def _run_resume(self) -> None:
-        summaries = await asyncio.to_thread(
-            self._harness.session_store.list_sessions,
-            self._harness.workspace_root,
-        )
+        try:
+            summaries = await asyncio.to_thread(
+                self._harness.session_store.list_sessions,
+                self._harness.workspace_root,
+            )
+        except (OSError, SessionStorageError) as exc:
+            if not self.is_mounted:
+                return
+            transcript = self.query_one("#transcript", TranscriptView)
+            await transcript.mount(
+                TranscriptNotice(
+                    f"[error] Failed to list saved sessions: {exc}",
+                    classes="notice-error",
+                )
+            )
+            transcript.follow_if_enabled(force=True)
+            self.query_one("#composer", PromptComposer).focus_input()
+            return
         if not self.is_mounted:
             return
         if not summaries:

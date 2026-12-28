@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
     from openai.types.chat import ChatCompletionMessageParam
 
-    from the_harness.session import SessionStore
+    from the_harness.session import SessionStore, SessionSummary
     from the_harness.tools import ToolRegistry
     from the_harness.tools.lsp import LSPTool
 
@@ -270,8 +270,19 @@ def _cli_overrides(args: Any) -> dict[str, Any]:
     }
 
 
+def _list_sessions_or_exit(harness: Harness) -> list[SessionSummary]:
+    try:
+        return harness.session_store.list_sessions(harness.workspace_root)
+    except (OSError, SessionStorageError) as exc:
+        logger.warning("Failed to list sessions for %s: %s", harness.workspace_root, exc)
+        write_stderr_line(
+            f"Error: Unable to list saved sessions for workspace '{harness.workspace_root}': {exc}"
+        )
+        raise SystemExit(EXIT_INVALID_ARGS) from exc
+
+
 def _load_latest_session(harness: Harness) -> Session:
-    summaries = harness.session_store.list_sessions(harness.workspace_root)
+    summaries = _list_sessions_or_exit(harness)
     if not summaries:
         write_stderr_line(
             f"Error: No saved session found for workspace '{harness.workspace_root}'."
@@ -281,7 +292,7 @@ def _load_latest_session(harness: Harness) -> Session:
 
 
 def _pick_session_to_resume(harness: Harness) -> Session | None:
-    summaries = harness.session_store.list_sessions(harness.workspace_root)
+    summaries = _list_sessions_or_exit(harness)
     if not summaries:
         write_stderr_line(
             f"Error: No saved sessions found for workspace '{harness.workspace_root}'."

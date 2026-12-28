@@ -83,7 +83,7 @@ async def _mount_assistant_turn(
         )
         card = ToolCard(start, secrets=secrets)
         result = _build_replayed_result(tool_call.id, tool_call.name, turn, results_by_id)
-        card.complete(result)
+        card.complete(result, show_elapsed=False)
         await transcript.mount(card)
 
 

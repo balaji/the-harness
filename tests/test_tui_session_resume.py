@@ -233,6 +233,7 @@ class TestResumeHydrationAndSlashCommand:
                 assert len(cards) == 1
                 assert cards[0].tool_name == "Read"
                 assert cards[0].state == "success"
+                assert cards[0].elapsed_seconds is None
                 assert cards[0].result_text == "1 | hello world"
 
                 status_bar = app.query_one("#status-bar", StatusBar)
@@ -392,5 +393,34 @@ class TestResumeHydrationAndSlashCommand:
                 notices = list(app.query(TranscriptNotice))
                 assert len(notices) == 1
                 assert "Failed to load session" in str(notices[0].render())
+
+        asyncio.run(_run())
+
+    def test_resume_handles_list_failure_with_error_notice(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        store = SessionStore(tmp_path / "sessions")
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+
+        def _boom(_workspace: Path) -> list[SessionSummary]:
+            raise SessionStorageError("unreadable index")
+
+        async def _run() -> None:
+            app = _make_app(workspace, store)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                monkeypatch.setattr(store, "list_sessions", _boom)
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/resume"))
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+
+                assert not app.query("#session-picker")
+                notices = list(app.query(TranscriptNotice))
+                assert len(notices) == 1
+                assert "Failed to list saved sessions" in str(notices[0].render())
 
         asyncio.run(_run())

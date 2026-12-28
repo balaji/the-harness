@@ -431,6 +431,33 @@ class TestCliDispatch:
         mock_tui.assert_not_called()
         assert "No saved session" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("flag", ["-c", "-r"])
+    def test_run_tui_session_flags_error_when_list_sessions_fails(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        flag: str,
+    ) -> None:
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        store = SessionStore(tmp_path / "sessions")
+        args = _build_parser().parse_args([flag])
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(store, "list_sessions", side_effect=OSError("permission denied")),
+            patch.object(app, "HarnessTuiApp") as mock_tui,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            app.run_tui(
+                args,
+                session_store=store,
+                config=make_config(),
+                workspace_root=workspace,
+            )
+        assert exc_info.value.code == 2
+        mock_tui.assert_not_called()
+        assert "Unable to list saved sessions" in capsys.readouterr().err
+
     def test_run_tui_resume_errors_when_no_saved_sessions(
         self,
         tmp_path: Path,

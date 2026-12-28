@@ -8,13 +8,15 @@ from textual.widgets import Static
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk, make_usage
 from the_harness.tui.autocomplete import (
+    BUILTIN_SLASH_COMMANDS,
     SlashAutocomplete,
     SlashCommand,
     extract_slash_query,
     filter_slash_commands,
 )
 from the_harness.tui.composer import PromptComposer, PromptInput
-from the_harness.tui.widgets import AssistantMessage, UserMessage
+from the_harness.tui.session_diff import CLEAN_WORKSPACE_NOTICE, NOT_GIT_REPO_NOTICE
+from the_harness.tui.widgets import AssistantMessage, TranscriptNotice, UserMessage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -230,5 +232,47 @@ class TestComposerAndSessionPilot:
                 await pilot.press("enter")
                 await pilot.pause()
                 assert app.is_running is False
+
+        asyncio.run(_run())
+
+    def test_diff_command_in_autocomplete_and_dispatches_locally(self, tmp_path: Path) -> None:
+        assert "diff" in [cmd.name for cmd in BUILTIN_SLASH_COMMANDS]
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = make_app(tmp_path, client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                popup = app.query_one("#slash-autocomplete", SlashAutocomplete)
+                assert app.session is not None
+                initial_message_count = len(app.session.messages)
+
+                prompt_input.insert("/")
+                await pilot.pause()
+                assert popup.is_visible
+                assert [c.name for c in popup.matches] == ["clear", "diff", "exit"]
+
+                prompt_input.insert("di")
+                await pilot.pause()
+                assert popup.is_visible
+                assert [c.name for c in popup.matches] == ["diff"]
+
+                await pilot.press("tab")
+                await pilot.pause()
+                assert prompt_input.text == "/diff"
+                assert not popup.is_visible
+
+                await pilot.press("enter")
+                await asyncio.sleep(0.05)
+                await pilot.pause()
+                assert prompt_input.text == ""
+                assert client.requests == []
+                assert app.session is not None
+                assert len(app.session.messages) == initial_message_count
+                notices = app.query(TranscriptNotice)
+                assert len(notices) == 1
+                rendered = str(notices[0].render())
+                assert rendered in {CLEAN_WORKSPACE_NOTICE, NOT_GIT_REPO_NOTICE}
 
         asyncio.run(_run())

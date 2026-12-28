@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from contextlib import aclosing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,10 +20,14 @@ from the_harness.runtime import (
     PermissionMode,
     PermissionPolicy,
     ReasoningEffort,
+    ToolCallResult,
+    ToolCallStart,
     TurnComplete,
+    TurnError,
+    TurnUsage,
     next_reasoning_effort,
 )
-from the_harness.session import Session, session_from_raw_messages
+from the_harness.session import Session, SessionStore, session_from_raw_messages
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
@@ -42,6 +47,7 @@ SUBAGENT_SYSTEM_PROMPT = (
 
 logger = logging.getLogger(__name__)
 _DEFAULT_REGISTRY = build_default_registry()
+_PERSIST_EVENTS = (TurnUsage, ToolCallStart, ToolCallResult, TurnComplete, TurnError)
 
 
 def build_async_client(config: Config) -> AsyncOpenAI:
@@ -72,6 +78,7 @@ class Harness:
         client_factory: Callable[[Config], AsyncOpenAI] | None = None,
         reasoning_effort: ReasoningEffort = ReasoningEffort.off,
         context_safety_reserve: int | None = None,
+        session_store: SessionStore | None = None,
     ) -> None:
         self._config = config
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
@@ -91,11 +98,17 @@ class Harness:
         self._reasoning_effort = reasoning_effort
         self._known_models: set[tuple[str, str]] = set()
         self._context_safety_reserve = context_safety_reserve
+        self._session_store = session_store if session_store is not None else SessionStore()
 
     @property
     def config(self) -> Config:
         """Return the resolved runtime configuration for this harness."""
         return self._resolve_config()
+
+    @property
+    def session_store(self) -> SessionStore:
+        """Return the session store used to persist workspace sessions."""
+        return self._session_store
 
     @property
     def reasoning_effort(self) -> ReasoningEffort:
@@ -155,7 +168,9 @@ class Harness:
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
         )
-        return session_from_raw_messages(system_messages, self.workspace_root)
+        session = session_from_raw_messages(system_messages, self.workspace_root)
+        self._persist_session(session)
+        return session
 
     def subagent_messages(self, body: str) -> list[ChatCompletionMessageParam]:
         """Build the initial, isolated conversation for a forked skill subagent."""
@@ -219,8 +234,9 @@ class Harness:
             context_safety_reserve=self._context_safety_reserve,
         )
         try:
-            async for event in loop.run(session):
-                yield event
+            async with aclosing(self._stream_and_persist(loop, session)) as events:
+                async for event in events:
+                    yield event
         finally:
             if owns_client:
                 await _close_if_async(client)
@@ -350,7 +366,35 @@ class Harness:
             reasoning_effort=self._reasoning_effort,
             context_safety_reserve=self._context_safety_reserve,
         )
-        return await _drain_loop(loop, session, on_event=on_event)
+        final_content: str | None = None
+        async with aclosing(self._stream_and_persist(loop, session)) as events:
+            async for event in events:
+                if on_event is not None:
+                    on_event(event)
+                if isinstance(event, TurnComplete):
+                    final_content = event.content
+        return final_content
+
+    async def _stream_and_persist(
+        self,
+        loop: AgentLoop,
+        session: Session,
+    ) -> AsyncIterator[AgentEvent]:
+        self._persist_session(session)
+        try:
+            async with aclosing(loop.run(session)) as events:
+                async for event in events:
+                    if isinstance(event, _PERSIST_EVENTS):
+                        self._persist_session(session)
+                    yield event
+        finally:
+            self._persist_session(session)
+
+    def _persist_session(self, session: Session) -> None:
+        try:
+            self._session_store.save_session(session)
+        except OSError as exc:
+            logger.warning("Failed to persist session %s: %s", session.id, exc)
 
     def _resolve_config(self) -> Config:
         if self._config is None:

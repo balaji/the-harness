@@ -14,6 +14,7 @@ from the_harness.runtime import (
     AgentLoop,
     PermissionMode,
     PermissionPolicy,
+    ReasoningEffort,
     ToolCallResult,
     ToolCallStart,
     TurnComplete,
@@ -127,6 +128,7 @@ def run_eval(
     user_config_dir: Path | None = None,
     include_user_global: bool = False,
     permission_policy: PermissionPolicy | None = None,
+    reasoning_effort: ReasoningEffort = ReasoningEffort.off,
 ) -> EvalRun:
     """Execute ``AgentLoop`` synchronously for an eval case and capture its trace."""
     return asyncio.run(
@@ -142,6 +144,7 @@ def run_eval(
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
             permission_policy=permission_policy,
+            reasoning_effort=reasoning_effort,
         )
     )
 
@@ -159,6 +162,7 @@ async def _run_eval_async(
     user_config_dir: Path | None,
     include_user_global: bool,
     permission_policy: PermissionPolicy | None = None,
+    reasoning_effort: ReasoningEffort = ReasoningEffort.off,
 ) -> EvalRun:
     resolved_root = await asyncio.to_thread(workspace_root.resolve)
     active_registry = registry if registry is not None else build_default_registry()
@@ -185,6 +189,7 @@ async def _run_eval_async(
             subagent_runs=subagent_runs,
             permission_policy=active_policy,
             allowed_read_paths=allowed_read_paths,
+            reasoning_effort=reasoning_effort,
         )
         session = await _build_session(
             prompt=prompt,
@@ -213,6 +218,7 @@ async def _run_eval_async(
             client=client,
             max_turns=max_turns,
             permission_policy=active_policy,
+            reasoning_effort=reasoning_effort,
         )
         events = [event async for event in loop.run(session)]
 
@@ -274,6 +280,7 @@ def _make_subagent_runner(
     subagent_runs: list[SubagentTrace],
     permission_policy: PermissionPolicy | None = None,
     allowed_read_paths: set[Path] | None = None,
+    reasoning_effort: ReasoningEffort = ReasoningEffort.off,
 ) -> AsyncSubagentRunner:
     shared_policy = (
         permission_policy
@@ -299,6 +306,7 @@ def _make_subagent_runner(
             client=client,
             max_turns=max_turns,
             permission_policy=shared_policy,
+            reasoning_effort=reasoning_effort,
         )
         sub_events = [event async for event in sub_loop.run(sub_session)]
         tool_calls, final_content, _, _, error, turns = _collect_trace(sub_events)

@@ -20,6 +20,7 @@ from the_harness.runtime.events import (
 )
 from the_harness.runtime.permissions import PermissionMode, PermissionPolicy
 from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
+from the_harness.runtime.reasoning import ReasoningEffort, build_reasoning_request_kwargs
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
 from the_harness.runtime.tool_execution import ToolExecutionContext, execute_tool_call
@@ -52,6 +53,7 @@ class AgentLoop:
         max_budget_usd: float | None = None,
         retry_policy: RetryPolicy | None = None,
         permission_policy: PermissionPolicy | None = None,
+        reasoning_effort: ReasoningEffort = ReasoningEffort.off,
     ) -> None:
         self._config = config
         self._registry = registry
@@ -65,6 +67,7 @@ class AgentLoop:
             if permission_policy is not None
             else PermissionPolicy(mode=PermissionMode.ask)
         )
+        self._reasoning_effort = reasoning_effort
         self._include_usage = True
 
     @property
@@ -108,7 +111,8 @@ class AgentLoop:
 
             if accumulator.usage is not None:
                 turn_usage = attach_estimated_cost(accumulator.usage, self._resolve_model_spec())
-                session.record_usage(turn_usage)
+                model_key = f"{self._config.provider}:{self._config.model}"
+                session.record_usage(turn_usage, model_key=model_key)
                 yield TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
 
             recorded = accumulator.record_assistant_message(session)
@@ -188,6 +192,13 @@ class AgentLoop:
         }
         if self._include_usage:
             kwargs["stream_options"] = dict(_STREAM_OPTIONS)
+        kwargs.update(
+            build_reasoning_request_kwargs(
+                self._config,
+                self._reasoning_effort,
+                self._resolve_model_spec(),
+            )
+        )
         try:
             return await self._client.chat.completions.create(**kwargs)
         except APIError as exc:

@@ -4,12 +4,13 @@ import asyncio
 import inspect
 import logging
 from contextlib import aclosing
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from openai import AsyncOpenAI
 
-from the_harness.config import Config, load_config, switch_config_model
+from the_harness.config import Config, ModelSpec, load_config, switch_config_model
 from the_harness.lsp.lsp_client import LSPClient
 from the_harness.prompt import build_system_prompt, format_skills_section
 from the_harness.prompt.parser import slash_commands_in_prompt
@@ -33,7 +34,7 @@ from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Mapping
 
     from openai.types.chat import ChatCompletionMessageParam
 
@@ -121,6 +122,12 @@ class Harness:
         config = self._resolve_config()
         self._known_models.add((config.provider, config.model))
         return frozenset(self._known_models)
+
+    def update_catalog_models(self, catalog_models: Mapping[str, ModelSpec]) -> None:
+        """Merge refreshed catalog model metadata into the active config snapshot."""
+        if not catalog_models or not isinstance(self._config, Config):
+            return
+        self._config = replace(self._config, models={**self._config.models, **catalog_models})
 
     def switch_model(self, target: str) -> Config:
         """Switch the active model (and client when connection settings change)."""

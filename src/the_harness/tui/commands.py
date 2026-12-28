@@ -3,16 +3,24 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from the_harness.config import Config, ConfigError, ConfiguredModel, list_configured_models
+from the_harness.config import (
+    Config,
+    ConfigError,
+    ConfiguredModel,
+    filter_configured_models,
+    list_configured_models,
+    resolve_model_target,
+)
 from the_harness.runtime import (
     ReasoningEffort,
     format_cost_report,
-    is_model_priced,
     parse_reasoning_effort,
 )
 from the_harness.tui.status import resolve_context_window
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from the_harness.harness import Harness
     from the_harness.session import Session
 
@@ -27,6 +35,9 @@ class SlashCommandResult:
     notice: str | None = None
     notice_class: str = "notice-info"
     status_updates: dict[str, Any] = field(default_factory=dict)
+    displayed_models: tuple[ConfiguredModel, ...] | None = None
+    open_model_picker: bool = False
+    picker_query: str = ""
 
 
 def parse_builtin_command(text: str) -> tuple[str, str] | None:
@@ -50,10 +61,11 @@ def execute_slash_command(
     *,
     harness: Harness,
     session: Session | None,
+    listed_models: Sequence[ConfiguredModel] | None = None,
 ) -> SlashCommandResult:
     """Execute ``/model``, ``/cost``, or ``/reasoning`` and return notice and status updates."""
     if command == "model":
-        return _handle_model_command(args, harness=harness)
+        return _handle_model_command(args, harness=harness, listed_models=listed_models)
     if command == "cost":
         return _handle_cost_command(args, harness=harness, session=session)
     if command == "reasoning":
@@ -63,19 +75,103 @@ def execute_slash_command(
     )
 
 
-def _handle_model_command(args: str, *, harness: Harness) -> SlashCommandResult:
+def _handle_model_command(
+    args: str,
+    *,
+    harness: Harness,
+    listed_models: Sequence[ConfiguredModel] | None,
+) -> SlashCommandResult:
+    all_models = list_configured_models(harness.config, extra_models=harness.known_models)
     if not args:
-        models = list_configured_models(harness.config, extra_models=harness.known_models)
-        return SlashCommandResult(notice=_format_model_list(models), notice_class="notice-info")
+        return _model_picker_result(all_models, query="")
+    if any(ch.isspace() for ch in args) or args.startswith(":"):
+        matches = filter_configured_models(all_models, args)
+        if not matches:
+            return SlashCommandResult(
+                notice=(
+                    f"No models matching '{args}'. Switch directly with /model <provider>:<id>."
+                ),
+                notice_class="notice-info",
+            )
+        return _model_picker_result(all_models, query=args)
+    if args.isdigit() and listed_models:
+        return _switch_by_index(args, listed_models, harness=harness)
+    return _resolve_or_filter_model(
+        args,
+        all_models,
+        harness=harness,
+        listed_models=listed_models,
+    )
+
+
+def _switch_by_index(
+    raw_index: str,
+    listed_models: Sequence[ConfiguredModel],
+    *,
+    harness: Harness,
+) -> SlashCommandResult:
+    index = int(raw_index)
+    if not (1 <= index <= len(listed_models)):
+        return SlashCommandResult(
+            notice=(
+                f"[error] Model index '{raw_index}' out of range (1-{len(listed_models)}). "
+                "Run /model to browse available models."
+            ),
+            notice_class="notice-error",
+        )
+    return _switch_to_target(listed_models[index - 1].qualified_id, harness=harness)
+
+
+def _resolve_or_filter_model(
+    args: str,
+    all_models: list[ConfiguredModel],
+    *,
+    harness: Harness,
+    listed_models: Sequence[ConfiguredModel] | None,
+) -> SlashCommandResult:
     try:
-        new_config = harness.switch_model(args)
+        provider, model_id = resolve_model_target(
+            harness.config,
+            args,
+            extra_models=harness.known_models,
+            listed_models=listed_models,
+        )
+    except ConfigError as exc:
+        if (
+            ":" not in args
+            and not args.isdigit()
+            and "Ambiguous model" not in str(exc)
+            and filter_configured_models(all_models, args)
+        ):
+            return _model_picker_result(all_models, query=args)
+        return SlashCommandResult(notice=f"[error] {exc}", notice_class="notice-error")
+    return _switch_to_target(f"{provider}:{model_id}", harness=harness)
+
+
+def _model_picker_result(
+    all_models: list[ConfiguredModel],
+    *,
+    query: str,
+) -> SlashCommandResult:
+    return SlashCommandResult(
+        displayed_models=tuple(all_models),
+        open_model_picker=True,
+        picker_query=query,
+    )
+
+
+def _switch_to_target(target: str, *, harness: Harness) -> SlashCommandResult:
+    try:
+        new_config = harness.switch_model(target)
     except ConfigError as exc:
         return SlashCommandResult(notice=f"[error] {exc}", notice_class="notice-error")
-
     context_window = resolve_context_window(new_config)
+    spec = new_config.active_model_spec()
     lines = [f"Switched model to {new_config.provider}/{new_config.model}"]
     if context_window is not None:
         lines[0] += f" (ctx: {context_window:,})"
+    elif spec.is_fallback:
+        lines[0] += " (unlisted; fallback metadata)"
     warning = _unsupported_reasoning_note(new_config, harness.reasoning_effort)
     if warning is not None:
         lines.append(warning)
@@ -87,6 +183,7 @@ def _handle_model_command(args: str, *, harness: Harness) -> SlashCommandResult:
             "provider": new_config.provider,
             "context_window": context_window,
         },
+        displayed_models=None,
     )
 
 
@@ -123,26 +220,6 @@ def _handle_reasoning_command(args: str, *, harness: Harness) -> SlashCommandRes
         notice_class="notice-info",
         status_updates={"reasoning_effort": effort},
     )
-
-
-def _format_model_list(models: list[ConfiguredModel]) -> str:
-    if not models:
-        return "No configured models found."
-    lines = ["Configured models:"]
-    for idx, item in enumerate(models, start=1):
-        marker = "*" if item.is_active else " "
-        meta: list[str] = []
-        if item.spec is not None and item.spec.context_window > 0:
-            meta.append(f"ctx={item.spec.context_window:,}")
-        meta.append("priced" if is_model_priced(item.spec) else "unpriced")
-        if item.spec is not None and item.spec.supports_reasoning:
-            meta.append("reasoning")
-        if item.is_default:
-            meta.append("default")
-        details = ", ".join(meta)
-        lines.append(f"  {marker} {idx}. {item.display_name} ({details})")
-    lines.append("Switch with /model <id>, /model <provider>:<id>, or /model <#>.")
-    return "\n".join(lines)
 
 
 def _unsupported_reasoning_note(config: Config, effort: ReasoningEffort) -> str | None:

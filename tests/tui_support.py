@@ -17,6 +17,21 @@ if TYPE_CHECKING:
     from the_harness.config import Config
 
 
+_DEFAULT_TEST_MODELS: dict[str, ModelSpec] = {
+    "openrouter:anthropic/claude-haiku-4.5": ModelSpec(
+        id="anthropic/claude-haiku-4.5",
+        provider="openrouter",
+        context_window=200_000,
+        input_cost_per_million=1.0,
+        output_cost_per_million=5.0,
+        cache_read_cost_per_million=0.1,
+        supports_tools=True,
+        supports_vision=True,
+        supports_reasoning=True,
+    ),
+}
+
+
 def make_config(
     *,
     provider: str = "openrouter",
@@ -30,9 +45,7 @@ def make_config(
         user_config_path=Path("/nonexistent/user.toml"),
         project_config_path=Path("/nonexistent/project.toml"),
     )
-    if models is not None:
-        return replace(base, models=models)
-    return base
+    return replace(base, models=dict(_DEFAULT_TEST_MODELS) if models is None else models)
 
 
 def make_chunk(

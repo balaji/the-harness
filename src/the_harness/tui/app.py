@@ -32,6 +32,7 @@ from the_harness.tui.approval_preview import build_approval_preview
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
 from the_harness.tui.composer import PromptComposer, PromptInput
+from the_harness.tui.model_picker import ModelPicker
 from the_harness.tui.session_diff import (
     SessionDiffView,
     collect_session_diff,
@@ -60,6 +61,7 @@ if TYPE_CHECKING:
     from textual.timer import Timer
     from textual.worker import Worker
 
+    from the_harness.config import ConfiguredModel
     from the_harness.harness import Harness
     from the_harness.runtime import ApprovalCallback, ApprovalRequest
     from the_harness.session import Session
@@ -102,10 +104,12 @@ class HarnessTuiApp(App[None]):
         self._session_created_files: dict[Path, None] = {}
         self._approval_lock = asyncio.Lock()
         self._active_approval: ApprovalPrompt | None = None
+        self._active_model_picker: ModelPicker | None = None
         self._previous_approval_callback: ApprovalCallback | None = None
         self._turn_worker: Worker[None] | None = None
         self._last_ctrl_c_at: float | None = None
         self._exit_hint_timer: Timer | None = None
+        self._last_listed_models: tuple[ConfiguredModel, ...] | None = None
         self._logging_stack = ExitStack()
         self._initial_snapshot = self._build_initial_snapshot()
 
@@ -137,10 +141,14 @@ class HarnessTuiApp(App[None]):
         self._logging_stack.close()
 
     def action_cancel_active(self) -> None:
-        """Deny an open approval prompt, close autocomplete, or cancel the active turn."""
+        """Deny an open approval prompt, dismiss model picker/autocomplete, or cancel turn."""
         if self._active_approval is not None:
             self._reset_exit_prompt()
             self._active_approval.cancel()
+            return
+        if self._active_model_picker is not None:
+            self._reset_exit_prompt()
+            self._active_model_picker.cancel()
             return
         composer = self.query_one("#composer", PromptComposer)
         if composer.is_autocomplete_visible:
@@ -150,10 +158,14 @@ class HarnessTuiApp(App[None]):
             self._reset_exit_prompt()
 
     def action_handle_ctrl_c(self) -> None:
-        """Deny approval, cancel the active turn, or confirm exit on double Ctrl+C."""
+        """Deny approval, dismiss model picker, cancel turn, or confirm exit on double Ctrl+C."""
         if self._active_approval is not None:
             self._reset_exit_prompt()
             self._active_approval.cancel()
+            return
+        if self._active_model_picker is not None:
+            self._reset_exit_prompt()
+            self._active_model_picker.cancel()
             return
         if self._cancel_active_turn():
             self._reset_exit_prompt()
@@ -170,7 +182,7 @@ class HarnessTuiApp(App[None]):
 
     def action_cycle_permission_mode(self) -> None:
         """Cycle ``PermissionPolicy.mode`` across all four modes unless approving."""
-        if self._active_approval is not None:
+        if self._active_approval is not None or self._active_model_picker is not None:
             return
         policy = self._harness.permission_policy
         new_mode = next_permission_mode(policy.mode)
@@ -179,7 +191,7 @@ class HarnessTuiApp(App[None]):
 
     def action_cycle_reasoning_effort(self) -> None:
         """Cycle reasoning effort across ``off``, ``low``, ``medium``, and ``high``."""
-        if self._active_approval is not None:
+        if self._active_approval is not None or self._active_model_picker is not None:
             return
         effort = self._harness.cycle_reasoning_effort()
         self.query_one("#status-bar", StatusBar).update_fields(reasoning_effort=effort)
@@ -231,6 +243,18 @@ class HarnessTuiApp(App[None]):
         """Return the current snapshot displayed in the status bar."""
         return self.query_one("#status-bar", StatusBar).snapshot
 
+    async def on_model_picker_selected(self, event: ModelPicker.Selected) -> None:
+        """Apply the model selected from the interactive picker and refocus composer."""
+        event.stop()
+        await self._close_model_picker()
+        await self._apply_builtin_command("model", event.target)
+
+    async def on_model_picker_cancelled(self, event: ModelPicker.Cancelled) -> None:
+        """Dismiss the interactive model picker and return focus to the composer."""
+        event.stop()
+        await self._close_model_picker()
+        self.query_one("#composer", PromptComposer).focus_input()
+
     def _build_initial_snapshot(self) -> StatusSnapshot:
         config = self._harness.config
         return StatusSnapshot(
@@ -251,7 +275,13 @@ class HarnessTuiApp(App[None]):
             args,
             harness=self._harness,
             session=self._session,
+            listed_models=self._last_listed_models,
         )
+        if command == "model":
+            self._last_listed_models = result.displayed_models
+        if result.open_model_picker and result.displayed_models is not None:
+            await self._open_model_picker(result.displayed_models, result.picker_query)
+            return
         if result.status_updates:
             self.query_one("#status-bar", StatusBar).update_fields(**result.status_updates)
         if result.notice is not None:
@@ -259,6 +289,24 @@ class HarnessTuiApp(App[None]):
             await transcript.mount(TranscriptNotice(result.notice, classes=result.notice_class))
             transcript.follow_if_enabled(force=True)
         self.query_one("#composer", PromptComposer).focus_input()
+
+    async def _open_model_picker(
+        self,
+        models: tuple[ConfiguredModel, ...],
+        query: str,
+    ) -> None:
+        await self._close_model_picker()
+        picker = ModelPicker(models, initial_query=query, id="model-picker")
+        self._active_model_picker = picker
+        composer = self.query_one("#composer", PromptComposer)
+        await self.mount(picker, before=composer)
+
+    async def _close_model_picker(self) -> None:
+        if self._active_model_picker is not None:
+            picker = self._active_model_picker
+            self._active_model_picker = None
+            if picker.is_mounted:
+                await picker.remove()
 
     async def _request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
         async with self._approval_lock:

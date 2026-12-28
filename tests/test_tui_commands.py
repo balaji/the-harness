@@ -4,6 +4,8 @@ import asyncio
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from textual.widgets import Input
+
 from tests.tui_support import FakeStreamClient, make_chunk, make_config, make_usage
 from the_harness.config import Config, ModelSpec
 from the_harness.harness import Harness
@@ -14,7 +16,7 @@ from the_harness.runtime import (
     ReasoningEffort,
 )
 from the_harness.tools import ToolRegistry
-from the_harness.tui import HarnessTuiApp
+from the_harness.tui import HarnessTuiApp, ModelPicker
 from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS
 from the_harness.tui.composer import PromptComposer
 from the_harness.tui.status import StatusBar
@@ -85,7 +87,68 @@ class TestBuiltinSlashCommands:
         names = {cmd.name for cmd in BUILTIN_SLASH_COMMANDS}
         assert {"clear", "cost", "exit", "model", "reasoning"} <= names
 
-    def test_model_list_and_invalid_target_do_not_call_api(self, tmp_path: Path) -> None:
+    def test_model_picker_opens_navigates_filters_and_cancels(self, tmp_path: Path) -> None:
+        base = _rich_config()
+        many_models = dict(base.models)
+        for idx in range(30):
+            model_id = f"acme/model-{idx:02d}"
+            many_models[f"openrouter:{model_id}"] = ModelSpec(
+                id=model_id,
+                provider="openrouter",
+                context_window=128_000,
+                input_cost_per_million=1.0,
+                output_cost_per_million=2.0,
+            )
+        cfg = replace(base, models=many_models)
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, client_factory=lambda _cfg: client, config=cfg)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+
+                composer.post_message(PromptComposer.Submitted("/model"))
+                await pilot.pause()
+                picker = app.query_one("#model-picker", ModelPicker)
+                # All enabled-provider models are navigable (no static 25-row truncation).
+                assert len(picker.visible_models) == len(many_models) + 2
+                ids = {item.qualified_id for item in picker.visible_models}
+                assert "openrouter:nvidia/nemotron-3.5-super-vl:free" in ids
+                assert "openai:gpt-4o" in ids
+                assert "openai:gpt-6-luna" in ids
+                assert all(not item.startswith(("google:", "ollama:")) for item in ids)
+
+                await pilot.press("down")
+                await pilot.pause()
+                assert picker.highlighted_model == picker.visible_models[1]
+                await pilot.press("pagedown")
+                await pilot.pause()
+                await pilot.press("up")
+                await pilot.pause()
+                await pilot.press("escape")
+                await pilot.pause()
+                assert list(app.query(ModelPicker)) == []
+                assert app.status_snapshot.model == "anthropic/claude-haiku-4.5"
+
+                composer.post_message(PromptComposer.Submitted("/model"))
+                await pilot.pause()
+                picker = app.query_one("#model-picker", ModelPicker)
+                picker.query_one("#model-picker-filter", Input).value = "model-07"
+                await pilot.pause()
+                assert [m.qualified_id for m in picker.visible_models] == [
+                    "openrouter:acme/model-07"
+                ]
+                await pilot.press("enter")
+                await pilot.pause()
+                assert list(app.query(ModelPicker)) == []
+                assert app.status_snapshot.provider == "openrouter"
+                assert app.status_snapshot.model == "acme/model-07"
+
+        asyncio.run(_run())
+        assert client.requests == []
+
+    def test_model_prefilter_direct_switch_and_invalid_target(self, tmp_path: Path) -> None:
         client = FakeStreamClient([])
 
         async def _run() -> None:
@@ -94,21 +157,68 @@ class TestBuiltinSlashCommands:
                 await pilot.pause()
                 composer = app.query_one("#composer", PromptComposer)
 
-                composer.post_message(PromptComposer.Submitted("/model"))
+                composer.post_message(PromptComposer.Submitted("/model :free"))
                 await pilot.pause()
-                assert client.requests == []
-                list_notice = str(list(app.query(TranscriptNotice))[-1].render())
-                assert "Configured models:" in list_notice
-                assert "openrouter/nvidia/nemotron-3.5-super-vl:free" in list_notice
-                assert "openai/gpt-4o" in list_notice
+                picker = app.query_one("#model-picker", ModelPicker)
+                assert [m.qualified_id for m in picker.visible_models] == [
+                    "openrouter:nvidia/nemotron-3.5-super-vl:free"
+                ]
+                await pilot.press("enter")
+                await pilot.pause()
+                assert app.status_snapshot.model == "nvidia/nemotron-3.5-super-vl:free"
+
+                composer.post_message(PromptComposer.Submitted("/model gpt-4o"))
+                await pilot.pause()
+                assert list(app.query(ModelPicker)) == []
+                assert app.status_snapshot.provider == "openai"
+                assert app.status_snapshot.model == "gpt-4o"
+
+                composer.post_message(PromptComposer.Submitted("/model openai:custom-preview"))
+                await pilot.pause()
+                unlisted_notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "unlisted; fallback metadata" in unlisted_notice
+                assert app.status_snapshot.provider == "openai"
+                assert app.status_snapshot.model == "custom-preview"
+                assert app.status_snapshot.context_window is None
 
                 composer.post_message(PromptComposer.Submitted("/model bogus:missing"))
                 await pilot.pause()
-                assert app.status_snapshot.model == "anthropic/claude-haiku-4.5"
+                assert list(app.query(ModelPicker)) == []
+                assert app.status_snapshot.model == "custom-preview"
                 assert "Unknown provider" in str(list(app.query(TranscriptNotice))[-1].render())
-                assert client.requests == []
 
         asyncio.run(_run())
+        assert client.requests == []
+
+    def test_model_allowlist_narrows_model_picker_options(self, tmp_path: Path) -> None:
+        base = _rich_config()
+        providers = dict(base.providers)
+        providers["openai"] = replace(providers["openai"], models=("gpt-4o",))
+        cfg = replace(
+            base,
+            providers=providers,
+            models={
+                **base.models,
+                "openai:hidden-model": ModelSpec(id="hidden-model", provider="openai"),
+            },
+        )
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, client_factory=lambda _cfg: client, config=cfg)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+
+                composer.post_message(PromptComposer.Submitted("/model"))
+                await pilot.pause()
+                picker = app.query_one("#model-picker", ModelPicker)
+                ids = {m.qualified_id for m in picker.visible_models}
+                assert "openai:gpt-4o" in ids
+                assert "openai:hidden-model" not in ids
+
+        asyncio.run(_run())
+        assert client.requests == []
 
     def test_model_switch_rebind_preserves_history_and_reports_multimodel_cost(
         self, tmp_path: Path

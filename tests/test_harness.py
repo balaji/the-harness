@@ -1,22 +1,40 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from the_harness import harness as harness_module
-from the_harness.config import load_config
+from the_harness.config import ModelSpec, load_config
 from the_harness.harness import Harness
 from the_harness.runtime import AgentEvent, TurnComplete
 from the_harness.session import SessionStore, session_from_raw_messages
 
 
 def _config():
-    return load_config(
+    base = load_config(
         env={"OPENROUTER_API_KEY": "test-key"},
         user_config_path=Path("/nonexistent/user.toml"),
         project_config_path=Path("/nonexistent/project.toml"),
+        cli_overrides={"model": "anthropic/claude-haiku-4.5"},
+    )
+    return replace(
+        base,
+        models={
+            "openrouter:anthropic/claude-haiku-4.5": ModelSpec(
+                id="anthropic/claude-haiku-4.5",
+                provider="openrouter",
+                context_window=200_000,
+                input_cost_per_million=1.0,
+                output_cost_per_million=5.0,
+                cache_read_cost_per_million=0.1,
+                supports_tools=True,
+                supports_vision=True,
+                supports_reasoning=True,
+            ),
+        },
     )
 
 

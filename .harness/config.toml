@@ -1,32 +1,14 @@
-provider = "gemini"
+provider = "google"
 request_timeout_seconds = 120
 
 [providers.openrouter]
 base_url = "https://openrouter.ai/api/v1"
-default_model = "nvidia/nemotron-3.5-super-vl:free"
+default_model = "deepseek/deepseek-v4.1-flash-1214"
 api_key_env = "OPENROUTER_API_KEY"
 requires_api_key = true
 
-[providers.gemini]
+[providers.google]
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 default_model = "gemini-helium"
 api_key_env = "GEMINI_API_KEY"
 requires_api_key = true
-
-[models."openrouter:nvidia/nemotron-3.5-super-vl:free"]
-context_window = 1000000
-input_cost_per_million = 0.0
-output_cost_per_million = 0.0
-cache_read_cost_per_million = 0.0
-supports_tools = true
-supports_vision = true
-supports_reasoning = true
-
-[models."gemini:gemini-helium"]
-context_window = 1048576
-input_cost_per_million = 1.5
-output_cost_per_million = 7.5
-cache_read_cost_per_million = 0.075
-supports_tools = true
-supports_vision = true
-supports_reasoning = true

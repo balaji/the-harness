@@ -35,5 +35,5 @@ def _isolate_catalog_cache(
     )
     monkeypatch.setattr(
         "the_harness.app.start_background_catalog_refresh",
-        lambda _config: None,
+        lambda _config, **_kwargs: None,
     )

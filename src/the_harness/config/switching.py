@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from the_harness.config.models import Config, ConfigError, ModelSpec
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
 
 @dataclass(frozen=True)
@@ -35,21 +35,9 @@ def list_configured_models(
     *,
     extra_models: Iterable[tuple[str, str]] = (),
 ) -> list[ConfiguredModel]:
-    """Return sorted unique configured models across providers, specs, and active/extra entries."""
-    entries: dict[tuple[str, str], ModelSpec | None] = {}
-    for key, spec in config.models.items():
-        if key in config.catalog_only_keys:
-            continue
-        if spec.provider in config.providers:
-            entries[(spec.provider, spec.id)] = spec
-    for name, profile in config.providers.items():
-        pair = (name, profile.default_model)
-        if pair not in entries:
-            entries[pair] = _lookup_spec(config, pair[0], pair[1])
-    for pair in ((config.provider, config.model), *extra_models):
-        if pair[0] in config.providers and pair not in entries:
-            entries[pair] = _lookup_spec(config, pair[0], pair[1])
-    return [
+    """Return sorted unique models across configured providers, catalog entries, and extras."""
+    entries = _collect_listed_entries(config, extra_models=extra_models)
+    items = [
         ConfiguredModel(
             provider=provider,
             model_id=model_id,
@@ -57,8 +45,34 @@ def list_configured_models(
             is_active=(provider == config.provider and model_id == config.model),
             is_default=(config.providers[provider].default_model == model_id),
         )
-        for (provider, model_id), spec in sorted(entries.items())
+        for (provider, model_id), spec in entries.items()
     ]
+    items.sort(
+        key=lambda item: (
+            not item.is_active,
+            not item.is_default,
+            item.provider != config.provider,
+            item.provider,
+            item.model_id,
+        )
+    )
+    return items
+
+
+def filter_configured_models(
+    models: Sequence[ConfiguredModel],
+    query: str,
+) -> list[ConfiguredModel]:
+    """Filter ``models`` to entries containing every whitespace-separated query token."""
+    tokens = query.strip().lower().split()
+    if not tokens:
+        return list(models)
+    results: list[ConfiguredModel] = []
+    for item in models:
+        haystack = f"{item.provider} {item.qualified_id} {item.display_name}".lower()
+        if all(token in haystack for token in tokens):
+            results.append(item)
+    return results
 
 
 def resolve_model_target(
@@ -66,20 +80,25 @@ def resolve_model_target(
     target: str,
     *,
     extra_models: Iterable[tuple[str, str]] = (),
+    listed_models: Sequence[ConfiguredModel] | None = None,
 ) -> tuple[str, str]:
-    """Resolve a ``/model`` target string to a configured ``(provider, model_id)`` pair."""
+    """Resolve a ``/model`` target string to a ``(provider, model_id)`` pair."""
     cleaned = target.strip()
     if not cleaned or any(ch.isspace() for ch in cleaned):
         raise ConfigError(
             "Invalid model target. Use /model <id>, /model <provider>:<id>, or /model <#>."
         )
-    configured = list_configured_models(config, extra_models=extra_models)
-    pairs = {(item.provider, item.model_id) for item in configured}
-    if (config.provider, cleaned) in pairs:
+    listed = (
+        list(listed_models)
+        if listed_models is not None
+        else list_configured_models(config, extra_models=extra_models)
+    )
+    known_pairs = _collect_known_pairs(config, listed)
+    if (config.provider, cleaned) in known_pairs:
         return (config.provider, cleaned)
     if ":" in cleaned:
-        return _resolve_colon_target(config, cleaned, configured, pairs)
-    return _resolve_bare_target(cleaned, configured)
+        return _resolve_colon_target(config, cleaned, known_pairs)
+    return _resolve_bare_target(cleaned, listed, known_pairs)
 
 
 def switch_config_model(
@@ -87,12 +106,14 @@ def switch_config_model(
     target: str,
     *,
     extra_models: Iterable[tuple[str, str]] = (),
+    listed_models: Sequence[ConfiguredModel] | None = None,
 ) -> Config:
     """Return a new ``Config`` targeting ``target`` without mutating ``config``."""
     target_provider, target_model = resolve_model_target(
         config,
         target,
         extra_models=extra_models,
+        listed_models=listed_models,
     )
     if target_provider == config.provider:
         return replace(config, model=target_model)
@@ -107,6 +128,42 @@ def switch_config_model(
     )
 
 
+def _collect_listed_entries(
+    config: Config,
+    *,
+    extra_models: Iterable[tuple[str, str]],
+) -> dict[tuple[str, str], ModelSpec | None]:
+    entries: dict[tuple[str, str], ModelSpec | None] = {}
+    for name, profile in config.active_providers().items():
+        if profile.models:
+            for model_id in profile.models:
+                pair = (name, model_id)
+                entries.setdefault(pair, _lookup_spec(config, name, model_id))
+            continue
+        for spec in config.models.values():
+            if spec.provider == name:
+                entries[(name, spec.id)] = spec
+        default_pair = (name, profile.default_model)
+        entries.setdefault(default_pair, _lookup_spec(config, name, profile.default_model))
+    for pair in ((config.provider, config.model), *extra_models):
+        if pair[0] in config.providers and pair not in entries:
+            entries[pair] = _lookup_spec(config, pair[0], pair[1])
+    return entries
+
+
+def _collect_known_pairs(
+    config: Config,
+    listed: Sequence[ConfiguredModel],
+) -> set[tuple[str, str]]:
+    pairs = {
+        (spec.provider, spec.id)
+        for spec in config.models.values()
+        if spec.provider in config.providers
+    }
+    pairs.update((item.provider, item.model_id) for item in listed)
+    return pairs
+
+
 def _lookup_spec(config: Config, provider: str, model_id: str) -> ModelSpec | None:
     return config.get_model_spec(model_id, provider=provider)
 
@@ -114,48 +171,50 @@ def _lookup_spec(config: Config, provider: str, model_id: str) -> ModelSpec | No
 def _resolve_colon_target(
     config: Config,
     target: str,
-    configured: list[ConfiguredModel],
-    pairs: set[tuple[str, str]],
+    known_pairs: set[tuple[str, str]],
 ) -> tuple[str, str]:
     prefix, model_id = target.split(":", 1)
     if prefix in config.providers:
         if not model_id:
             raise ConfigError(f"Missing model id after provider '{prefix}:'")
-        if (prefix, model_id) in pairs:
-            return (prefix, model_id)
-        raise ConfigError(
-            f"Unknown model '{model_id}' for provider '{prefix}'. "
-            "Run /model to list configured models."
-        )
-    matched = _match_by_model_id(target, configured)
+        return (prefix, model_id)
+    matched = _match_by_model_id(target, known_pairs)
     if matched is not None:
         return matched
-    if "/" in prefix:
-        raise ConfigError(f"Unknown model '{target}'. Run /model to list configured models.")
+    if "/" in prefix or not prefix:
+        raise ConfigError(
+            f"Unknown model '{target}'. Run /model to list models or use /model <provider>:<id>."
+        )
     available = ", ".join(sorted(config.providers))
     raise ConfigError(f"Unknown provider '{prefix}'. Available providers: {available}")
 
 
-def _resolve_bare_target(target: str, configured: list[ConfiguredModel]) -> tuple[str, str]:
-    matched = _match_by_model_id(target, configured)
+def _resolve_bare_target(
+    target: str,
+    listed: Sequence[ConfiguredModel],
+    known_pairs: set[tuple[str, str]],
+) -> tuple[str, str]:
+    matched = _match_by_model_id(target, known_pairs)
     if matched is not None:
         return matched
     if target.isdigit():
         index = int(target)
-        if 1 <= index <= len(configured):
-            chosen = configured[index - 1]
+        if 1 <= index <= len(listed):
+            chosen = listed[index - 1]
             return (chosen.provider, chosen.model_id)
-    raise ConfigError(f"Unknown model '{target}'. Run /model to list configured models.")
+    raise ConfigError(
+        f"Unknown model '{target}'. Run /model to list models or use /model <provider>:<id>."
+    )
 
 
 def _match_by_model_id(
     model_id: str,
-    configured: list[ConfiguredModel],
+    known_pairs: set[tuple[str, str]],
 ) -> tuple[str, str] | None:
-    matches = [item for item in configured if item.model_id == model_id]
+    matches = sorted(pair for pair in known_pairs if pair[1] == model_id)
     if len(matches) == 1:
-        return (matches[0].provider, matches[0].model_id)
+        return matches[0]
     if len(matches) > 1:
-        options = ", ".join(item.qualified_id for item in matches)
+        options = ", ".join(f"{provider}:{mid}" for provider, mid in matches)
         raise ConfigError(f"Ambiguous model '{model_id}'. Specify provider explicitly: {options}")
     return None

@@ -137,8 +137,8 @@ flowchart TD
 2. Add it to `_EXACT_COMMANDS` or `_ARG_COMMANDS` and implement handling in `src/the_harness/tui/commands.py` (or `tui/app.py` if it manipulates TUI widgets/session state directly).
 3. Add unit tests under `tests/` and document it in `docs/REFERENCE.md`.
 
-### Add a configuration field, provider, or model option
-1. Update the dataclass in `src/the_harness/config/models.py` (and defaults in `src/the_harness/config/defaults.py` if built-in).
+### Add a configuration field or provider option
+1. Update the dataclass in `src/the_harness/config/models.py` (and defaults in `src/the_harness/config/defaults.py` if built-in). Model metadata is loaded from `models.dev` via `src/the_harness/config/models_dev_catalog.py` rather than TOML `[models]` tables (see ADR [0006](decisions/0006-models-dev-catalog-over-toml-model-registry.md)).
 2. Parse and validate it in `src/the_harness/config/toml_loader.py` and wire precedence in `src/the_harness/config/loader.py`.
 3. Add unit tests in `tests/test_config.py` and update `docs/REFERENCE.md`.
 

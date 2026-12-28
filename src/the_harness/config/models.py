@@ -39,6 +39,8 @@ class ProviderProfile:
     default_model: str
     api_key_env: str | None = None
     requires_api_key: bool = True
+    catalog_provider: str | None = None
+    models: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -55,7 +57,14 @@ class Config:
     models: dict[str, ModelSpec] = field(default_factory=dict)
     context_safety_reserve: int = DEFAULT_CONTEXT_SAFETY_RESERVE
     model_catalog_ttl_seconds: int = DEFAULT_CATALOG_TTL_SECONDS
-    catalog_only_keys: frozenset[str] = field(default_factory=frozenset)
+    enabled_providers: frozenset[str] = field(default_factory=frozenset)
+
+    def active_providers(self) -> dict[str, ProviderProfile]:
+        """Return enabled providers (or all configured presets when unrestricted)."""
+        if not self.enabled_providers:
+            return dict(self.providers)
+        allowed = self.enabled_providers | {self.provider}
+        return {name: profile for name, profile in self.providers.items() if name in allowed}
 
     def active_provider(self) -> ProviderProfile:
         """Return the active provider profile or raise ConfigError."""

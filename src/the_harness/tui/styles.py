@@ -226,3 +226,41 @@ ApprovalPrompt.sensitive .approval-header {
     color: $text-muted;
 }
 """
+
+MODEL_PICKER_CSS = """
+ModelPicker {
+    height: auto;
+    max-height: 18;
+    margin: 0 1 1 1;
+    padding: 0 1;
+    border: round $primary;
+    background: $surface;
+}
+.model-picker-header {
+    height: 1;
+    text-style: bold;
+    color: $text;
+}
+#model-picker-filter {
+    height: 1;
+    margin: 0 0 0 0;
+    border: none;
+    padding: 0;
+    background: $panel;
+}
+#model-picker-filter:focus {
+    border: none;
+    background: $panel;
+}
+#model-picker-list {
+    height: auto;
+    max-height: 12;
+    overflow-y: auto;
+    border: none;
+    background: transparent;
+}
+.model-picker-hint {
+    height: 1;
+    color: $text-muted;
+}
+"""

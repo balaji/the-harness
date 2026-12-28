@@ -67,7 +67,7 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | `/cost` | Show session token usage and estimated USD cost breakdown (including per-model totals after switches). |
 | `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
 | `/exit` | Exit `the-harness`. |
-| `/model` | List configured/known models, or switch with `/model <id>`, `/model <provider>:<id>`, or `/model <#>`. |
+| `/model` | Open the interactive filterable model picker (`/model`, `/model <query>` — `↑`/`↓`, `PgUp`/`PgDn`, live filter, `Enter` select, `Esc` cancel), or switch directly with `/model <id>`, `/model <provider>:<id>` (including unlisted models), or `/model <#>`. |
 | `/reasoning` | Cycle reasoning effort, or set explicitly with `/reasoning off\|low\|medium\|high`. |
 
 ## Built-in Tools
@@ -101,16 +101,18 @@ Raw `api_key` fields are **rejected** in TOML configs; always configure `api_key
 
 | Provider | Default Base URL | Default Model | API Key Env | Requires Key |
 | :--- | :--- | :--- | :--- | :--- |
-| `openrouter` | `https://openrouter.ai/api/v1` | `anthropic/claude-haiku-4.5` | `OPENROUTER_API_KEY` | Yes |
-| `openai` | `https://api.openai.com/v1` | `gpt-4o` | `OPENAI_API_KEY` | Yes |
-| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.5-flash` | `GEMINI_API_KEY` | Yes |
+| `openrouter` | `https://openrouter.ai/api/v1` | `deepseek/deepseek-v4.1-flash-1214` | `OPENROUTER_API_KEY` | Yes |
+| `openai` | `https://api.openai.com/v1` | `gpt-6-luna` | `OPENAI_API_KEY` | Yes |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-helium` | `GEMINI_API_KEY` | Yes |
 | `ollama` | `http://localhost:11434/v1` | `llama3.2` | `OLLAMA_API_KEY` | No |
 
-Built-in default model metadata includes `openrouter:anthropic/claude-haiku-4.5` (`context_window = 200_000`, pricing, tools, vision, and reasoning flags). Dynamic model metadata from OpenRouter's `GET /api/v1/models` endpoint is cached locally under `~/.cache/the-harness/` (refreshed in the background when using OpenRouter and the cache is missing or expired) and never blocks startup when offline. Metadata resolution precedence is: project/user TOML override > cached dynamic catalog > built-in default > conservative unpriced fallback (`context_window = 0`, `None` pricing so cost displays as unknown rather than `$0.00`).
+Built-in providers act as presets (so zero-config env usage and direct `/model <provider>:<id>` switches work without writing `config.toml`), while catalog shard fetching/loading and `/model` listing are scoped strictly to **enabled providers**: providers declared under `[providers.<name>]` in user/project `config.toml`, the active provider, or providers whose `api_key_env` is set in the environment. Built-in providers map to `models.dev` v2 catalog provider IDs (`openrouter` → `openrouter`, `openai` → `openai`, `google` → `google`, `ollama` → none/local fallback; custom `gemini` profiles also alias to `google`). Dynamic chat-model metadata from `https://models.dev/experimental/v2.0/providers/{provider}.json` is cached atomically per provider shard under `~/.cache/the-harness/models_dev_<provider>.json`, refreshed in a background daemon thread for stale/missing shards only (merging refreshed metadata into the active session), and never blocks startup or makes import-time network calls. When offline, stale cached metadata is reused; if a model is absent from the catalog (e.g., private, preview, or local Ollama models), resolution falls back to conservative unpriced defaults (`context_window = 0`, `None` pricing so cost displays as unknown rather than `$0.00`, `is_fallback = true`, reasoning effort still passed through).
 
 ### TOML Schema & Environment Variables
 
 Top-level TOML keys: `provider`, `model`, `base_url`, `request_timeout_seconds` (default `120`), `context_safety_reserve` (default `4096`), `model_catalog_ttl_seconds` (default `86400`).
+
+`[models]` TOML tables are rejected with a `ConfigError`; model metadata comes solely from the cached `models.dev` catalog (or conservative fallback). To narrow `/model` listings for providers with large catalogs, configure an optional name-only `models = [...]` string list under `[providers.<name>]`. Custom providers can also set `catalog_provider` to map onto a `models.dev` provider key.
 
 ```toml
 provider = "openrouter"
@@ -119,21 +121,18 @@ request_timeout_seconds = 120
 context_safety_reserve = 4096
 model_catalog_ttl_seconds = 86400
 
+[providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+default_model = "anthropic/claude-haiku-4.5"
+api_key_env = "OPENROUTER_API_KEY"
+models = ["anthropic/claude-haiku-4.5", "openai/gpt-4o"]
+
 [providers.custom]
 base_url = "https://example.com/v1"
 default_model = "my-model"
 api_key_env = "CUSTOM_API_KEY"
 requires_api_key = true
-
-[models."custom:my-model"]
-context_window = 128000
-input_cost_per_million = 1.0
-output_cost_per_million = 3.0
-cache_read_cost_per_million = 0.1
-supports_tools = true
-supports_vision = false
-supports_reasoning = true
-context_safety_reserve = 4096
+catalog_provider = "openai"
 ```
 
 Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.

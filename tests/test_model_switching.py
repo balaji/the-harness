@@ -11,6 +11,7 @@ from the_harness.config import (
     Config,
     ConfigError,
     ModelSpec,
+    filter_configured_models,
     list_configured_models,
     load_config,
     resolve_model_target,
@@ -32,7 +33,14 @@ def _base_config(
         cli_overrides=overrides,
     )
     default_models = {
-        **cfg.models,
+        "openrouter:anthropic/claude-haiku-4.5": ModelSpec(
+            id="anthropic/claude-haiku-4.5",
+            provider="openrouter",
+            context_window=200_000,
+            input_cost_per_million=1.0,
+            output_cost_per_million=5.0,
+            supports_reasoning=True,
+        ),
         "openrouter:nvidia/nemotron-3.5-super-vl:free": ModelSpec(
             id="nvidia/nemotron-3.5-super-vl:free",
             provider="openrouter",
@@ -49,28 +57,62 @@ def _base_config(
             output_cost_per_million=10.0,
             supports_reasoning=False,
         ),
+        "openai:gpt-4.1": ModelSpec(
+            id="gpt-4.1",
+            provider="openai",
+            context_window=1_047_576,
+            input_cost_per_million=2.0,
+            output_cost_per_million=8.0,
+            supports_reasoning=False,
+        ),
     }
     return replace(cfg, models=default_models if models is None else models)
 
 
 class TestModelListingAndResolution:
-    def test_list_configured_models_deduplicates_and_marks_active(self) -> None:
+    def test_list_configured_models_deduplicates_and_orders_active_first(self) -> None:
         cfg = _base_config()
         items = list_configured_models(
             cfg, extra_models=[("openrouter", "anthropic/claude-haiku-4.5")]
         )
         pairs = [(item.provider, item.model_id) for item in items]
-        assert pairs == sorted(set(pairs))
-        assert ("openrouter", "anthropic/claude-haiku-4.5") in pairs
+        assert len(pairs) == len(set(pairs))
+        assert items[0].is_active is True
+        assert items[0].qualified_id == "openrouter:anthropic/claude-haiku-4.5"
         assert ("openrouter", "nvidia/nemotron-3.5-super-vl:free") in pairs
         assert ("openai", "gpt-4o") in pairs
-        assert ("gemini", "gemini-2.5-flash") in pairs
-        assert ("ollama", "llama3.2") in pairs
-        active = [item for item in items if item.is_active]
-        assert len(active) == 1
-        assert active[0].qualified_id == "openrouter:anthropic/claude-haiku-4.5"
+        assert ("openai", "gpt-4.1") in pairs
+        # Unconfigured/uncredentialed built-in presets stay out of /model listing.
+        assert all(provider in {"openrouter", "openai"} for provider, _ in pairs)
 
-    def test_resolve_handles_bare_colon_model_qualified_and_index(self) -> None:
+    def test_provider_models_allowlist_narrows_listing_without_blocking_switches(self) -> None:
+        cfg = _base_config()
+        providers = dict(cfg.providers)
+        providers["openai"] = replace(
+            providers["openai"],
+            models=("gpt-4.1", "custom-preview"),
+        )
+        narrowed = replace(cfg, providers=providers)
+        listed = list_configured_models(narrowed)
+        openai_ids = {item.model_id for item in listed if item.provider == "openai"}
+        assert openai_ids == {"gpt-4.1", "custom-preview"}
+        assert "gpt-4o" not in openai_ids
+
+        # Catalog model hidden by allowlist remains switchable by bare ID or qualified ID.
+        assert resolve_model_target(narrowed, "gpt-4o") == ("openai", "gpt-4o")
+        assert resolve_model_target(narrowed, "openai:gpt-4o") == ("openai", "gpt-4o")
+
+    def test_filter_configured_models_matches_tokens_case_insensitively(self) -> None:
+        items = list_configured_models(_base_config())
+        assert filter_configured_models(items, "   ") == items
+        free_items = filter_configured_models(items, ":FREE")
+        assert [item.qualified_id for item in free_items] == [
+            "openrouter:nvidia/nemotron-3.5-super-vl:free"
+        ]
+        openai_41 = filter_configured_models(items, "openai 4.1")
+        assert [item.qualified_id for item in openai_41] == ["openai:gpt-4.1"]
+
+    def test_resolve_handles_catalog_arbitrary_colon_and_index(self) -> None:
         cfg = _base_config()
         assert resolve_model_target(cfg, "nvidia/nemotron-3.5-super-vl:free") == (
             "openrouter",
@@ -82,6 +124,10 @@ class TestModelListingAndResolution:
         )
         assert resolve_model_target(cfg, "gpt-4o") == ("openai", "gpt-4o")
         assert resolve_model_target(cfg, "openai:gpt-4o") == ("openai", "gpt-4o")
+
+        # Open-ended <provider>:<id> accepts arbitrary unlisted models on configured providers.
+        assert resolve_model_target(cfg, "openai:custom-preview") == ("openai", "custom-preview")
+        assert resolve_model_target(cfg, "ollama:qwen3:8b") == ("ollama", "qwen3:8b")
 
         # Colon model id matched on another provider when active provider changes.
         openai_cfg = switch_config_model(cfg, "openai:gpt-4o")
@@ -101,8 +147,6 @@ class TestModelListingAndResolution:
             resolve_model_target(cfg, "openai gpt-4o")
         with pytest.raises(ConfigError, match="Missing model id"):
             resolve_model_target(cfg, "openai:")
-        with pytest.raises(ConfigError, match="Unknown model 'missing' for provider 'openai'"):
-            resolve_model_target(cfg, "openai:missing")
         with pytest.raises(ConfigError, match="Unknown provider 'bogus'"):
             resolve_model_target(cfg, "bogus:gpt-4o")
         with pytest.raises(ConfigError, match="Unknown model 'org/missing:free'"):
@@ -117,9 +161,9 @@ class TestModelListingAndResolution:
         }
         amb_cfg = replace(cfg, models=ambiguous_models)
         # Switch active provider away so active-provider exact match doesn't win.
-        gemini_cfg = switch_config_model(amb_cfg, "gemini:gemini-2.5-flash")
+        google_cfg = switch_config_model(amb_cfg, "google:gemini-2.5-flash")
         with pytest.raises(ConfigError, match="Ambiguous model 'shared-model'"):
-            resolve_model_target(gemini_cfg, "shared-model")
+            resolve_model_target(google_cfg, "shared-model")
 
     def test_switch_config_model_is_immutable_and_updates_connection_only_cross_provider(
         self,
@@ -131,11 +175,12 @@ class TestModelListingAndResolution:
         assert same_provider.model == "nvidia/nemotron-3.5-super-vl:free"
         assert same_provider.base_url == "https://proxy.example.com/v1"
 
-        cross_provider = switch_config_model(same_provider, "openai:gpt-4o")
+        cross_provider = switch_config_model(same_provider, "openai:custom-unlisted")
         assert cross_provider.provider == "openai"
-        assert cross_provider.model == "gpt-4o"
+        assert cross_provider.model == "custom-unlisted"
         assert cross_provider.base_url == "https://api.openai.com/v1"
         assert cross_provider.api_key_env == "OPENAI_API_KEY"
+        assert cross_provider.active_model_spec().is_fallback is True
 
 
 class TestHarnessSwitchModel:
@@ -168,6 +213,6 @@ class TestHarnessSwitchModel:
         cfg = _base_config()
         harness = Harness(config=cfg)
         with pytest.raises(ConfigError, match="GEMINI_API_KEY"):
-            harness.switch_model("gemini:gemini-2.5-flash")
+            harness.switch_model("google:gemini-2.5-flash")
         assert harness.config.provider == "openrouter"
         assert harness.config.model == "anthropic/claude-haiku-4.5"

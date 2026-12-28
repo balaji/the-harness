@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import http.client
 import io
 import json
@@ -16,16 +17,24 @@ import pytest
 
 from the_harness.config import (
     DEFAULT_CATALOG_TTL_SECONDS,
+    DEFAULT_MODELS_DEV_PROVIDER_URL,
+    DEFAULT_PROVIDERS,
     ModelCatalogCache,
+    ModelsDevCatalogSource,
     ModelSpec,
-    OpenRouterCatalogSource,
+    ProviderProfile,
+    build_models_dev_sources,
+    catalog_source_names_for_providers,
     fallback_model_spec,
     list_configured_models,
     load_config,
-    parse_openrouter_models,
+    map_catalog_models_for_providers,
+    parse_models_dev_provider_shard,
     refresh_model_catalog,
+    resolve_catalog_provider,
     start_background_catalog_refresh,
 )
+from the_harness.harness import Harness
 from the_harness.runtime import AgentLoop, TurnUsage, is_model_priced
 from the_harness.runtime.context_budget import resolve_context_budget
 from the_harness.session import Session
@@ -56,6 +65,10 @@ class _StubSource:
 
 
 class _FakeHttpResponse(io.BytesIO):
+    def __init__(self, data: bytes, *, headers: dict[str, str] | None = None) -> None:
+        super().__init__(data)
+        self.headers = headers or {}
+
     def __enter__(self) -> Self:
         return self
 
@@ -101,100 +114,228 @@ def _spec(
     )
 
 
-class TestOpenRouterCatalogParsing:
-    def test_parses_pricing_context_and_capabilities(self) -> None:
-        payload = {
-            "data": [
-                {
-                    "id": "anthropic/claude-sonnet-4",
-                    "context_length": 200_000,
-                    "pricing": {
-                        "prompt": "0.000003",
-                        "completion": "0.000015",
-                        "input_cache_read": "0.0000003",
+class TestModelsDevV2ShardParsing:
+    def test_parses_v2_chat_models_and_skips_non_chat_types(self) -> None:
+        shard = {
+            "id": "openrouter",
+            "models": {
+                "anthropic/claude-haiku-4.5": {
+                    "id": "anthropic/claude-haiku-4.5",
+                    "type": "chat",
+                    "limit": {"context": 200_000, "output": 64_000},
+                    "cost": {
+                        "text": {
+                            "input": {"price": 1.0, "cache": {"read": 0.1}},
+                            "output": {"price": 5.0},
+                        }
                     },
-                    "architecture": {
-                        "input_modalities": ["text", "image"],
-                        "modality": "text+image->text",
+                    "capabilities": {
+                        "tools": {"supported": True},
+                        "reasoning": {"supported": True},
                     },
-                    "supported_parameters": ["tools", "reasoning"],
+                    "modalities": {"input": ["text", "image/png"], "output": ["text"]},
                 },
-                {
-                    "id": "openrouter/auto",
-                    "top_provider": {"context_length": 128_000},
-                    "pricing": {"prompt": "-1", "completion": "-1"},
-                    "architecture": {"modality": "text->text"},
-                    "supported_parameters": ["temperature"],
+                "explicit-cache-model": {
+                    "type": "chat",
+                    "status": "deprecated",
+                    "limit": {"context": 128_000.0},
+                    "cost": {
+                        "text": {
+                            "input": {"price": 2.5, "cache": {"explicit": {"read": 0.25}}},
+                            "output": {"price": 10.0},
+                        }
+                    },
+                    "capabilities": {
+                        "tools": {"supported": False},
+                        "reasoning": {"supported": False},
+                    },
+                    "modalities": {"input": ["text"]},
                 },
-                {
-                    "id": "vendor/minimal",
-                    "pricing": {"prompt": "invalid"},
+                "bad-costs-and-flags": {
+                    "type": "chat",
+                    "limit": {"context": -10},
+                    "cost": {
+                        "text": {
+                            "input": {"price": -1},
+                            "output": {"price": "bad"},
+                        }
+                    },
+                    "capabilities": {"tools": {"supported": "yes"}},
+                    "modalities": {"input": ["text", "image"]},
                 },
-                "malformed-entry",
-                {"id": "   "},
-            ]
+                "text-embedding-3": {"id": "text-embedding-3", "type": "embedding"},
+                "gpt-image-1": {"id": "gpt-image-1", "type": "image"},
+                "tts-1": {"id": "tts-1", "type": "speech"},
+                "whisper-1": {"id": "whisper-1", "type": "transcription"},
+                "bad-entry": "not-a-dict",
+                "   ": {"type": "chat"},
+            },
         }
 
-        parsed = parse_openrouter_models(payload)
+        parsed = parse_models_dev_provider_shard(shard)
 
         assert set(parsed) == {
-            "openrouter:anthropic/claude-sonnet-4",
-            "openrouter:openrouter/auto",
-            "openrouter:vendor/minimal",
+            "openrouter:anthropic/claude-haiku-4.5",
+            "openrouter:explicit-cache-model",
+            "openrouter:bad-costs-and-flags",
         }
-        sonnet = parsed["openrouter:anthropic/claude-sonnet-4"]
-        assert sonnet.context_window == 200_000
-        assert sonnet.input_cost_per_million == pytest.approx(3.0)
-        assert sonnet.output_cost_per_million == pytest.approx(15.0)
-        assert sonnet.cache_read_cost_per_million == pytest.approx(0.3)
-        assert sonnet.supports_tools is True
-        assert sonnet.supports_vision is True
-        assert sonnet.supports_reasoning is True
+        haiku = parsed["openrouter:anthropic/claude-haiku-4.5"]
+        assert haiku.context_window == 200_000
+        assert haiku.input_cost_per_million == pytest.approx(1.0)
+        assert haiku.output_cost_per_million == pytest.approx(5.0)
+        assert haiku.cache_read_cost_per_million == pytest.approx(0.1)
+        assert haiku.supports_tools is True
+        assert haiku.supports_vision is True
+        assert haiku.supports_reasoning is True
 
-        auto = parsed["openrouter:openrouter/auto"]
-        assert auto.context_window == 128_000
-        assert auto.input_cost_per_million is None
-        assert auto.output_cost_per_million is None
-        assert auto.supports_tools is False
-        assert auto.supports_vision is False
-        assert auto.supports_reasoning is False
+        # Deprecated models remain available and explicit cache.read is extracted.
+        explicit = parsed["openrouter:explicit-cache-model"]
+        assert explicit.id == "explicit-cache-model"
+        assert explicit.context_window == 128_000
+        assert explicit.cache_read_cost_per_million == pytest.approx(0.25)
+        assert explicit.supports_tools is False
+        assert explicit.supports_vision is False
+        assert explicit.supports_reasoning is False
 
-        minimal = parsed["openrouter:vendor/minimal"]
-        assert minimal.context_window == 0
-        assert minimal.input_cost_per_million is None
-        assert minimal.supports_tools is True
-        assert minimal.supports_reasoning is False
+        bad = parsed["openrouter:bad-costs-and-flags"]
+        assert bad.context_window == 0
+        assert bad.input_cost_per_million is None
+        assert bad.output_cost_per_million is None
+        assert bad.supports_tools is True
+        assert bad.supports_vision is True
+        assert bad.supports_reasoning is False
 
-    def test_openrouter_source_fetch_uses_mocked_urlopen_and_rejects_bad_scheme(self) -> None:
+        with pytest.raises(TypeError, match="JSON object"):
+            parse_models_dev_provider_shard(["not", "a", "dict"])
+
+    def test_provider_mapping_and_source_building_skips_ollama(self) -> None:
+        sources = build_models_dev_sources(DEFAULT_PROVIDERS)
+        assert [s.name for s in sources] == [
+            "models_dev_google",
+            "models_dev_openai",
+            "models_dev_openrouter",
+        ]
+        assert catalog_source_names_for_providers(DEFAULT_PROVIDERS) == (
+            "models_dev_google",
+            "models_dev_openai",
+            "models_dev_openrouter",
+        )
+        assert resolve_catalog_provider(DEFAULT_PROVIDERS["ollama"]) is None
+        assert resolve_catalog_provider(DEFAULT_PROVIDERS["google"]) == "google"
+        assert resolve_catalog_provider(DEFAULT_PROVIDERS["openai"]) == "openai"
+        gemini_alias = ProviderProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            default_model="gemini-2.5-flash",
+        )
+        assert resolve_catalog_provider(gemini_alias) == "google"
+
+        catalog_models = {
+            "google:gemini-2.5-flash": _spec("gemini-2.5-flash", provider="google"),
+            "openai:gpt-4o": _spec("gpt-4o", provider="openai"),
+            "anthropic:claude-sonnet-4": _spec("claude-sonnet-4", provider="anthropic"),
+            "custom-direct:private-1": _spec("private-1", provider="custom-direct"),
+        }
+        providers = {
+            "google": DEFAULT_PROVIDERS["google"],
+            "gemini": gemini_alias,
+            "openai": DEFAULT_PROVIDERS["openai"],
+            "corp-openai": ProviderProfile(
+                name="corp-openai",
+                base_url="https://corp.example/v1",
+                default_model="gpt-4o",
+                catalog_provider="openai",
+            ),
+            "custom-direct": ProviderProfile(
+                name="custom-direct",
+                base_url="https://direct.example/v1",
+                default_model="private-1",
+                catalog_provider="openai",
+            ),
+        }
+
+        mapped = map_catalog_models_for_providers(catalog_models, providers)
+        assert set(mapped) == {
+            "google:gemini-2.5-flash",
+            "gemini:gemini-2.5-flash",
+            "openai:gpt-4o",
+            "corp-openai:gpt-4o",
+            "custom-direct:gpt-4o",
+            "custom-direct:private-1",
+        }
+        assert mapped["google:gemini-2.5-flash"].provider == "google"
+        assert mapped["gemini:gemini-2.5-flash"].provider == "gemini"
+        assert mapped["corp-openai:gpt-4o"].provider == "corp-openai"
+        assert not any(key.startswith("anthropic:") for key in mapped)
+
+    def test_source_fetch_handles_headers_gzip_404_and_bad_scheme(self) -> None:
         raw = json.dumps(
             {
-                "data": [
-                    {
-                        "id": "openai/gpt-5",
-                        "context_length": 400_000,
-                        "pricing": {"prompt": "0.000002", "completion": "0.00001"},
-                        "supported_parameters": ["tools", "reasoning"],
+                "id": "openai",
+                "models": {
+                    "gpt-5": {
+                        "id": "gpt-5",
+                        "type": "chat",
+                        "limit": {"context": 400_000},
+                        "cost": {
+                            "text": {
+                                "input": {"price": 1.25},
+                                "output": {"price": 10.0},
+                            }
+                        },
+                        "capabilities": {
+                            "tools": {"supported": True},
+                            "reasoning": {"supported": True},
+                        },
                     }
-                ]
+                },
             }
         ).encode("utf-8")
-        requested: list[tuple[str, float]] = []
+        requested: list[tuple[str, float, str | None, str | None]] = []
 
         def _fake_urlopen(request: Any, timeout: float = 0.0) -> _FakeHttpResponse:
-            requested.append((request.full_url, timeout))
+            requested.append(
+                (
+                    request.full_url,
+                    timeout,
+                    request.get_header("User-agent"),
+                    request.get_header("Accept-encoding"),
+                )
+            )
             return _FakeHttpResponse(raw)
 
-        source = OpenRouterCatalogSource(
-            base_url="https://openrouter.example/api/v1/",
-            timeout_seconds=3.5,
-        )
+        source = ModelsDevCatalogSource("openai", timeout_seconds=4.5)
         with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
             models = source.fetch()
 
-        assert requested == [("https://openrouter.example/api/v1/models", 3.5)]
-        assert models["openrouter:openai/gpt-5"].context_window == 400_000
+        assert len(requested) == 1
+        assert requested[0][0] == DEFAULT_MODELS_DEV_PROVIDER_URL.format(provider="openai")
+        assert requested[0][1] == 4.5
+        assert requested[0][2]
+        assert requested[0][3] == "gzip"
+        assert models["openai:gpt-5"].context_window == 400_000
+        assert models["openai:gpt-5"].input_cost_per_million == pytest.approx(1.25)
 
-        bad_source = OpenRouterCatalogSource(base_url="file:///etc/passwd")
+        gzipped = gzip.compress(raw)
+
+        def _fake_gzip_urlopen(request: Any, timeout: float = 0.0) -> _FakeHttpResponse:
+            return _FakeHttpResponse(gzipped, headers={"Content-Encoding": "gzip"})
+
+        with patch("urllib.request.urlopen", side_effect=_fake_gzip_urlopen):
+            gzip_models = source.fetch()
+        assert gzip_models["openai:gpt-5"].context_window == 400_000
+
+        not_found = urllib.error.HTTPError(
+            DEFAULT_MODELS_DEV_PROVIDER_URL.format(provider="private"),
+            404,
+            "Not Found",
+            hdrs={},  # type: ignore[arg-type]
+            fp=None,
+        )
+        with patch("urllib.request.urlopen", side_effect=not_found):
+            assert ModelsDevCatalogSource("private").fetch() == {}
+
+        bad_source = ModelsDevCatalogSource("openai", url_template="file:///etc/{provider}")
         with pytest.raises(ValueError, match="Unsupported catalog URL scheme"):
             bad_source.fetch()
 
@@ -205,7 +346,7 @@ class TestOpenRouterCatalogParsing:
             "urllib.request.urlopen = boom\n"
             "import the_harness.config\n"
             "import the_harness.config.catalog\n"
-            "import the_harness.config.openrouter_catalog\n"
+            "import the_harness.config.models_dev_catalog\n"
         )
         result = subprocess.run(
             [sys.executable, "-c", code], check=False, capture_output=True, text=True
@@ -217,54 +358,54 @@ class TestModelCatalogCache:
     def test_cache_miss_hit_and_ttl_expiry(self, tmp_path: Path) -> None:
         now = 1_000.0
         cache = ModelCatalogCache(tmp_path, ttl_seconds=60, clock=lambda: now)
-        source_v1 = _StubSource("custom", {"openrouter:m1": _spec("m1", input_cost=1.0)})
+        source_v1 = _StubSource("models_dev_openai", {"openai:m1": _spec("m1", provider="openai")})
 
         assert cache.load_models(source_v1, refresh=False) == {}
         assert source_v1.calls == 0
 
         first = cache.load_models(source_v1, refresh=True)
         assert source_v1.calls == 1
-        assert first["openrouter:m1"].input_cost_per_million == 1.0
-        assert cache.cache_path("custom").is_file()
+        assert first["openai:m1"].input_cost_per_million == 3.0
+        assert cache.cache_path("models_dev_openai").is_file()
 
         now = 1_059.0
-        source_v2 = _StubSource("custom", {"openrouter:m1": _spec("m1", input_cost=2.0)})
+        source_v2 = _StubSource(
+            "models_dev_openai", {"openai:m1": _spec("m1", provider="openai", input_cost=2.0)}
+        )
         hit = cache.load_models(source_v2, refresh=True)
         assert source_v2.calls == 0
-        assert hit["openrouter:m1"].input_cost_per_million == 1.0
+        assert hit["openai:m1"].input_cost_per_million == 3.0
 
         now = 1_060.0
         refreshed = cache.load_models(source_v2, refresh=True)
         assert source_v2.calls == 1
-        assert refreshed["openrouter:m1"].input_cost_per_million == 2.0
+        assert refreshed["openai:m1"].input_cost_per_million == 2.0
 
     def test_offline_fallback_uses_stale_cache_or_empty(self, tmp_path: Path) -> None:
         now = 1_000.0
         cache = ModelCatalogCache(tmp_path, ttl_seconds=10, clock=lambda: now)
-        cache.write("openrouter", {"openrouter:stale": _spec("stale", context_window=64_000)})
+        cache.write("models_dev_openai", {"openai:stale": _spec("stale", context_window=64_000)})
 
         now = 2_000.0
-        failing = _StubSource("openrouter", error=urllib.error.URLError("offline"))
+        failing = _StubSource("models_dev_openai", error=urllib.error.URLError("offline"))
         fallback = cache.load_models(failing, refresh=True)
         assert failing.calls == 1
-        assert fallback["openrouter:stale"].context_window == 64_000
+        assert fallback["openai:stale"].context_window == 64_000
 
         empty_cache = ModelCatalogCache(tmp_path / "empty", ttl_seconds=10, clock=lambda: now)
         assert empty_cache.load_models(failing, refresh=True) == {}
 
-        incomplete = _StubSource("openrouter", error=http.client.IncompleteRead(b"partial"))
-        assert cache.load_models(incomplete, refresh=True)["openrouter:stale"].context_window == (
-            64_000
-        )
+        incomplete = _StubSource("models_dev_openai", error=http.client.IncompleteRead(b"partial"))
+        assert cache.load_models(incomplete, refresh=True)["openai:stale"].context_window == 64_000
 
     def test_corrupt_cache_file_returns_empty_without_raising(self, tmp_path: Path) -> None:
         cache = ModelCatalogCache(tmp_path, ttl_seconds=60)
-        path = cache.cache_path("openrouter")
+        path = cache.cache_path("models_dev_openai")
         path.write_text("{not valid json", encoding="utf-8")
-        assert cache.read("openrouter") == ({}, False)
+        assert cache.read("models_dev_openai") == ({}, False)
 
         path.write_text(json.dumps({"version": 99, "models": {}}), encoding="utf-8")
-        assert cache.read("openrouter") == ({}, False)
+        assert cache.read("models_dev_openai") == ({}, False)
 
     def test_pluggable_source_via_refresh_model_catalog(self, tmp_path: Path) -> None:
         source = _StubSource(
@@ -275,81 +416,133 @@ class TestModelCatalogCache:
         assert loaded["openai:custom-frontier"].input_cost_per_million == 4.0
         assert (tmp_path / "litellm.json").is_file()
 
-    def test_background_refresh_skips_when_fresh_and_runs_when_stale(self, tmp_path: Path) -> None:
+    def test_background_refresh_fetches_only_stale_shards_and_updates_harness(
+        self, tmp_path: Path
+    ) -> None:
         now = 5_000.0
         cfg = load_config(
             user_config_path=tmp_path / "missing-u.toml",
             project_config_path=tmp_path / "missing-p.toml",
-            env={},
+            env={"GEMINI_API_KEY": "g-key", "OPENAI_API_KEY": "oa-key"},
+            cli_overrides={"provider": "ollama"},
             catalog_cache_dir=tmp_path,
         )
         cfg = replace(cfg, model_catalog_ttl_seconds=DEFAULT_CATALOG_TTL_SECONDS)
 
-        source = _StubSource("openrouter", {"openrouter:bg": _spec("bg")})
+        cache = ModelCatalogCache(
+            tmp_path, ttl_seconds=DEFAULT_CATALOG_TTL_SECONDS, clock=lambda: now
+        )
+        cache.write("models_dev_openai", {"openai:gpt-4o": _spec("gpt-4o", provider="openai")})
+        fresh_openai = _StubSource(
+            "models_dev_openai", {"openai:gpt-5": _spec("gpt-5", provider="openai")}
+        )
+        stale_google = _StubSource(
+            "models_dev_google",
+            {"google:gemini-2.5-flash": _spec("gemini-2.5-flash", provider="google")},
+        )
+        harness = Harness(config=cfg)
+        refreshed_payloads: list[dict[str, ModelSpec]] = []
+
+        def _on_refresh(models: dict[str, ModelSpec]) -> None:
+            refreshed_payloads.append(models)
+            harness.update_catalog_models(models)
+
         thread = start_background_catalog_refresh(
-            cfg, cache_dir=tmp_path, sources=[source], clock=lambda: now
+            cfg,
+            cache_dir=tmp_path,
+            sources=[fresh_openai, stale_google],
+            clock=lambda: now + 10.0,
+            on_refresh=_on_refresh,
         )
         assert thread is not None
         assert thread.daemon is True
         thread.join(timeout=2.0)
-        assert source.calls == 1
+        assert fresh_openai.calls == 0
+        assert stale_google.calls == 1
+        assert len(refreshed_payloads) == 1
+        assert "google:gemini-2.5-flash" in refreshed_payloads[0]
+        assert harness.config.provider == "ollama"
+        assert harness.config.model == cfg.model
+        assert "google:gemini-2.5-flash" in harness.config.models
 
         fresh_thread = start_background_catalog_refresh(
-            cfg, cache_dir=tmp_path, sources=[source], clock=lambda: now + 10.0
+            cfg,
+            cache_dir=tmp_path,
+            sources=[fresh_openai, stale_google],
+            clock=lambda: now + 20.0,
         )
         assert fresh_thread is None
-        assert source.calls == 1
 
-    def test_background_refresh_skips_non_openrouter_and_uses_active_base_url(
-        self, tmp_path: Path
-    ) -> None:
-        ollama_cfg = load_config(
-            user_config_path=tmp_path / "missing-u.toml",
-            project_config_path=tmp_path / "missing-p.toml",
-            env={},
-            cli_overrides={"provider": "ollama"},
-            catalog_cache_dir=tmp_path,
-        )
-        assert start_background_catalog_refresh(ollama_cfg, cache_dir=tmp_path) is None
-
-        custom_or_cfg = load_config(
-            user_config_path=tmp_path / "missing-u.toml",
-            project_config_path=tmp_path / "missing-p.toml",
-            env={},
-            cli_overrides={
-                "provider": "openrouter",
-                "base_url": "https://proxy.openrouter.example/api/v1",
-            },
-            catalog_cache_dir=tmp_path,
-        )
         captured_urls: list[str] = []
 
         def _fake_urlopen(request: Any, timeout: float = 0.0) -> _FakeHttpResponse:
             captured_urls.append(request.full_url)
-            return _FakeHttpResponse(json.dumps({"data": []}).encode("utf-8"))
+            return _FakeHttpResponse(json.dumps({"models": {}}).encode("utf-8"))
 
+        google_cfg = load_config(
+            user_config_path=tmp_path / "missing-u.toml",
+            project_config_path=tmp_path / "missing-p.toml",
+            env={"OPENROUTER_API_KEY": "or-key"},
+            cli_overrides={"provider": "google"},
+            catalog_cache_dir=tmp_path / "fresh-dir",
+        )
         with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-            thread = start_background_catalog_refresh(custom_or_cfg, cache_dir=tmp_path)
-            assert thread is not None
-            thread.join(timeout=2.0)
+            bg_thread = start_background_catalog_refresh(
+                google_cfg, cache_dir=tmp_path / "fresh-dir"
+            )
+            assert bg_thread is not None
+            bg_thread.join(timeout=2.0)
 
-        assert captured_urls == ["https://proxy.openrouter.example/api/v1/models"]
+        assert sorted(captured_urls) == [
+            DEFAULT_MODELS_DEV_PROVIDER_URL.format(provider="google"),
+            DEFAULT_MODELS_DEV_PROVIDER_URL.format(provider="openrouter"),
+        ]
+
+        solo_urls: list[str] = []
+
+        def _fake_solo_urlopen(request: Any, timeout: float = 0.0) -> _FakeHttpResponse:
+            solo_urls.append(request.full_url)
+            return _FakeHttpResponse(json.dumps({"models": {}}).encode("utf-8"))
+
+        solo_cfg = load_config(
+            user_config_path=tmp_path / "missing-u.toml",
+            project_config_path=tmp_path / "missing-p.toml",
+            env={},
+            cli_overrides={"provider": "google"},
+            catalog_cache_dir=tmp_path / "solo-dir",
+        )
+        with patch("urllib.request.urlopen", side_effect=_fake_solo_urlopen):
+            solo_thread = start_background_catalog_refresh(
+                solo_cfg, cache_dir=tmp_path / "solo-dir"
+            )
+            assert solo_thread is not None
+            solo_thread.join(timeout=2.0)
+
+        assert solo_urls == [DEFAULT_MODELS_DEV_PROVIDER_URL.format(provider="google")]
 
 
-class TestMetadataPrecedenceAndFallback:
-    def test_precedence_toml_over_cache_over_default_over_fallback(self, tmp_path: Path) -> None:
+class TestCatalogResolutionAndFallback:
+    def test_load_config_maps_cached_provider_shards_and_falls_back(self, tmp_path: Path) -> None:
         cache_dir = tmp_path / "cache"
-        ModelCatalogCache(cache_dir).write(
-            "openrouter",
+        cache = ModelCatalogCache(cache_dir)
+        cache.write(
+            "models_dev_google",
             {
-                "openrouter:anthropic/claude-haiku-4.5": _spec(
-                    "anthropic/claude-haiku-4.5",
-                    context_window=250_000,
-                    input_cost=0.8,
-                    output_cost=4.0,
+                "google:gemini-2.5-flash": _spec(
+                    "gemini-2.5-flash",
+                    provider="google",
+                    context_window=1_048_576,
+                    input_cost=0.3,
+                    output_cost=2.5,
                 ),
+            },
+        )
+        cache.write(
+            "models_dev_openrouter",
+            {
                 "openrouter:acme/cached-only": _spec(
                     "acme/cached-only",
+                    provider="openrouter",
                     context_window=300_000,
                     input_cost=2.0,
                     output_cost=8.0,
@@ -358,93 +551,21 @@ class TestMetadataPrecedenceAndFallback:
                 ),
             },
         )
-        user_toml = tmp_path / "user.toml"
-        project_toml = tmp_path / "project.toml"
-        user_toml.write_text(
-            """
-model_catalog_ttl_seconds = 1200
-
-[models."openrouter:acme/cached-only"]
-context_safety_reserve = 8192
-input_cost_per_million = 1.5
-""",
-            encoding="utf-8",
+        cache.write(
+            "models_dev_openai",
+            {"openai:gpt-6-luna": _spec("gpt-6-luna", provider="openai")},
         )
-        project_toml.write_text(
-            """
-[models."openrouter:acme/cached-only"]
-input_cost_per_million = 1.25
-""",
-            encoding="utf-8",
-        )
-
-        # Cached catalog overrides built-in DEFAULT_MODELS when no TOML override exists.
-        cached_over_default = load_config(
-            cwd=tmp_path,
-            user_config_path=tmp_path / "missing-u.toml",
-            project_config_path=tmp_path / "missing-p.toml",
-            env={},
-            catalog_cache_dir=cache_dir,
-        )
-        haiku = cached_over_default.active_model_spec()
-        assert haiku.context_window == 250_000
-        assert haiku.input_cost_per_million == pytest.approx(0.8)
-
-        # Catalog-only models stay out of /model listing unless active or TOML-configured.
-        listed_pairs = {
-            (m.provider, m.model_id) for m in list_configured_models(cached_over_default)
-        }
-        assert ("openrouter", "acme/cached-only") not in listed_pairs
-
-        # Project TOML > user TOML > cached catalog; partial override inherits cached fields.
-        merged = load_config(
-            cwd=tmp_path,
-            user_config_path=user_toml,
-            project_config_path=project_toml,
-            env={},
-            catalog_cache_dir=cache_dir,
-            cli_overrides={"model": "acme/cached-only"},
-        )
-        assert merged.model_catalog_ttl_seconds == 1200
-        spec = merged.active_model_spec()
-        assert spec.context_window == 300_000
-        assert spec.input_cost_per_million == pytest.approx(1.25)
-        assert spec.output_cost_per_million == pytest.approx(8.0)
-        assert spec.context_safety_reserve == 8192
-        assert spec.supports_vision is True
-        assert spec.supports_reasoning is True
-
-        # Active cached model appears in listing; unlisted model falls back conservatively.
-        merged_pairs = {(m.provider, m.model_id) for m in list_configured_models(merged)}
-        assert ("openrouter", "acme/cached-only") in merged_pairs
-
-        unknown_spec = merged.get_model_spec("vendor/never-heard-of-it")
-        assert unknown_spec == fallback_model_spec("vendor/never-heard-of-it", "openrouter")
-        assert unknown_spec.context_window == 0
-        assert unknown_spec.is_fallback is True
-        assert is_model_priced(unknown_spec) is False
-        assert resolve_context_budget(merged, unknown_spec) is None
-
-    def test_bare_toml_model_key_overrides_cached_catalog(self, tmp_path: Path) -> None:
-        cache_dir = tmp_path / "cache"
-        ModelCatalogCache(cache_dir).write(
-            "openrouter",
-            {
-                "openrouter:acme/cached-only": _spec(
-                    "acme/cached-only",
-                    context_window=300_000,
-                    input_cost=2.0,
-                    output_cost=8.0,
-                    supports_vision=True,
-                )
-            },
+        cache.write(
+            "models_dev_anthropic",
+            {"anthropic:claude-opus-4": _spec("claude-opus-4", provider="anthropic")},
         )
         project_toml = tmp_path / "project.toml"
         project_toml.write_text(
             """
-[models."acme/cached-only"]
-provider = "openrouter"
-input_cost_per_million = 0.75
+[providers.custom]
+base_url = "https://custom.example/v1"
+default_model = "gemini-2.5-flash"
+catalog_provider = "google"
 """,
             encoding="utf-8",
         )
@@ -452,18 +573,32 @@ input_cost_per_million = 0.75
             cwd=tmp_path,
             user_config_path=tmp_path / "missing-u.toml",
             project_config_path=project_toml,
-            env={},
+            env={"OPENROUTER_API_KEY": "or-key"},
             catalog_cache_dir=cache_dir,
+            cli_overrides={"provider": "google", "model": "gemini-2.5-flash"},
         )
-        spec = cfg.get_model_spec("acme/cached-only", provider="openrouter")
-        assert spec.context_window == 300_000
-        assert spec.input_cost_per_million == pytest.approx(0.75)
-        assert spec.output_cost_per_million == pytest.approx(8.0)
-        assert spec.supports_vision is True
-        assert "acme/cached-only" not in cfg.models
-        assert "openrouter:acme/cached-only" not in cfg.catalog_only_keys
+        google_spec = cfg.active_model_spec()
+        assert google_spec.provider == "google"
+        assert google_spec.context_window == 1_048_576
+        assert google_spec.input_cost_per_million == pytest.approx(0.3)
+
+        custom_spec = cfg.get_model_spec("gemini-2.5-flash", provider="custom")
+        assert custom_spec.provider == "custom"
+        assert custom_spec.context_window == 1_048_576
+
+        # Unconfigured catalog provider shards (anthropic, unkeyed openai) are not loaded.
+        assert not any(key.startswith("anthropic:") for key in cfg.models)
+        assert not any(key.startswith("openai:") for key in cfg.models)
+
         listed_pairs = {(m.provider, m.model_id) for m in list_configured_models(cfg)}
         assert ("openrouter", "acme/cached-only") in listed_pairs
+
+        unknown_spec = cfg.get_model_spec("vendor/never-heard-of-it", provider="openrouter")
+        assert unknown_spec == fallback_model_spec("vendor/never-heard-of-it", "openrouter")
+        assert unknown_spec.context_window == 0
+        assert unknown_spec.is_fallback is True
+        assert is_model_priced(unknown_spec) is False
+        assert resolve_context_budget(cfg, unknown_spec) is None
 
     def test_unlisted_model_runs_end_to_end_with_unpriced_fallback(self, tmp_path: Path) -> None:
         cfg = load_config(

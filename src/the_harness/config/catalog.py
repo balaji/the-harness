@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 DEFAULT_CATALOG_CACHE_SUBDIR = Path(".cache") / "the-harness"
 DEFAULT_CATALOG_SOURCES: tuple[str, ...] = catalog_source_names_for_providers(DEFAULT_PROVIDERS)
 
-_CACHE_SCHEMA_VERSION = 1
+_CACHE_SCHEMA_VERSION = 2
 _SAFE_SOURCE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 logger = logging.getLogger(__name__)
@@ -249,6 +249,7 @@ def _validate_source_name(source_name: str) -> None:
 def _serialize_model_spec(spec: ModelSpec) -> dict[str, Any]:
     data = asdict(spec)
     data.pop("is_fallback", None)
+    data["reasoning_efforts"] = list(spec.reasoning_efforts)
     return data
 
 
@@ -284,12 +285,32 @@ def _deserialize_model_spec(raw: Any) -> ModelSpec | None:
         supports_tools=_optional_bool(raw.get("supports_tools"), default=True),
         supports_vision=_optional_bool(raw.get("supports_vision"), default=False),
         supports_reasoning=_optional_bool(raw.get("supports_reasoning"), default=False),
+        reasoning_efforts=_optional_str_tuple(raw.get("reasoning_efforts")),
+        default_reasoning_effort=_optional_non_empty_str(raw.get("default_reasoning_effort")),
+        reasoning_toggle=_optional_nullable_bool(raw.get("reasoning_toggle")),
         context_safety_reserve=_optional_positive_int(raw.get("context_safety_reserve")),
     )
 
 
 def _optional_bool(raw: Any, *, default: bool) -> bool:
     return raw if isinstance(raw, bool) else default
+
+
+def _optional_nullable_bool(raw: Any) -> bool | None:
+    return raw if isinstance(raw, bool) else None
+
+
+def _optional_non_empty_str(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip().lower()
+    return stripped or None
+
+
+def _optional_str_tuple(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(s for item in raw if isinstance(item, str) and (s := item.strip().lower()))
 
 
 def _optional_non_negative_float(raw: Any) -> float | None:

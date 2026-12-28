@@ -16,7 +16,7 @@ from the_harness.runtime import (
     ReasoningEffort,
 )
 from the_harness.tools import ToolRegistry
-from the_harness.tui import HarnessTuiApp, ModelPicker
+from the_harness.tui import HarnessTuiApp, ModelPicker, ReasoningPicker
 from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS
 from the_harness.tui.composer import PromptComposer
 from the_harness.tui.status import StatusBar
@@ -355,12 +355,56 @@ class TestBuiltinSlashCommands:
                 switch_notice = str(list(app.query(TranscriptNotice))[-1].render())
                 assert "supports_reasoning=false" in switch_notice
 
-                # Cycling with /reasoning and Ctrl+T wraps cleanly.
+                # Bare /reasoning opens the interactive chooser pre-highlighted on current level.
                 composer.post_message(PromptComposer.Submitted("/reasoning"))
                 await pilot.pause()
-                assert app.status_snapshot.reasoning_effort is ReasoningEffort.off
+                picker = app.query_one(ReasoningPicker)
+                assert picker.highlighted_effort is ReasoningEffort.high
+                header = str(picker.query_one("#reasoning-picker-header").render())
+                assert "supports_reasoning=false" in header
 
+                # Esc dismisses without changing reasoning effort.
+                await pilot.press("escape")
+                await pilot.pause()
+                assert not list(app.query(ReasoningPicker))
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
+
+                # Navigating and pressing Enter applies the selected effort.
+                composer.post_message(PromptComposer.Submitted("/reasoning"))
+                await pilot.pause()
+                await pilot.press("up")
+                await pilot.pause()
+                assert app.query_one(ReasoningPicker).highlighted_effort is ReasoningEffort.medium
+                await pilot.press("enter")
+                await pilot.pause()
+                assert not list(app.query(ReasoningPicker))
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.medium
+                assert "Reasoning effort set to medium" in str(
+                    list(app.query(TranscriptNotice))[-1].render()
+                )
+
+                # Ctrl+T still cycles cleanly and wraps around.
                 await pilot.press("ctrl+t")
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
+                await pilot.press("ctrl+t", "ctrl+t")
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
+
+        asyncio.run(_run())
+        assert client.requests == []
+
+    def test_reasoning_persists_across_clear_and_ctrl_t_ignored_during_approval(
+        self, tmp_path: Path
+    ) -> None:
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/reasoning low"))
                 await pilot.pause()
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
 
@@ -442,6 +486,61 @@ class TestBuiltinSlashCommands:
                 notice = str(list(app.query(TranscriptNotice))[-1].render())
                 assert "Reasoning effort set to high" in notice
                 assert "supports_reasoning=false" not in notice
+
+        asyncio.run(_run())
+        assert client.requests == []
+
+    def test_reasoning_picker_and_switch_respect_model_effort_constraints(
+        self, tmp_path: Path
+    ) -> None:
+        client = FakeStreamClient([])
+        base = make_config()
+        restricted = ModelSpec(
+            id="gemini-3.1-pro-preview",
+            provider="google",
+            context_window=1_000_000,
+            supports_reasoning=True,
+            reasoning_efforts=("low", "medium", "high"),
+            default_reasoning_effort="high",
+        )
+        cfg = replace(
+            base,
+            models={**base.models, "google:gemini-3.1-pro-preview": restricted},
+        )
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, config=cfg, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.off
+
+                composer.post_message(
+                    PromptComposer.Submitted("/model google:gemini-3.1-pro-preview")
+                )
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
+                switch_notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "adjusted from off to high" in switch_notice
+
+                composer.post_message(PromptComposer.Submitted("/reasoning off"))
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
+                err_notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "not supported by google/gemini-3.1-pro-preview" in err_notice
+
+                composer.post_message(PromptComposer.Submitted("/reasoning"))
+                await pilot.pause()
+                picker = app.query_one(ReasoningPicker)
+                assert picker.highlighted_effort is ReasoningEffort.high
+                option_list = picker.query_one("#reasoning-picker-list")
+                assert [opt.id for opt in option_list.options] == ["low", "medium", "high"]
+                await pilot.press("escape")
+                await pilot.pause()
+
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
 
         asyncio.run(_run())
         assert client.requests == []

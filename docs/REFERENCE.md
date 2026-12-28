@@ -68,7 +68,7 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
 | `/exit` | Exit `the-harness`. |
 | `/model` | Open the interactive filterable model picker (`/model`, `/model <query>` — `↑`/`↓`, `PgUp`/`PgDn`, live filter, `Enter` select, `Esc` cancel), or switch directly with `/model <id>`, `/model <provider>:<id>` (including unlisted models), or `/model <#>`. |
-| `/reasoning` | Cycle reasoning effort, or set explicitly with `/reasoning off\|low\|medium\|high`. |
+| `/reasoning` | Open the interactive reasoning picker (`/reasoning` — `↑`/`↓`, `Enter` select, `Esc` cancel), or set explicitly with `/reasoning off\|minimal\|low\|medium\|high\|xhigh\|max`. |
 
 ## Built-in Tools
 
@@ -158,7 +158,7 @@ Inline approval prompts offer **Allow once**, **Allow for session**, and **Deny*
 
 ### Reasoning Effort
 
-Supported levels: `off`, `low`, `medium`, `high`. For OpenRouter endpoints, requests send `extra_body={"reasoning": {"effort": "<level>"}}`; other reasoning-capable OpenAI-compatible endpoints send `reasoning_effort="<level>"`. Parameters are omitted when `supports_reasoning=false`.
+Supported levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. When the `models.dev` catalog reports `capabilities.reasoning` metadata (`effort`, `default`, `toggle`), the `/reasoning` picker, `Ctrl+T` cycling, and `/reasoning <level>` validation are constrained to the active model's supported levels (mapping `none` or `toggle=true` to `off`), switching to a model with a higher minimum clamps the active effort to that model's default or minimum, and requests clamp `off` when reasoning cannot be disabled. For OpenRouter endpoints, requests send `extra_body={"reasoning": {"effort": "<level>"}}`; other reasoning-capable OpenAI-compatible endpoints send `reasoning_effort="<level>"`. Parameters are omitted when `supports_reasoning=false`.
 
 ## Instructions, Skills, Context Budget & Session Storage
 

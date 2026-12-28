@@ -193,7 +193,13 @@ def _parse_model_entry(model_key: str, entry: Any, provider: str) -> ModelSpec |
     else:
         return None
     input_cost, output_cost, cache_read_cost = _parse_costs(entry.get("cost"))
-    supports_tools, supports_reasoning = _parse_capabilities(entry)
+    supports_tools = _parse_tools_capability(entry)
+    (
+        supports_reasoning,
+        reasoning_efforts,
+        default_reasoning_effort,
+        reasoning_toggle,
+    ) = _parse_reasoning_capability(entry)
     return ModelSpec(
         id=model_id,
         provider=provider,
@@ -204,6 +210,9 @@ def _parse_model_entry(model_key: str, entry: Any, provider: str) -> ModelSpec |
         supports_tools=supports_tools,
         supports_vision=_parse_vision_support(entry),
         supports_reasoning=supports_reasoning,
+        reasoning_efforts=reasoning_efforts,
+        default_reasoning_effort=default_reasoning_effort,
+        reasoning_toggle=reasoning_toggle,
     )
 
 
@@ -241,18 +250,59 @@ def _parse_cache_read_cost(raw_cache: Any) -> float | None:
     return None
 
 
-def _parse_capabilities(entry: Mapping[str, Any]) -> tuple[bool, bool]:
+def _parse_tools_capability(entry: Mapping[str, Any]) -> bool:
     caps = entry.get("capabilities")
     caps_map = caps if isinstance(caps, Mapping) else {}
     tools_flag = _nested_supported(caps_map.get("tools"))
-    if tools_flag is None:
-        raw_tools = entry.get("tool_call")
-        tools_flag = raw_tools if isinstance(raw_tools, bool) else True
-    reasoning_flag = _nested_supported(caps_map.get("reasoning"))
-    if reasoning_flag is None:
-        raw_reasoning = entry.get("reasoning")
-        reasoning_flag = raw_reasoning if isinstance(raw_reasoning, bool) else False
-    return (tools_flag, reasoning_flag)
+    if tools_flag is not None:
+        return tools_flag
+    raw_tools = entry.get("tool_call")
+    return raw_tools if isinstance(raw_tools, bool) else True
+
+
+def _parse_reasoning_capability(
+    entry: Mapping[str, Any],
+) -> tuple[bool, tuple[str, ...], str | None, bool | None]:
+    caps = entry.get("capabilities")
+    caps_map = caps if isinstance(caps, Mapping) else {}
+    raw_reasoning = caps_map.get("reasoning")
+    reasoning_map = raw_reasoning if isinstance(raw_reasoning, Mapping) else None
+    supported = _nested_supported(reasoning_map)
+    if supported is None:
+        legacy = entry.get("reasoning")
+        supported = legacy if isinstance(legacy, bool) else False
+    if not supported or reasoning_map is None:
+        return (supported, (), None, None)
+    efforts = _parse_reasoning_efforts(reasoning_map.get("effort"))
+    default_effort = _parse_default_reasoning_effort(reasoning_map.get("default"))
+    raw_toggle = reasoning_map.get("toggle")
+    toggle = raw_toggle if isinstance(raw_toggle, bool) else None
+    return (True, efforts, default_effort, toggle)
+
+
+def _parse_reasoning_efforts(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    seen: set[str] = set()
+    parsed: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        level = item.strip().lower()
+        if level and level not in seen:
+            seen.add(level)
+            parsed.append(level)
+    return tuple(parsed)
+
+
+def _parse_default_reasoning_effort(raw: Any) -> str | None:
+    if not isinstance(raw, Mapping) or raw.get("type") != "effort":
+        return None
+    value = raw.get("value")
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    return normalized or None
 
 
 def _nested_supported(raw: Any) -> bool | None:

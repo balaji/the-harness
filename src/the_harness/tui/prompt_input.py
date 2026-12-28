@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Literal, cast
+
+from textual.message import Message
+from textual.widgets import TextArea
+
+from the_harness.tui.autocomplete import extract_slash_query
+
+if TYPE_CHECKING:
+    from textual import events
+
+    from the_harness.tui.composer import PromptComposer
+
+NEWLINE_KEYS: tuple[str, ...] = ("shift+enter", "alt+enter", "ctrl+j")
+
+
+class PromptInput(TextArea):
+    """Multi-line prompt editor where Enter submits and modifier-Enter adds a newline."""
+
+    class ScrollRequested(Message):
+        """Posted when PageUp/PageDown is pressed on a non-scrollable prompt input."""
+
+        def __init__(self, direction: Literal["up", "down"]) -> None:
+            self.direction = direction
+            super().__init__()
+
+    class Submitted(Message):
+        """Posted when the user submits a non-empty prompt."""
+
+        def __init__(self, text: str) -> None:
+            self.text = text
+            super().__init__()
+
+    async def _on_key(self, event: events.Key) -> None:
+        if self.disabled or self.read_only:
+            if event.key == "enter" or event.key in NEWLINE_KEYS:
+                event.stop()
+                event.prevent_default()
+            return
+        if (
+            self._handle_word_navigation(event)
+            or self._handle_autocomplete_key(event)
+            or self._handle_history_key(event)
+        ):
+            return
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self._submit_current_text()
+            return
+        if event.key in NEWLINE_KEYS:
+            event.stop()
+            event.prevent_default()
+            self.insert("\n")
+            return
+        if event.key in ("pageup", "pagedown") and self.max_scroll_y == 0:
+            event.stop()
+            event.prevent_default()
+            direction: Literal["up", "down"] = "up" if event.key == "pageup" else "down"
+            self.post_message(self.ScrollRequested(direction))
+            return
+        await super()._on_key(event)
+
+    def _composer(self) -> PromptComposer | None:
+        parent = self.parent
+        if parent is None or not hasattr(parent, "is_autocomplete_visible"):
+            return None
+        return cast("PromptComposer", parent)
+
+    def _handle_word_navigation(self, event: events.Key) -> bool:
+        action = {
+            "alt+f": self.action_cursor_word_right,
+            "alt+b": self.action_cursor_word_left,
+        }.get(event.key)
+        if action is None:
+            return False
+        event.stop()
+        event.prevent_default()
+        action()
+        return True
+
+    def _handle_autocomplete_key(self, event: events.Key) -> bool:
+        composer = self._composer()
+        if composer is None or not composer.is_autocomplete_visible:
+            return False
+        key = event.key
+        handled = False
+        if key in ("down", "up"):
+            composer.move_autocomplete(1 if key == "down" else -1)
+            handled = True
+        elif key == "escape":
+            composer.hide_autocomplete()
+            handled = True
+        elif key == "tab":
+            composer.accept_autocomplete()
+            handled = True
+        elif key == "enter":
+            handled = self._handle_autocomplete_enter(composer)
+        if handled:
+            event.stop()
+            event.prevent_default()
+        return handled
+
+    def _handle_autocomplete_enter(self, composer: PromptComposer) -> bool:
+        if composer.is_file_mention_visible:
+            composer.accept_autocomplete()
+            return True
+        query = extract_slash_query(self.text, self.cursor_location)
+        if query is not None and not composer.is_exact_slash_command(query):
+            composer.accept_autocomplete()
+            return True
+        composer.hide_autocomplete()
+        return False
+
+    def _handle_history_key(self, event: events.Key) -> bool:
+        composer = self._composer()
+        if composer is None or event.key not in ("up", "down"):
+            return False
+        row, _col = self.cursor_location
+        if event.key == "up" and row == 0:
+            recalled = composer.history_previous(self.text)
+        elif event.key == "down" and row == self.document.line_count - 1:
+            recalled = composer.history_next()
+        else:
+            return False
+        if recalled is None:
+            return False
+        event.stop()
+        event.prevent_default()
+        composer.suppress_autocomplete_once()
+        self.load_text(recalled)
+        target_row = 0 if event.key == "up" else self.document.line_count - 1
+        self.move_cursor((target_row, len(self.document.get_line(target_row))))
+        return True
+
+    def _submit_current_text(self) -> None:
+        text = self.text.strip()
+        if not text:
+            return
+        composer = self._composer()
+        if composer is not None:
+            composer.record_history(text)
+        self.clear()
+        self.post_message(self.Submitted(text))

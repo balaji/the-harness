@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import shlex
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from the_harness.utils.files import resolve_tool_path
+from the_harness.utils.files import is_sensitive_path, resolve_tool_path
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from the_harness.tools.protocol import ToolContext
 
 _TOOL_PATH_ARGS: dict[str, tuple[str, ...]] = {
@@ -20,7 +21,6 @@ _TOOL_PATH_ARGS: dict[str, tuple[str, ...]] = {
     "Bash": ("cwd",),
 }
 _DEFAULT_ROOT_PATH_TOOLS: frozenset[str] = frozenset({"Glob", "Grep"})
-_EXEMPT_ENV_NAMES: frozenset[str] = frozenset({".env.example", ".env.sample", ".env.template"})
 _SHELL_CHAIN_OPERATORS: frozenset[str] = frozenset(
     {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "(", ")"}
 )
@@ -35,18 +35,6 @@ class PathInspection:
     external_paths: tuple[Path, ...]
     sensitive_paths: tuple[Path, ...]
     all_allowed_read_paths: bool
-
-
-def is_sensitive_path(resolved_path: Path) -> bool:
-    """Return ``True`` when ``resolved_path`` matches a protected secret path."""
-    # Compute dynamically so runtime HOME changes and OS symlinks resolve accurately.
-    ssh_dir = (Path.home() / ".ssh").resolve()
-    if resolved_path.is_relative_to(ssh_dir):
-        return True
-    name = resolved_path.name.lower()
-    if name in _EXEMPT_ENV_NAMES:
-        return False
-    return name == ".env" or name.startswith(".env.") or name.endswith((".pem", ".key"))
 
 
 def inspect_tool_paths(

@@ -12,7 +12,11 @@ from openai import AsyncOpenAI
 
 from the_harness.config import Config, ConfigError, ModelSpec, load_config, switch_config_model
 from the_harness.lsp.lsp_client import LSPClient
-from the_harness.prompt import build_system_prompt, format_skills_section
+from the_harness.prompt import (
+    build_system_prompt,
+    format_skills_section,
+    resolve_prompt_mentions,
+)
 from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
@@ -263,6 +267,11 @@ class Harness:
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
         )
+        resolution = await asyncio.to_thread(
+            resolve_prompt_mentions,
+            content,
+            self.workspace_root,
+        )
         if skills:
             slash_commands = slash_commands_in_prompt(content, skills)
             if slash_commands:
@@ -270,9 +279,10 @@ class Harness:
                     await skills[cmd].resolve(args, subagent_runner=subagent_runner)
                     for cmd, args in slash_commands.items()
                 ]
-                return [*system_messages, {"role": "user", "content": "\n".join(skill_details)}]
+                user_content = resolution.apply_to("\n".join(skill_details))
+                return [*system_messages, {"role": "user", "content": user_content}]
 
-        return [*system_messages, {"role": "user", "content": content}]
+        return [*system_messages, {"role": "user", "content": resolution.content}]
 
     async def stream(self, session: Session) -> AsyncIterator[AgentEvent]:
         """Yield typed runtime events while running ``AgentLoop`` over ``session``."""

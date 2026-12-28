@@ -114,7 +114,7 @@ def _read_target(
         with target.open("rb") as handle:
             st = os.fstat(handle.fileno())
             sample = handle.read(BINARY_SNIFF_BYTES)
-            if _is_binary_sample(sample, st.st_size):
+            if is_binary_sample(sample, st.st_size):
                 return _format_binary_notice(display, st.st_size), None
             handle.seek(0)
             effective_limit = DEFAULT_READ_LIMIT if limit is None else limit
@@ -152,7 +152,8 @@ def _list_directory(target: Path, display: str, offset: int, limit: int) -> str:
     return truncate_output("\n".join(lines))
 
 
-def _is_binary_sample(sample: bytes, total_size: int) -> bool:
+def is_binary_sample(sample: bytes, total_size: int) -> bool:
+    """Return ``True`` when a leading byte sample looks like binary content."""
     if not sample:
         return False
     if b"\x00" in sample:
@@ -228,7 +229,7 @@ def _append_formatted_line(
     *,
     buf_overflow: bool,
 ) -> tuple[list[str], int, bool]:
-    formatted = _format_line(line_no, raw_line, buf_overflow=buf_overflow)
+    formatted = format_numbered_line(line_no, raw_line, buf_overflow=buf_overflow)
     added = len(formatted) if not lines else len(formatted) + 1
     if lines and char_count + added > MAX_OUTPUT_CHARS:
         return lines, char_count, True
@@ -236,7 +237,8 @@ def _append_formatted_line(
     return lines, char_count + added, False
 
 
-def _format_line(line_no: int, raw_line: bytes, *, buf_overflow: bool) -> str:
+def format_numbered_line(line_no: int, raw_line: bytes, *, buf_overflow: bool = False) -> str:
+    """Format one raw file line with a 1-based line-number prefix."""
     stripped = raw_line.rstrip(b"\n").rstrip(b"\r")
     text = stripped.decode("utf-8", errors="replace")
     if buf_overflow or len(text) > MAX_LINE_CHARS:

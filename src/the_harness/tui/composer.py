@@ -1,11 +1,21 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from pathlib import Path
+from typing import TYPE_CHECKING
 
+from textual import work
 from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import OptionList, Static, TextArea
 
+from the_harness.prompt import (
+    MentionQuery,
+    WorkspaceFileIndex,
+    extract_mention_query,
+    offset_to_location,
+    rank_paths,
+    replace_mention_token,
+)
 from the_harness.tui.autocomplete import (
     BUILTIN_SLASH_COMMANDS,
     SlashAutocomplete,
@@ -14,134 +24,16 @@ from the_harness.tui.autocomplete import (
     filter_slash_commands,
 )
 from the_harness.tui.history import ComposerHistory
+from the_harness.tui.mentions import FileMentionAutocomplete
+from the_harness.tui.prompt_input import NEWLINE_KEYS, PromptInput
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
-    from textual import events
     from textual.app import ComposeResult
 
-NEWLINE_KEYS: tuple[str, ...] = ("shift+enter", "alt+enter", "ctrl+j")
 BUSY_LABEL = "Thinking..."
-
-
-class PromptInput(TextArea):
-    """Multi-line prompt editor where Enter submits and modifier-Enter adds a newline."""
-
-    class ScrollRequested(Message):
-        """Posted when PageUp/PageDown is pressed on a non-scrollable prompt input."""
-
-        def __init__(self, direction: Literal["up", "down"]) -> None:
-            self.direction = direction
-            super().__init__()
-
-    class Submitted(Message):
-        """Posted when the user submits a non-empty prompt."""
-
-        def __init__(self, text: str) -> None:
-            self.text = text
-            super().__init__()
-
-    async def _on_key(self, event: events.Key) -> None:
-        if self.disabled or self.read_only:
-            if event.key == "enter" or event.key in NEWLINE_KEYS:
-                event.stop()
-                event.prevent_default()
-            return
-        if (
-            self._handle_word_navigation(event)
-            or self._handle_autocomplete_key(event)
-            or self._handle_history_key(event)
-        ):
-            return
-        if event.key == "enter":
-            event.stop()
-            event.prevent_default()
-            self._submit_current_text()
-            return
-        if event.key in NEWLINE_KEYS:
-            event.stop()
-            event.prevent_default()
-            self.insert("\n")
-            return
-        if event.key in ("pageup", "pagedown") and self.max_scroll_y == 0:
-            event.stop()
-            event.prevent_default()
-            direction: Literal["up", "down"] = "up" if event.key == "pageup" else "down"
-            self.post_message(self.ScrollRequested(direction))
-            return
-        await super()._on_key(event)
-
-    def _handle_word_navigation(self, event: events.Key) -> bool:
-        action = {
-            "alt+f": self.action_cursor_word_right,
-            "alt+b": self.action_cursor_word_left,
-        }.get(event.key)
-        if action is None:
-            return False
-        event.stop()
-        event.prevent_default()
-        action()
-        return True
-
-    def _handle_autocomplete_key(self, event: events.Key) -> bool:
-        composer = self.parent if isinstance(self.parent, PromptComposer) else None
-        if composer is None or not composer.is_autocomplete_visible:
-            return False
-        key = event.key
-        handled = False
-        if key in ("down", "up"):
-            composer.move_autocomplete(1 if key == "down" else -1)
-            handled = True
-        elif key == "escape":
-            composer.hide_autocomplete()
-            handled = True
-        elif key == "tab":
-            composer.accept_autocomplete()
-            handled = True
-        elif key == "enter":
-            query = extract_slash_query(self.text, self.cursor_location)
-            if query is not None and not composer.is_exact_slash_command(query):
-                composer.accept_autocomplete()
-                handled = True
-            else:
-                composer.hide_autocomplete()
-        if handled:
-            event.stop()
-            event.prevent_default()
-        return handled
-
-    def _handle_history_key(self, event: events.Key) -> bool:
-        composer = self.parent if isinstance(self.parent, PromptComposer) else None
-        if composer is None or event.key not in ("up", "down"):
-            return False
-        row, _col = self.cursor_location
-        if event.key == "up" and row == 0:
-            recalled = composer.history_previous(self.text)
-        elif event.key == "down" and row == self.document.line_count - 1:
-            recalled = composer.history_next()
-        else:
-            return False
-        if recalled is None:
-            return False
-        event.stop()
-        event.prevent_default()
-        composer.suppress_autocomplete_once()
-        self.load_text(recalled)
-        target_row = 0 if event.key == "up" else self.document.line_count - 1
-        self.move_cursor((target_row, len(self.document.get_line(target_row))))
-        return True
-
-    def _submit_current_text(self) -> None:
-        text = self.text.strip()
-        if not text:
-            return
-        composer = self.parent if isinstance(self.parent, PromptComposer) else None
-        if composer is not None:
-            composer.record_history(text)
-        self.clear()
-        self.post_message(self.Submitted(text))
+__all__ = ["BUSY_LABEL", "NEWLINE_KEYS", "PromptComposer", "PromptInput"]
 
 
 class PromptComposer(Vertical):
@@ -160,18 +52,25 @@ class PromptComposer(Vertical):
         id: str | None = None,  # noqa: A002
         slash_commands: Sequence[SlashCommand] = BUILTIN_SLASH_COMMANDS,
         history_path: Path | None = None,
+        workspace_root: Path | None = None,
     ) -> None:
         super().__init__(id=id)
         self._busy = False
         self._suppress_autocomplete_once = False
         self._slash_commands: tuple[SlashCommand, ...] = tuple(slash_commands)
         self._history = ComposerHistory(history_path)
+        self._file_index = WorkspaceFileIndex(workspace_root or Path.cwd())
 
     def compose(self) -> ComposeResult:
-        """Build the busy indicator, slash-command autocomplete, and prompt input widgets."""
+        """Build the busy indicator, autocomplete popups, and prompt input widgets."""
         yield Static("", id="busy-indicator", markup=False)
         yield SlashAutocomplete(id="slash-autocomplete")
+        yield FileMentionAutocomplete(id="file-mention-autocomplete")
         yield PromptInput(id="prompt-input")
+
+    async def on_mount(self) -> None:
+        """Warm the cached workspace file index used by ``@file`` completion."""
+        await self._file_index.candidates()
 
     @property
     def is_busy(self) -> bool:
@@ -180,8 +79,13 @@ class PromptComposer(Vertical):
 
     @property
     def is_autocomplete_visible(self) -> bool:
-        """Return whether the slash-command autocomplete popup is currently visible."""
-        return self.query_one("#slash-autocomplete", SlashAutocomplete).is_visible
+        """Return whether either autocomplete popup is currently visible."""
+        return self._slash_popup().is_visible or self._mention_popup().is_visible
+
+    @property
+    def is_file_mention_visible(self) -> bool:
+        """Return whether the ``@file`` autocomplete popup is currently visible."""
+        return self._mention_popup().is_visible
 
     @property
     def slash_commands(self) -> tuple[SlashCommand, ...]:
@@ -215,34 +119,35 @@ class PromptComposer(Vertical):
         return any(cmd.name.lower() == lowered for cmd in self._slash_commands)
 
     def move_autocomplete(self, delta: int) -> None:
-        """Move the highlighted autocomplete suggestion by ``delta`` rows."""
-        self.query_one("#slash-autocomplete", SlashAutocomplete).move_selection(delta)
+        """Move the highlighted suggestion in the visible autocomplete popup."""
+        if self._slash_popup().is_visible:
+            self._slash_popup().move_selection(delta)
+        elif self._mention_popup().is_visible:
+            self._mention_popup().move_selection(delta)
 
     def hide_autocomplete(self) -> None:
-        """Hide the slash-command autocomplete popup."""
-        self.query_one("#slash-autocomplete", SlashAutocomplete).hide()
+        """Hide both slash-command and file-mention autocomplete popups."""
+        self._slash_popup().hide()
+        self._mention_popup().hide()
 
     def accept_autocomplete(self, command: SlashCommand | None = None) -> bool:
-        """Insert the selected slash command at the start of the prompt input."""
-        popup = self.query_one("#slash-autocomplete", SlashAutocomplete)
-        selected = command if command is not None else popup.selected_command()
-        if selected is None:
-            return False
-        prompt_input = self.query_one("#prompt-input", PromptInput)
-        _row, col = prompt_input.cursor_location
-        replacement = selected.token
-        self._suppress_autocomplete_once = True
-        prompt_input.replace(replacement, (0, 0), (0, col))
-        prompt_input.move_cursor((0, len(replacement)))
-        popup.hide()
-        prompt_input.focus()
-        return True
+        """Insert the selected slash command or ``@file`` mention at the active token."""
+        if command is not None:
+            return self._accept_slash(command)
+        popup = self._slash_popup()
+        if popup.is_visible:
+            selected = popup.selected_command()
+            return self._accept_slash(selected) if selected is not None else False
+        mention = self._mention_popup()
+        if mention.is_visible:
+            return self._accept_file_mention(mention.selected_path())
+        return False
 
     def set_busy(self, *, busy: bool) -> None:
         """Toggle busy state, disabling input while an assistant turn runs."""
         self._busy = busy
         indicator = self.query_one("#busy-indicator", Static)
-        prompt_input = self.query_one("#prompt-input", PromptInput)
+        prompt_input = self._prompt_input()
         indicator.update(BUSY_LABEL if busy else "")
         indicator.set_class(busy, "visible")
         prompt_input.disabled = busy
@@ -253,7 +158,7 @@ class PromptComposer(Vertical):
 
     def focus_input(self) -> None:
         """Focus the underlying prompt editor."""
-        self.query_one("#prompt-input", PromptInput).focus()
+        self._prompt_input().focus()
 
     def show_hint(self, text: str) -> None:
         """Display a transient hint message in the indicator bar when idle."""
@@ -263,27 +168,25 @@ class PromptComposer(Vertical):
         """Hide any transient hint message when the composer is idle."""
         self._set_indicator("", visible=False)
 
-    def _set_indicator(self, text: str, *, visible: bool) -> None:
-        if self._busy:
-            return
-        indicator = self.query_one("#busy-indicator", Static)
-        indicator.update(text)
-        indicator.set_class(visible, "visible")
-
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
-        """Refresh slash-command autocomplete whenever the prompt text changes."""
+        """Refresh slash-command or file-mention autocomplete when prompt text changes."""
         if event.text_area.id == "prompt-input":
             self._refresh_autocomplete()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        """Apply a clicked slash-command autocomplete option."""
-        if event.option_list.id != "slash-autocomplete":
-            return
-        event.stop()
-        option_id = event.option.id
-        selected = next((cmd for cmd in self._slash_commands if cmd.name == option_id), None)
-        if selected is not None:
-            self.accept_autocomplete(selected)
+        """Apply a clicked slash-command or file-mention autocomplete option."""
+        if event.option_list.id == "slash-autocomplete":
+            event.stop()
+            selected = next(
+                (cmd for cmd in self._slash_commands if cmd.name == event.option.id),
+                None,
+            )
+            if selected is not None:
+                self._accept_slash(selected)
+        elif event.option_list.id == "file-mention-autocomplete":
+            event.stop()
+            selected_path = event.option.id or self._mention_popup().selected_path()
+            self._accept_file_mention(selected_path)
 
     def on_prompt_input_submitted(self, message: PromptInput.Submitted) -> None:
         """Forward submitted text from ``PromptInput`` as ``PromptComposer.Submitted``."""
@@ -293,19 +196,91 @@ class PromptComposer(Vertical):
             return
         self.post_message(self.Submitted(message.text))
 
+    def _set_indicator(self, text: str, *, visible: bool) -> None:
+        if self._busy:
+            return
+        indicator = self.query_one("#busy-indicator", Static)
+        indicator.update(text)
+        indicator.set_class(visible, "visible")
+
+    def _prompt_input(self) -> PromptInput:
+        return self.query_one("#prompt-input", PromptInput)
+
+    def _slash_popup(self) -> SlashAutocomplete:
+        return self.query_one("#slash-autocomplete", SlashAutocomplete)
+
+    def _mention_popup(self) -> FileMentionAutocomplete:
+        return self.query_one("#file-mention-autocomplete", FileMentionAutocomplete)
+
+    def _accept_slash(self, selected: SlashCommand) -> bool:
+        prompt_input = self._prompt_input()
+        _row, col = prompt_input.cursor_location
+        replacement = selected.token
+        self._suppress_autocomplete_once = True
+        prompt_input.replace(replacement, (0, 0), (0, col))
+        prompt_input.move_cursor((0, len(replacement)))
+        self._slash_popup().hide()
+        prompt_input.focus()
+        return True
+
+    def _accept_file_mention(self, path: str | None) -> bool:
+        if path is None:
+            return False
+        prompt_input = self._prompt_input()
+        query = extract_mention_query(prompt_input.text, prompt_input.cursor_location)
+        if query is None:
+            self._mention_popup().hide()
+            return False
+        replacement = f"@{path}"
+        start = offset_to_location(prompt_input.text, query.start)
+        end = offset_to_location(prompt_input.text, query.end)
+        updated, cursor_offset = replace_mention_token(prompt_input.text, query, replacement)
+        self._suppress_autocomplete_once = True
+        prompt_input.replace(replacement, start, end)
+        prompt_input.move_cursor(offset_to_location(updated, cursor_offset))
+        self._mention_popup().hide()
+        prompt_input.focus()
+        return True
+
     def _refresh_autocomplete(self) -> None:
-        popup = self.query_one("#slash-autocomplete", SlashAutocomplete)
+        slash = self._slash_popup()
+        mention = self._mention_popup()
         if self._suppress_autocomplete_once:
             self._suppress_autocomplete_once = False
-            popup.hide()
+            slash.hide()
+            mention.hide()
             return
         if self._busy:
-            popup.hide()
+            slash.hide()
+            mention.hide()
             return
-        prompt_input = self.query_one("#prompt-input", PromptInput)
+        prompt_input = self._prompt_input()
         query = extract_slash_query(prompt_input.text, prompt_input.cursor_location)
-        if query is None:
-            popup.hide()
+        if query is not None:
+            mention.hide()
+            slash.show_matches(filter_slash_commands(query, self._slash_commands))
             return
-        matches = filter_slash_commands(query, self._slash_commands)
-        popup.show_matches(matches)
+        slash.hide()
+        mention_query = extract_mention_query(prompt_input.text, prompt_input.cursor_location)
+        if mention_query is None:
+            mention.hide()
+            return
+        self._show_mention_matches(mention_query)
+
+    def _show_mention_matches(self, query: MentionQuery) -> None:
+        cached = self._file_index.cached_paths
+        if cached is None:
+            self._refresh_mention_matches(query.query)
+            return
+        self._mention_popup().show_matches(rank_paths(query.query, cached))
+
+    @work(exclusive=True, group="mentions")
+    async def _refresh_mention_matches(self, query_text: str) -> None:
+        paths = await self._file_index.candidates()
+        if not self.is_mounted:
+            return
+        prompt_input = self._prompt_input()
+        active = extract_mention_query(prompt_input.text, prompt_input.cursor_location)
+        if active is None or active.query != query_text:
+            return
+        self._mention_popup().show_matches(rank_paths(query_text, paths))

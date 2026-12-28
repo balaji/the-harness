@@ -12,6 +12,7 @@ from textual.css.query import NoMatches
 
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
+from the_harness.prompt import resolve_prompt_mentions
 from the_harness.runtime import UndoResult, allowed_reasoning_efforts, next_permission_mode
 from the_harness.session import SessionStorageError
 from the_harness.skills.loader import identified_claude_skills
@@ -117,7 +118,11 @@ class HarnessTuiApp(App[None]):
     def compose(self) -> ComposeResult:
         """Compose the transcript, sticky prompt composer, and live status bar."""
         yield TranscriptView(id="transcript")
-        yield PromptComposer(id="composer", history_path=self._history_path)
+        yield PromptComposer(
+            id="composer",
+            history_path=self._history_path,
+            workspace_root=self._harness.workspace_root,
+        )
         yield StatusBar(self._initial_snapshot, id="status-bar")
 
     async def on_mount(self) -> None:
@@ -565,9 +570,14 @@ class HarnessTuiApp(App[None]):
         try:
             if self._session is None:
                 self._session = await asyncio.to_thread(self._create_session)
+            resolution = await asyncio.to_thread(
+                resolve_prompt_mentions,
+                prompt,
+                self._harness.workspace_root,
+            )
             await transcript.mount(UserMessage(prompt))
             transcript.follow_if_enabled(force=True)
-            self._session.add_user_message(prompt)
+            self._session.add_user_message(resolution.content)
             with self._harness.turn_checkpoint():
                 await self._stream_with_continuation(transcript)
         except asyncio.CancelledError:

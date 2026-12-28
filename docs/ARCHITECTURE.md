@@ -42,6 +42,7 @@ flowchart TD
     tui --> session
     tui --> skills
     tui --> config
+    tui --> prompt
     tui --> utils
     tui --> root
 
@@ -72,9 +73,9 @@ flowchart TD
 | `session/` | Canonical `Session`/`Message`/`TokenUsage` models, OpenAI projection, crash-safe JSONL store & index. | `utils/` |
 | `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `skills/`, `utils/` |
-| `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery. | `skills/`, `tools/`, `utils/` |
+| `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery, `@file` mention parsing/fuzzy indexing/context resolution. | `skills/`, `tools/`, `utils/` |
 | `runtime/` | `AgentLoop`, `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails. | `config/`, `session/`, `tools/`, `utils/` |
-| `tui/` | Textual app, transcript/composer/status widgets, inline approval prompts, diffs, slash commands, autocomplete. | `config/`, `harness`, `logging`, `runtime/`, `session/`, `skills/`, `utils/` (never `openai`, `tools/`, `lsp/`) |
+| `tui/` | Textual app, transcript/composer/status widgets, inline approval prompts, diffs, slash commands, autocomplete (slash commands + `@file` picker). | `config/`, `harness`, `logging`, `prompt/`, `runtime/`, `session/`, `skills/`, `utils/` (never `openai`, `tools/`, `lsp/`) |
 
 ### Root Composition Modules
 
@@ -110,6 +111,8 @@ flowchart TD
 2. Dynamic workspace environment (OS, shell, workspace root, git root, branch, clean/dirty state).
 3. Hierarchically discovered `AGENTS.md` / `CLAUDE.md` files (user-global `~/.config/the-harness/` then `git_root` to `workspace_root`, outermost-to-innermost, size-capped).
 4. Discovered `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` metadata for slash-command invocation and the `Skill` tool.
+
+`Harness.initialize_messages` (headless/eval flows) and `HarnessTuiApp._run_turn` share `prompt/file_mentions.py:resolve_prompt_mentions()` to expand `@path` / `@path:start-end` tokens into line-numbered context blocks after slash-skill expansion; sensitive, external, binary, directory, and oversized mentions become non-fatal notices.
 
 ## Load-Bearing Invariants ("Do NOT Break")
 

@@ -315,3 +315,23 @@ class TestBuiltinSlashCommands:
                 assert len(client.requests) == 1
 
         asyncio.run(_run())
+
+    def test_reasoning_command_on_unlisted_model_does_not_warn_unsupported(
+        self, tmp_path: Path
+    ) -> None:
+        client = FakeStreamClient([])
+        cfg = replace(make_config(provider="openai", model="unlisted-model", models={}))
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, config=cfg)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/reasoning high"))
+                await pilot.pause()
+                notice = str(list(app.query(TranscriptNotice))[-1].render())
+                assert "Reasoning effort set to high" in notice
+                assert "supports_reasoning=false" not in notice
+
+        asyncio.run(_run())
+        assert client.requests == []

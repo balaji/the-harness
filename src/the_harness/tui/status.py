@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from textual.widgets import Static
 
-from the_harness.config import Config, ConfigError
 from the_harness.runtime import PermissionMode, ReasoningEffort, format_usd
+
+if TYPE_CHECKING:
+    from the_harness.config import Config
 
 MISSING_VALUE = "—"
 
@@ -28,10 +31,7 @@ class StatusSnapshot:
 
 def resolve_context_window(config: Config) -> int | None:
     """Return the active model's context window, or ``None`` if unknown."""
-    try:
-        window = config.active_model_spec().context_window
-    except ConfigError:
-        return None
+    window = config.active_model_spec().context_window
     return window if window > 0 else None
 
 

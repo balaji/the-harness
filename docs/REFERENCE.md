@@ -106,17 +106,18 @@ Raw `api_key` fields are **rejected** in TOML configs; always configure `api_key
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.5-flash` | `GEMINI_API_KEY` | Yes |
 | `ollama` | `http://localhost:11434/v1` | `llama3.2` | `OLLAMA_API_KEY` | No |
 
-Built-in default model metadata includes `openrouter:anthropic/claude-haiku-4.5` (`context_window = 200_000`, pricing, tools, vision, and reasoning flags).
+Built-in default model metadata includes `openrouter:anthropic/claude-haiku-4.5` (`context_window = 200_000`, pricing, tools, vision, and reasoning flags). Dynamic model metadata from OpenRouter's `GET /api/v1/models` endpoint is cached locally under `~/.cache/the-harness/` (refreshed in the background when using OpenRouter and the cache is missing or expired) and never blocks startup when offline. Metadata resolution precedence is: project/user TOML override > cached dynamic catalog > built-in default > conservative unpriced fallback (`context_window = 0`, `None` pricing so cost displays as unknown rather than `$0.00`).
 
 ### TOML Schema & Environment Variables
 
-Top-level TOML keys: `provider`, `model`, `base_url`, `request_timeout_seconds` (default `120`), `context_safety_reserve` (default `4096`).
+Top-level TOML keys: `provider`, `model`, `base_url`, `request_timeout_seconds` (default `120`), `context_safety_reserve` (default `4096`), `model_catalog_ttl_seconds` (default `86400`).
 
 ```toml
 provider = "openrouter"
 model = "anthropic/claude-haiku-4.5"
 request_timeout_seconds = 120
 context_safety_reserve = 4096
+model_catalog_ttl_seconds = 86400
 
 [providers.custom]
 base_url = "https://example.com/v1"
@@ -135,7 +136,7 @@ supports_reasoning = true
 context_safety_reserve = 4096
 ```
 
-Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
 
 ## Permission Modes, Reasoning & Safety
 

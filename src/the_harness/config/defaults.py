@@ -1,12 +1,14 @@
 from pathlib import Path
 
 from the_harness.config.models import (
+    DEFAULT_CATALOG_TTL_SECONDS,
     DEFAULT_CONTEXT_SAFETY_RESERVE,
     ModelSpec,
     ProviderProfile,
 )
 
 __all__ = [
+    "DEFAULT_CATALOG_TTL_SECONDS",
     "DEFAULT_CONTEXT_SAFETY_RESERVE",
     "DEFAULT_MODELS",
     "DEFAULT_PROVIDER",

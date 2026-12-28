@@ -268,15 +268,51 @@ class TestConfigErrors:
                 cli_overrides={"provider": "nonexistent"},
             )
 
-    def test_unknown_model_spec_raises_config_error(self, tmp_path: Path) -> None:
+    def test_unknown_model_spec_returns_conservative_unpriced_fallback(
+        self, tmp_path: Path
+    ) -> None:
         config = load_config(
             cwd=tmp_path,
             user_config_path=tmp_path / "missing.toml",
             project_config_path=tmp_path / "missing2.toml",
             env={},
         )
-        with pytest.raises(ConfigError, match="Unknown model"):
-            config.get_model_spec("does-not-exist")
+        spec = config.get_model_spec("does-not-exist")
+        assert spec == ModelSpec(
+            id="does-not-exist",
+            provider="openrouter",
+            context_window=0,
+            input_cost_per_million=None,
+            output_cost_per_million=None,
+            cache_read_cost_per_million=None,
+            supports_tools=True,
+            supports_vision=False,
+            supports_reasoning=False,
+            context_safety_reserve=None,
+            is_fallback=True,
+        )
+
+    @pytest.mark.parametrize("raw_value", ["0", "-10", "true", '"abc"'])
+    def test_invalid_toml_model_catalog_ttl_rejected(self, tmp_path: Path, raw_value: str) -> None:
+        bad_cfg = tmp_path / "bad_ttl.toml"
+        bad_cfg.write_text(f"model_catalog_ttl_seconds = {raw_value}\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="positive integer"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=bad_cfg,
+                env={},
+            )
+
+    @pytest.mark.parametrize("env_value", ["0", "-5", "not-an-int"])
+    def test_invalid_env_model_catalog_ttl_rejected(self, tmp_path: Path, env_value: str) -> None:
+        with pytest.raises(ConfigError, match="HARNESS_MODEL_CATALOG_TTL_SECONDS"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=tmp_path / "missing2.toml",
+                env={"HARNESS_MODEL_CATALOG_TTL_SECONDS": env_value},
+            )
 
     @pytest.mark.parametrize("raw_value", ["0", "-10", "true", '"abc"'])
     def test_invalid_toml_context_safety_reserve_rejected(

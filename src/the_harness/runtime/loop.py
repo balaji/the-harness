@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 from openai import APIError, AsyncOpenAI, OpenAIError
 
-from the_harness.config import Config, ConfigError, ModelSpec
 from the_harness.runtime.context_budget import (
     CONTEXT_OVERFLOW_CAUSE,
     ContextBudgetExceededError,
@@ -38,6 +37,7 @@ from the_harness.session import Session, TokenUsage, ToolCallRecord
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
+    from the_harness.config import Config, ModelSpec
     from the_harness.tools import ToolContext, ToolRegistry
     from the_harness.tools.lsp import LSPTool
 
@@ -330,10 +330,7 @@ class AgentLoop:
         )
 
     def _resolve_model_spec(self) -> ModelSpec | None:
-        try:
-            return self._config.active_model_spec()
-        except ConfigError:
-            return None
+        return self._config.active_model_spec()
 
     def _known_secrets(self) -> tuple[str, ...]:
         api_key = getattr(self._client, "api_key", None)

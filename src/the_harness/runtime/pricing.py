@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from the_harness.config.models import ConfigError
 from the_harness.session.models import TokenUsage
 
 if TYPE_CHECKING:
@@ -181,10 +180,7 @@ def _resolve_spec_for_key(config: Config, model_key: str) -> ModelSpec | None:
         provider, model_id = model_key.split(":", 1)
     else:
         provider, model_id = config.provider, model_key
-    try:
-        return config.get_model_spec(model_id, provider=provider)
-    except ConfigError:
-        return None
+    return config.get_model_spec(model_id, provider=provider)
 
 
 def _display_model_key(model_key: str) -> str:

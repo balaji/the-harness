@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
     from openai.types.chat import ChatCompletionMessageParam
 
+    from the_harness.runtime import RetryPolicy
     from the_harness.skills.skill import AsyncSubagentRunner, Skill
 
 SUBAGENT_SYSTEM_PROMPT = (
@@ -88,6 +89,7 @@ class Harness:
         context_safety_reserve: int | None = None,
         session_store: SessionStore | None = None,
         checkpoint_store: CheckpointStore | None = None,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
         self._config = config
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
@@ -111,6 +113,7 @@ class Harness:
         self._checkpoint_store = (
             checkpoint_store if checkpoint_store is not None else CheckpointStore()
         )
+        self._retry_policy = retry_policy
         self._file_snapshots: dict[Path, FileSnapshot] = {}
 
     @property
@@ -325,6 +328,7 @@ class Harness:
             client,
             applier=self._record_compaction,
             safety_reserve_override=self._context_safety_reserve,
+            retry_policy=self._retry_policy,
             secrets=self.known_secrets(),
         )
         try:
@@ -449,6 +453,7 @@ class Harness:
             max_turns=self.max_turns,
             max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
+            retry_policy=self._retry_policy,
             reasoning_effort=self._reasoning_effort,
             context_safety_reserve=self._context_safety_reserve,
             checkpoint_store=self._checkpoint_store,

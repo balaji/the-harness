@@ -95,7 +95,7 @@ flowchart TD
 ### 2. Turn Execution (`AgentLoop`)
 
 1. `Harness.stream(session)` builds a `ToolContext` (workspace root, optional `LSPTool`, subagent runner, session `allowed_read_paths`) and runs `AgentLoop`.
-2. Before each API call, `runtime/auto_compaction.py:AutoCompactor` checks whether context usage approaches `85%` of `context_window` (after #64 pruning) and, if needed, compacts older turns while preserving the full raw transcript via `SessionStore.record_compaction()`. Then `runtime/context_budget.py:prepare_request_messages()` projects `Session` via `session/projection.py`, estimates input tokens, and prunes bulky stale tool outputs when approaching `context_window - safety_reserve`.
+2. Before each API call, `runtime/auto_compaction.py:AutoCompactor` checks whether context usage approaches `85%` of `context_window` (after stale tool-output pruning) and, if needed, compacts older turns while preserving the full raw transcript via `SessionStore.record_compaction()`. Then `runtime/context_budget.py:prepare_request_messages()` projects `Session` via `session/projection.py`, estimates input tokens, and prunes bulky stale tool outputs when approaching `context_window - safety_reserve`.
 3. `AsyncOpenAI` streams chat completions (`stream=True`, `include_usage=True` with HTTP 400 fallback). `StreamAccumulator` reassembles indexed `tool_calls` chunks, normalizes reasoning fields, and emits `TextDelta` / `ReasoningDelta`.
 4. `AgentLoop` executes requested tool calls sequentially via `runtime/tool_execution.py`:
    - `ToolRegistry.prepare_call()` parses and validates JSON arguments against the tool's JSON Schema.

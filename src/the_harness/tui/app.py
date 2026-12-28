@@ -402,12 +402,15 @@ class HarnessTuiApp(App[None]):
         try:
             if self._session is None:
                 self._session = await asyncio.to_thread(self._create_session)
+            if not self.is_mounted:
+                return
             await run_manual_compaction(
                 self._harness,
                 self._session,
                 focus or None,
                 transcript=self.query_one("#transcript", TranscriptView),
                 status_bar=self.query_one("#status-bar", StatusBar),
+                is_mounted=lambda: self.is_mounted,
             )
         except asyncio.CancelledError:
             if self.is_mounted:

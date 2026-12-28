@@ -13,6 +13,8 @@ from the_harness.runtime import (
 from the_harness.tui.widgets import TranscriptNotice
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from the_harness.harness import Harness
     from the_harness.session import Session
     from the_harness.tui.status import StatusBar
@@ -56,13 +58,14 @@ def format_compaction_failed(event: CompactionFailed) -> tuple[str, str]:
     )
 
 
-async def run_manual_compaction(
+async def run_manual_compaction(  # noqa: PLR0913
     harness: Harness,
     session: Session,
     focus: str | None,
     *,
     transcript: TranscriptView,
     status_bar: StatusBar,
+    is_mounted: Callable[[], bool] = lambda: True,
 ) -> None:
     """Run ``/compact [focus]``, mounting progress/result notices and refreshing ``ctx:``."""
     start = CompactionStart(0, "manual", 0, status_bar.snapshot.context_window)
@@ -70,14 +73,21 @@ async def run_manual_compaction(
     try:
         result = await harness.compact_session(session, focus=focus)
     except (CompactionError, ConfigError) as exc:
+        if not is_mounted():
+            return
         text, css_class = format_compaction_failed(CompactionFailed(0, "manual", str(exc)))
         await _mount_notice(transcript, text, css_class)
+        return
+    if not is_mounted():
         return
     complete = CompactionComplete(
         0, "manual", result.tokens_before, result.tokens_after, result.summarized_messages
     )
     await _mount_notice(transcript, format_compaction_complete(complete), "notice-info")
-    status_bar.update_fields(context_tokens=result.tokens_after)
+    status_bar.update_fields(
+        context_tokens=result.tokens_after,
+        estimated_cost=session.usage.estimated_cost,
+    )
 
 
 async def _mount_notice(transcript: TranscriptView, text: str, css_class: str) -> None:

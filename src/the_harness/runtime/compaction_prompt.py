@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from the_harness.session import Message
+from the_harness.runtime.context_budget import ContextBudget, estimate_request_tokens
+from the_harness.session import Message, to_openai_messages
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from the_harness.session import Session
 
 COMPACTION_SECTIONS: tuple[str, ...] = (
     "Active User Goal & Constraints",
@@ -15,6 +19,10 @@ COMPACTION_SECTIONS: tuple[str, ...] = (
     "Active Tasks & Next Steps",
 )
 COMPACTION_EXTRA_KEY = "compaction"
+COMPACTION_TURN_COUNT_KEY = "compaction_turn_count"
+COMPACTION_CONTINUATION_PROMPT = (
+    "Continue the active task from the compaction summary above without redoing completed steps."
+)
 SUMMARY_HEADER = (
     "[Conversation compacted] The earlier conversation was summarized to free context. "
     "Continue the work using this summary:"
@@ -24,6 +32,7 @@ TRUNCATION_MARKER = "\n\n[... middle of transcript truncated to fit the compacti
 TOOL_RESULT_CHAR_LIMIT = 2_000
 TOOL_ARGS_CHAR_LIMIT = 1_000
 _HEAD_SHARE = 0.25
+_TAIL_SHARE = 0.3
 
 _SECTION_HEADINGS = "\n".join(
     f"## {index}. {title}" for index, title in enumerate(COMPACTION_SECTIONS, start=1)
@@ -47,6 +56,64 @@ when known) and their outcomes, including key failures. Write "None run" if none
 - If the transcript contains an earlier compaction summary, merge its still-relevant content.
 - Write "None" for any section with nothing to report. Never invent facts.
 - Be concise (at most about 1,200 words). Do not call tools."""
+
+
+@dataclass(frozen=True)
+class CompactionPlan:
+    """Partition of session messages into kept system messages, summarized head, and kept tail."""
+
+    system: list[Message]
+    head: list[Message]
+    tail: list[Message]
+
+
+def tail_token_limit_for_budget(budget: ContextBudget | None, fallback_tokens: int) -> int:
+    """Return the token allowance for retaining the latest user turn during compaction."""
+    return int(budget.effective_limit * _TAIL_SHARE) if budget else fallback_tokens
+
+
+def plan_compaction(
+    messages: Sequence[Message],
+    *,
+    retain_tail: bool,
+    tail_token_limit: int,
+) -> CompactionPlan:
+    """Split ``messages`` so the head is summarized and the latest user request may be kept."""
+    system = [msg for msg in messages if msg.role == "system"]
+    convo = [msg for msg in messages if msg.role != "system"]
+    last_user = next(
+        (
+            idx
+            for idx in range(len(convo) - 1, -1, -1)
+            if convo[idx].role == "user"
+            and not is_compaction_summary(convo[idx])
+            and not is_compaction_continuation(convo[idx])
+        ),
+        None,
+    )
+    if not retain_tail:
+        return CompactionPlan(system, convo, [])
+    if last_user is None:
+        return CompactionPlan(system, convo, [build_continuation_message()] if convo else [])
+    head_before = convo[:last_user]
+    tail = convo[last_user:]
+    if head_before and estimate_request_tokens(to_openai_messages(tail)) <= tail_token_limit:
+        return CompactionPlan(system, head_before, tail)
+    if not convo[last_user + 1 :]:
+        return CompactionPlan(system, head_before, [convo[last_user]])
+    return CompactionPlan(system, convo, [build_continuation_message()])
+
+
+def can_compact(
+    messages: Sequence[Message],
+    *,
+    retain_tail: bool,
+    tail_token_limit: int,
+) -> bool:
+    """Return whether ``messages`` has any non-system content eligible for summarization."""
+    return bool(
+        plan_compaction(messages, retain_tail=retain_tail, tail_token_limit=tail_token_limit).head
+    )
 
 
 def build_compaction_request(
@@ -76,16 +143,32 @@ def render_transcript(messages: Sequence[Message], *, max_chars: int) -> str:
     return _fit_text("\n\n".join(block for block in blocks if block), max_chars)
 
 
-def build_summary_messages(summary: str) -> list[Message]:
+def build_summary_messages(
+    summary: str,
+    *,
+    turn_usage_count: int | None = None,
+) -> list[Message]:
     """Return the summary user message and assistant acknowledgement for a compacted view."""
+    extras: dict[str, Any] = {COMPACTION_EXTRA_KEY: "summary"}
+    if turn_usage_count is not None:
+        extras[COMPACTION_TURN_COUNT_KEY] = turn_usage_count
     return [
         Message(
             role="user",
             content=f"{SUMMARY_HEADER}\n\n{summary}",
-            provider_extras={COMPACTION_EXTRA_KEY: "summary"},
+            provider_extras=extras,
         ),
         Message(role="assistant", content=SUMMARY_ACK),
     ]
+
+
+def build_continuation_message() -> Message:
+    """Return a synthetic user message directing continuation from a compaction summary."""
+    return Message(
+        role="user",
+        content=COMPACTION_CONTINUATION_PROMPT,
+        provider_extras={COMPACTION_EXTRA_KEY: "continuation"},
+    )
 
 
 def is_compaction_summary(message: Message) -> bool:
@@ -98,8 +181,38 @@ def is_compaction_ack(message: Message) -> bool:
     return message.role == "assistant" and not message.tool_calls and message.content == SUMMARY_ACK
 
 
+def is_compaction_continuation(message: Message) -> bool:
+    """Return whether ``message`` is a synthetic continuation prompt inserted by compaction."""
+    return (
+        message.role == "user"
+        and message.provider_extras.get(COMPACTION_EXTRA_KEY) == "continuation"
+    )
+
+
+def has_stale_turn_usage(session: Session) -> bool:
+    """Return whether ``session.turn_usage[-1]`` predates or equals the latest compaction."""
+    summary_msg = next(
+        (msg for msg in reversed(session.messages) if is_compaction_summary(msg)),
+        None,
+    )
+    if summary_msg is None:
+        return False
+    recorded_count = summary_msg.provider_extras.get(COMPACTION_TURN_COUNT_KEY)
+    if isinstance(recorded_count, int):
+        return len(session.turn_usage) <= recorded_count
+    last_assistant = next(
+        (msg for msg in reversed(session.messages) if msg.role == "assistant"),
+        None,
+    )
+    return last_assistant is not None and is_compaction_ack(last_assistant)
+
+
 def _render_message(message: Message, tool_names: dict[str, str]) -> str:
-    if message.role == "system" or is_compaction_ack(message):
+    if (
+        message.role == "system"
+        or is_compaction_ack(message)
+        or is_compaction_continuation(message)
+    ):
         return ""
     if is_compaction_summary(message):
         return f"PREVIOUS COMPACTION SUMMARY:\n{message.content or ''}"

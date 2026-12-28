@@ -4,8 +4,11 @@ import asyncio
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
+import httpx2
 import pytest
+from openai import BadRequestError
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk, make_config, make_usage
 from the_harness.config import Config, ModelSpec
@@ -16,16 +19,21 @@ from the_harness.runtime import (
     NOTHING_TO_COMPACT,
     AgentEvent,
     AgentLoop,
+    AutoCompactor,
     CompactionComplete,
     CompactionError,
     CompactionFailed,
     CompactionStart,
     Compactor,
     ContextBudget,
+    RetryPolicy,
     TurnComplete,
     TurnError,
     auto_compact_limit,
+    build_continuation_message,
+    has_stale_turn_usage,
     is_compaction_ack,
+    is_compaction_continuation,
     is_compaction_summary,
     plan_compaction,
 )
@@ -40,7 +48,7 @@ from the_harness.session import Message, Session, SessionStore, TokenUsage, Tool
 from the_harness.tools import ToolContext, ToolRegistry
 from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS, filter_slash_commands
 from the_harness.tui.commands import parse_builtin_command
-from the_harness.tui.compaction import COMPACTED_HISTORY_NOTICE
+from the_harness.tui.compaction import COMPACTED_HISTORY_NOTICE, run_manual_compaction
 from the_harness.tui.composer import PromptComposer
 from the_harness.tui.hydration import hydrate_transcript, status_updates_for_session
 from the_harness.tui.status import StatusBar
@@ -71,6 +79,7 @@ def _config_with_window(
     *,
     safety_reserve: int = 200,
     model: str = "test-model",
+    priced: bool = False,
 ) -> Config:
     base = make_config(model=model)
     spec = ModelSpec(
@@ -78,12 +87,18 @@ def _config_with_window(
         provider=base.provider,
         context_window=context_window,
         context_safety_reserve=safety_reserve,
+        input_cost_per_million=1.0 if priced else None,
+        output_cost_per_million=2.0 if priced else None,
     )
     return replace(
         base,
         context_safety_reserve=safety_reserve,
         models={f"{base.provider}:{model}": spec},
     )
+
+
+async def _noop_sleep(_delay: float) -> None:
+    return None
 
 
 def _sample_session(workspace: Path | None = None) -> Session:
@@ -184,8 +199,17 @@ class TestCompactionPromptAndPlan:
         )
         single_with_tools.add_tool_message("t1", "huge output")
         plan = plan_compaction(single_with_tools.messages, retain_tail=True, tail_token_limit=500)
-        assert [m.content for m in plan.tail] == ["inspect"]
-        assert [m.role for m in plan.head] == ["assistant", "tool"]
+        assert [m.role for m in plan.head] == ["user", "assistant", "tool"]
+        assert len(plan.tail) == 1
+        assert is_compaction_continuation(plan.tail[0])
+
+        large_unanswered = _sample_session()
+        large_unanswered.add_user_message("huge new request " * 200)
+        unanswered_plan = plan_compaction(
+            large_unanswered.messages, retain_tail=True, tail_token_limit=50
+        )
+        assert unanswered_plan.tail == [large_unanswered.messages[-1]]
+        assert unanswered_plan.head == large_unanswered.messages[1:-1]
 
         summary_only = Session()
         summary_only.add_system_message("sys")
@@ -193,8 +217,23 @@ class TestCompactionPromptAndPlan:
         summary_plan = plan_compaction(
             summary_only.messages, retain_tail=True, tail_token_limit=500
         )
-        assert summary_plan.tail == []
+        assert len(summary_plan.tail) == 1
+        assert is_compaction_continuation(summary_plan.tail[0])
         assert len(summary_plan.head) == 2
+
+        repeated = Session()
+        repeated.add_system_message("sys")
+        repeated.messages.extend(build_summary_messages("first summary"))
+        repeated.append_message(build_continuation_message())
+        repeated.add_assistant_message(
+            tool_calls=(ToolCallRecord(id="t2", name="Read", arguments="{}"),)
+        )
+        repeated.add_tool_message("t2", "more output")
+        repeated_plan = plan_compaction(repeated.messages, retain_tail=True, tail_token_limit=500)
+        assert len(repeated_plan.tail) == 1
+        assert is_compaction_continuation(repeated_plan.tail[0])
+        assert repeated_plan.head == repeated.messages[1:]
+        assert repeated_plan.tail[-1].role == "user"
 
 
 class TestCompactorAndPersistence:
@@ -228,9 +267,12 @@ class TestCompactorAndPersistence:
         assert [m.to_dict() for m in loaded_raw] == raw_snapshot
 
     def test_empty_session_and_failures_leave_session_unchanged(self, tmp_path: Path) -> None:
+        no_retry = RetryPolicy(max_retries=0)
         empty = Session(workspace_root=tmp_path)
         empty.add_system_message("sys")
-        compactor = Compactor(_config_with_window(200_000), FakeStreamClient([]))
+        compactor = Compactor(
+            _config_with_window(200_000), FakeStreamClient([]), retry_policy=no_retry
+        )
         with pytest.raises(CompactionError, match=NOTHING_TO_COMPACT):
             asyncio.run(compactor.compact(empty))
 
@@ -242,6 +284,7 @@ class TestCompactorAndPersistence:
         err_compactor = Compactor(
             _config_with_window(200_000),
             failing_client,
+            retry_policy=no_retry,
             secrets=("secret-token-123",),
         )
         with pytest.raises(CompactionError) as exc_info:
@@ -249,10 +292,12 @@ class TestCompactorAndPersistence:
         assert "secret-token-123" not in str(exc_info.value)
         assert [m.to_dict() for m in session.messages] == before
         assert session.updated_at == updated_at
+        assert session.usage == TokenUsage()
 
         empty_reply_compactor = Compactor(
             _config_with_window(200_000),
             FakeStreamClient([[make_chunk(content="   ", finish_reason="stop")]]),
+            retry_policy=no_retry,
         )
         with pytest.raises(CompactionError, match="empty summary"):
             asyncio.run(empty_reply_compactor.compact(session))
@@ -262,14 +307,113 @@ class TestCompactorAndPersistence:
             raise OSError("disk full")
 
         disk_compactor = Compactor(
-            _config_with_window(200_000),
-            FakeStreamClient([[make_chunk(content=_STRUCTURED_SUMMARY, finish_reason="stop")]]),
+            _config_with_window(200_000, priced=True),
+            FakeStreamClient(
+                [
+                    [
+                        make_chunk(content=_STRUCTURED_SUMMARY, finish_reason="stop"),
+                        make_chunk(usage=make_usage(400, 100)),
+                    ]
+                ]
+            ),
             applier=_failing_applier,
+            retry_policy=no_retry,
         )
         with pytest.raises(CompactionError, match="disk full"):
             asyncio.run(disk_compactor.compact(session))
         assert [m.to_dict() for m in session.messages] == before
         assert session.updated_at == updated_at
+        assert session.usage == TokenUsage()
+        assert session.turn_usage == []
+        assert session.model_usage == {}
+        assert session.model_turns == {}
+
+    def test_retry_stream_options_fallback_and_usage_accounting(self, tmp_path: Path) -> None:
+        session = _sample_session(tmp_path)
+        request = httpx2.Request("POST", "https://example.invalid/v1/chat/completions")
+        response = httpx2.Response(
+            400,
+            request=request,
+            json={"error": {"message": "Unknown parameter: stream_options.include_usage"}},
+        )
+        rejection = BadRequestError(
+            "Unknown parameter: stream_options.include_usage",
+            response=response,
+            body={"error": {"message": "Unknown parameter: stream_options.include_usage"}},
+        )
+        client = FakeStreamClient(
+            [
+                [ConnectionError("transient blip")],
+                [
+                    make_chunk(content=_STRUCTURED_SUMMARY, finish_reason="stop"),
+                    make_chunk(usage=make_usage(500, 80)),
+                ],
+            ]
+        )
+        compactor = Compactor(
+            _config_with_window(200_000, priced=True),
+            client,
+            retry_policy=RetryPolicy(max_retries=1, base_delay=0.0, sleep=_noop_sleep),
+        )
+        result = asyncio.run(compactor.compact(session))
+        assert result.usage is not None
+        assert result.usage.input_tokens == 500
+        assert result.usage.output_tokens == 80
+        assert result.usage.estimated_cost is not None
+        assert session.usage == result.usage
+        assert "openrouter:test-model" in session.model_usage
+        assert "stream_options" in client.requests[0]
+        assert len(client.requests) == 2
+
+        class _RejectingClient:
+            def __init__(self) -> None:
+                self.calls: list[dict[str, Any]] = []
+                self.chat = type(
+                    "_Chat", (), {"completions": type("_Comp", (), {"create": self._create})()}
+                )()
+
+            async def _create(self, **kwargs: Any) -> Any:
+                self.calls.append(kwargs)
+                if len(self.calls) == 1:
+                    raise rejection
+
+                async def _gen() -> Any:
+                    yield make_chunk(content=_STRUCTURED_SUMMARY, finish_reason="stop")
+
+                return _gen()
+
+        rejecting = _RejectingClient()
+        fallback_compactor = Compactor(
+            _config_with_window(200_000, priced=True),
+            rejecting,
+            retry_policy=RetryPolicy(max_retries=0),
+        )
+        fallback_session = _sample_session(tmp_path)
+        fallback_result = asyncio.run(fallback_compactor.compact(fallback_session))
+        assert "stream_options" in rejecting.calls[0]
+        assert "stream_options" not in rejecting.calls[1]
+        assert fallback_result.usage is not None
+        assert fallback_result.usage.input_tokens > 0
+        assert fallback_result.usage.estimated_cost is not None
+
+    def test_record_compaction_keeps_memory_synced_if_index_update_fails(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        store = SessionStore(tmp_path / "sessions")
+        session = _sample_session(tmp_path)
+        store.save_session(session)
+        compacted = [session.messages[0], *build_summary_messages(_STRUCTURED_SUMMARY)]
+
+        with (
+            patch.object(store, "_upsert_index", side_effect=OSError("index locked")),
+            caplog.at_level(logging.WARNING, logger="the_harness"),
+        ):
+            summary = store.record_compaction(session, compacted, summary=_STRUCTURED_SUMMARY)
+
+        assert summary.id == session.id
+        assert len(session.messages) == 3
+        assert len(store.load_session(tmp_path, session.id).messages) == 3
+        assert any("failed to update index" in rec.getMessage() for rec in caplog.records)
 
 
 class TestAutoCompactionInAgentLoop:
@@ -364,6 +508,7 @@ class TestAutoCompactionInAgentLoop:
             ToolRegistry(),
             ToolContext(),
             client=client,
+            retry_policy=RetryPolicy(max_retries=0),
         )
 
         events = asyncio.run(_collect_async(loop, session, "next"))
@@ -373,6 +518,31 @@ class TestAutoCompactionInAgentLoop:
         assert isinstance(events[-1], TurnComplete)
         assert events[-1].content == "still works"
         assert not any(is_compaction_summary(m) for m in session.messages)
+
+    def test_stale_turn_usage_ignored_with_retained_assistant_tail(self, tmp_path: Path) -> None:
+        session = Session(workspace_root=tmp_path)
+        session.add_system_message("sys")
+        session.record_usage(TokenUsage(input_tokens=950, output_tokens=20))
+        session.messages.extend(
+            build_summary_messages(_STRUCTURED_SUMMARY, turn_usage_count=len(session.turn_usage))
+        )
+        session.add_user_message("latest")
+        session.add_assistant_message("partial reply")
+
+        assert has_stale_turn_usage(session)
+        updates = status_updates_for_session(session)
+        assert updates["context_tokens"] is not None
+        assert updates["context_tokens"] < 950
+
+        auto = AutoCompactor(
+            _config_with_window(1_000, safety_reserve=100), FakeStreamClient([]), threshold=0.85
+        )
+        assert auto._session_observed_tokens(session) == 0
+
+        session.record_usage(TokenUsage(input_tokens=210, output_tokens=15))
+        assert not has_stale_turn_usage(session)
+        assert auto._session_observed_tokens(session) == 210
+        assert status_updates_for_session(session)["context_tokens"] == 210
 
     def test_pruning_below_threshold_skips_auto_compaction(self) -> None:
         # Stale tool output is ~500 tokens, base is ~100 tokens; after pruning total is < 850.
@@ -522,6 +692,13 @@ class TestTuiCompaction:
             ]
         )
         app = make_app(tmp_path, client)
+        app._harness = Harness(
+            config=make_config(),
+            workspace_root=tmp_path,
+            registry=ToolRegistry(),
+            client=client,
+            retry_policy=RetryPolicy(max_retries=0),
+        )
 
         async def _run() -> None:
             async with app.run_test() as pilot:
@@ -607,6 +784,53 @@ class TestTuiCompaction:
                 assert app.query_one("#status-bar", StatusBar) is not None
 
         asyncio.run(_run())
+
+    def test_run_manual_compaction_skips_ui_updates_when_unmounted(self, tmp_path: Path) -> None:
+        session = _sample_session(tmp_path)
+        client = FakeStreamClient([[make_chunk(content=_STRUCTURED_SUMMARY, finish_reason="stop")]])
+        harness = Harness(
+            config=_config_with_window(200_000),
+            workspace_root=tmp_path,
+            registry=ToolRegistry(),
+            client=client,
+            session_store=SessionStore(tmp_path / "sessions"),
+        )
+        mounted = True
+
+        class _FakeTranscript:
+            def __init__(self) -> None:
+                self.notices: list[str] = []
+
+            async def mount(self, widget: TranscriptNotice) -> None:
+                nonlocal mounted
+                self.notices.append(str(widget.render()))
+                mounted = False
+
+            def follow_if_enabled(self, *, force: bool = False) -> None:
+                _ = force
+
+        class _FakeStatusBar:
+            def __init__(self) -> None:
+                self.snapshot = type("_Snap", (), {"context_window": 200_000})()
+                self.updates: list[dict[str, object]] = []
+
+            def update_fields(self, **kwargs: object) -> None:
+                self.updates.append(kwargs)
+
+        transcript = _FakeTranscript()
+        status_bar = _FakeStatusBar()
+        asyncio.run(
+            run_manual_compaction(
+                harness,
+                session,
+                None,
+                transcript=transcript,  # type: ignore[arg-type]
+                status_bar=status_bar,  # type: ignore[arg-type]
+                is_mounted=lambda: mounted,
+            )
+        )
+        assert len(transcript.notices) == 1
+        assert status_bar.updates == []
 
 
 async def _collect_async(

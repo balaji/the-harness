@@ -264,7 +264,11 @@ class TranscriptEventController:
             text, css_class = format_compaction_start(event), "notice-info"
         elif isinstance(event, CompactionComplete):
             text, css_class = format_compaction_complete(event), "notice-info"
-            self._get_status_bar().update_fields(context_tokens=event.tokens_after)
+            session = self._get_session()
+            updates: dict[str, int | float | None] = {"context_tokens": event.tokens_after}
+            if session is not None:
+                updates["estimated_cost"] = session.usage.estimated_cost
+            self._get_status_bar().update_fields(**updates)
         else:
             text, css_class = format_compaction_failed(event)
         await transcript.mount(TranscriptNotice(text, classes=css_class))

@@ -281,6 +281,11 @@ def _merge_extras(target: dict[str, Any], incoming: dict[str, Any]) -> None:
             target[key] = copy.deepcopy(value)
 
 
+def extract_chunk_usage(chunk: Any) -> TokenUsage | None:
+    """Extract normalized ``TokenUsage`` from a streaming completion chunk, if present."""
+    return _extract_usage(chunk)
+
+
 def _extract_usage(chunk: Any) -> TokenUsage | None:
     usage = getattr(chunk, "usage", None)
     if usage is None:

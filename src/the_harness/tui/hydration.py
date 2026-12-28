@@ -7,7 +7,9 @@ from the_harness.runtime import (
     ToolCallStart,
     classify_execution_result,
     estimate_session_tokens,
+    has_stale_turn_usage,
     is_compaction_ack,
+    is_compaction_continuation,
     is_compaction_summary,
 )
 from the_harness.tui.compaction import COMPACTED_HISTORY_NOTICE
@@ -25,11 +27,7 @@ _MISSING_TOOL_RESULT = "No result recorded (interrupted)"
 
 def status_updates_for_session(session: Session) -> dict[str, int | float | None]:
     """Return status bar usage and cost fields derived from ``session``."""
-    last_assistant = next(
-        (msg for msg in reversed(session.messages) if msg.role == "assistant"),
-        None,
-    )
-    if last_assistant is not None and is_compaction_ack(last_assistant):
+    if has_stale_turn_usage(session):
         context_tokens = estimate_session_tokens(session)
     else:
         context_tokens = session.turn_usage[-1].input_tokens if session.turn_usage else 0
@@ -55,7 +53,7 @@ async def hydrate_transcript(
             await transcript.mount(
                 TranscriptNotice(COMPACTED_HISTORY_NOTICE, classes="notice-info")
             )
-        elif is_compaction_ack(message):
+        elif is_compaction_ack(message) or is_compaction_continuation(message):
             continue
         elif message.role == "user":
             await transcript.mount(UserMessage(message.content or ""))

@@ -118,6 +118,7 @@ class AgentLoop:
             threshold=auto_compact_threshold,
             applier=compaction_applier,
             safety_reserve_override=context_safety_reserve,
+            retry_policy=self._retry_policy,
             secrets=self._known_secrets(),
         )
 
@@ -189,11 +190,7 @@ class AgentLoop:
             return
 
         recorded = accumulator.record_assistant_message(session)
-        turn_usage = self._resolve_turn_usage(turn, accumulator, recorded, prepared)
-        model_key = f"{self._config.provider}:{self._config.model}"
-        session.record_usage(turn_usage, model_key=model_key)
-        self._auto_compactor.observe_input_tokens(turn_usage.input_tokens)
-        yield TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
+        yield self._record_turn_usage(turn, accumulator, recorded, prepared, session)
 
         terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
         if terminal_event is not None:
@@ -207,6 +204,20 @@ class AgentLoop:
                 yield event
                 if isinstance(event, TurnError):
                     return
+
+    def _record_turn_usage(
+        self,
+        turn: int,
+        accumulator: StreamAccumulator,
+        recorded: Any,
+        prepared: PreparedRequest,
+        session: Session,
+    ) -> TurnUsage:
+        turn_usage = self._resolve_turn_usage(turn, accumulator, recorded, prepared)
+        model_key = f"{self._config.provider}:{self._config.model}"
+        session.record_usage(turn_usage, model_key=model_key)
+        self._auto_compactor.observe_input_tokens(turn_usage.input_tokens)
+        return TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
 
     async def _stream_turn(
         self,

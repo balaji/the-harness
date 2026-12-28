@@ -17,7 +17,10 @@ from the_harness.runtime.compaction import (
 )
 from the_harness.runtime.compaction_prompt import (
     COMPACTION_SECTIONS,
+    build_continuation_message,
+    has_stale_turn_usage,
     is_compaction_ack,
+    is_compaction_continuation,
     is_compaction_summary,
 )
 from the_harness.runtime.context_budget import (
@@ -139,6 +142,7 @@ __all__ = [
     "UndoResult",
     "allowed_reasoning_efforts",
     "auto_compact_limit",
+    "build_continuation_message",
     "build_reasoning_request_kwargs",
     "clamp_reasoning_effort",
     "classify_execution_result",
@@ -150,7 +154,9 @@ __all__ = [
     "format_cost_report",
     "format_usage_summary",
     "format_usd",
+    "has_stale_turn_usage",
     "is_compaction_ack",
+    "is_compaction_continuation",
     "is_compaction_summary",
     "is_model_priced",
     "next_permission_mode",

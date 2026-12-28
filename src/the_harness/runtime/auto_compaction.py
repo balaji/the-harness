@@ -10,7 +10,7 @@ from the_harness.runtime.compaction import (
     estimate_session_tokens,
     tail_token_limit_for_budget,
 )
-from the_harness.runtime.compaction_prompt import is_compaction_ack
+from the_harness.runtime.compaction_prompt import has_stale_turn_usage
 from the_harness.runtime.context_budget import (
     ContextBudget,
     ContextBudgetExceededError,
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from the_harness.config import Config
     from the_harness.runtime.compaction import CompactionApplier
     from the_harness.runtime.events import AgentEvent
+    from the_harness.runtime.retry import RetryPolicy
     from the_harness.session import Session
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,7 @@ class AutoCompactor:
         threshold: float | None,
         applier: CompactionApplier | None = None,
         safety_reserve_override: int | None = None,
+        retry_policy: RetryPolicy | None = None,
         secrets: Iterable[str] = (),
     ) -> None:
         if threshold is not None and (isinstance(threshold, bool) or not 0 < threshold <= 1):
@@ -58,6 +60,7 @@ class AutoCompactor:
             client,
             applier=applier,
             safety_reserve_override=safety_reserve_override,
+            retry_policy=retry_policy,
             secrets=secrets,
         )
         self._active = threshold is not None
@@ -134,13 +137,7 @@ class AutoCompactor:
         return budget
 
     def _session_observed_tokens(self, session: Session) -> int:
-        if self._compacted_in_run or not session.turn_usage:
-            return self._observed_input_tokens
-        last_assistant = next(
-            (msg for msg in reversed(session.messages) if msg.role == "assistant"),
-            None,
-        )
-        if last_assistant is not None and is_compaction_ack(last_assistant):
+        if self._compacted_in_run or not session.turn_usage or has_stale_turn_usage(session):
             return self._observed_input_tokens
         return max(self._observed_input_tokens, session.turn_usage[-1].input_tokens)
 

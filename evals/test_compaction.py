@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from evals.harness import run_eval, snapshot_workspace
-from the_harness.config import Config, ConfigError, ModelSpec
 from the_harness.harness import Harness
 from the_harness.prompt import build_system_prompt
 from the_harness.runtime import (
@@ -26,6 +25,8 @@ from the_harness.tui.widgets import AssistantMessage, TranscriptNotice
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from the_harness.config import Config
 
 pytestmark = pytest.mark.eval
 
@@ -47,20 +48,11 @@ def _with_constrained_model(
     context_window: int,
     safety_reserve: int,
 ) -> Config:
-    try:
-        base_spec = config.active_model_spec()
-        spec = replace(
-            base_spec,
-            context_window=context_window,
-            context_safety_reserve=safety_reserve,
-        )
-    except ConfigError:
-        spec = ModelSpec(
-            id=config.model,
-            provider=config.provider,
-            context_window=context_window,
-            context_safety_reserve=safety_reserve,
-        )
+    spec = replace(
+        config.active_model_spec(),
+        context_window=context_window,
+        context_safety_reserve=safety_reserve,
+    )
     models = dict(config.models)
     models[f"{config.provider}:{config.model}"] = spec
     return replace(config, models=models, context_safety_reserve=safety_reserve)
@@ -72,6 +64,13 @@ def _padded_file(header: str, footer: str, *, line_count: int = 200) -> str:
         for idx in range(line_count)
     ]
     return "\n".join([header, *body, footer, ""])
+
+
+async def _submit_and_wait(app: HarnessTuiApp, pilot: object, text: str) -> None:
+    composer = app.query_one("#composer", PromptComposer)
+    composer.post_message(PromptComposer.Submitted(text))
+    await _wait_for_idle(app)
+    await pilot.pause()  # type: ignore[attr-defined]
 
 
 def test_tui_manual_compact_preserves_context_and_raw_transcript(
@@ -88,8 +87,7 @@ def test_tui_manual_compact_preserves_context_and_raw_transcript(
         encoding="utf-8",
     )
     before = snapshot_workspace(tmp_path)
-    sessions_dir = tmp_path_factory.mktemp("compaction_eval_sessions")
-    store = SessionStore(sessions_dir)
+    store = SessionStore(tmp_path_factory.mktemp("compaction_eval_sessions"))
 
     async def _run() -> None:
         harness = Harness(
@@ -101,48 +99,35 @@ def test_tui_manual_compact_preserves_context_and_raw_transcript(
         app = HarnessTuiApp(harness, include_user_global=False)
         async with app.run_test() as pilot:
             await pilot.pause()
-            composer = app.query_one("#composer", PromptComposer)
-
-            composer.post_message(
-                PromptComposer.Submitted(
-                    "Inspect src/service.py, note its release tag and timeout constraint, "
-                    "and summarize briefly without modifying any files."
-                )
+            await _submit_and_wait(
+                app,
+                pilot,
+                "Inspect src/service.py, note its release tag and timeout constraint, "
+                "and summarize briefly without modifying any files.",
             )
-            await _wait_for_idle(app)
-            await pilot.pause()
-
             assert app.session is not None
             tokens_before = app.status_snapshot.context_tokens
             raw_before = len(app.session.messages)
             assert tokens_before > 0
 
-            composer.post_message(
-                PromptComposer.Submitted(
-                    "/compact preserve release tag, timeout constraint, and inspected file paths"
-                )
+            await _submit_and_wait(
+                app,
+                pilot,
+                "/compact preserve release tag, timeout constraint, and inspected file paths",
             )
-            await _wait_for_idle(app)
-            await pilot.pause()
-
             notices = [str(n.render()) for n in app.query(TranscriptNotice)]
             assert any("Compacted conversation:" in text for text in notices), notices
             assert any(is_compaction_summary(m) for m in app.session.messages)
             assert app.status_snapshot.context_tokens < tokens_before
-            raw_persisted = store.load_raw_messages(tmp_path, app.session.id)
-            assert len(raw_persisted) >= raw_before
+            assert len(store.load_raw_messages(tmp_path, app.session.id)) >= raw_before
 
-            composer.post_message(
-                PromptComposer.Submitted(
-                    "Without re-reading any files, what were the exact release tag, "
-                    "timeout value, and inspected file path?"
-                )
+            await _submit_and_wait(
+                app,
+                pilot,
+                "Without re-reading any files, what were the exact release tag, "
+                "timeout value, and inspected file path?",
             )
-            await _wait_for_idle(app)
-            await pilot.pause()
-
-            assistants = list(app.query(AssistantMessage))
-            reply = assistants[-1].text
+            reply = list(app.query(AssistantMessage))[-1].text
             assert "NOVA-7319" in reply, reply
             assert "42" in reply, reply
             assert "service.py" in reply, reply

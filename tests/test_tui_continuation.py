@@ -53,11 +53,11 @@ async def _wait_for_widget(
     elapsed = 0.0
     while elapsed < timeout_seconds:
         matches = list(app.query(widget_type))
-        if matches:
+        if matches and matches[-1].is_mounted and app.focused is matches[-1]:
             return matches[-1]
         await asyncio.sleep(0.02)
         elapsed += 0.02
-    raise AssertionError(f"Timed out waiting for {widget_type.__name__}")
+    raise AssertionError(f"Timed out waiting for focused {widget_type.__name__}")
 
 
 async def _wait_for_idle(app: HarnessTuiApp, timeout_seconds: float = 3.0) -> None:

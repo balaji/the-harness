@@ -378,7 +378,7 @@ def test_tui_max_turns_continuation_resumes_session(
             prompt: ContinuationPrompt | None = None
             while elapsed < 45.0:
                 matches = list(app.query(ContinuationPrompt))
-                if matches:
+                if matches and matches[-1].is_mounted and app.focused is matches[-1]:
                     prompt = matches[-1]
                     break
                 if not composer.is_busy and elapsed > 1.0:

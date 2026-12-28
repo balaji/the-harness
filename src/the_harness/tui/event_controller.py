@@ -75,6 +75,11 @@ class TranscriptEventController:
         """Track a file created in the current session for ``/diff`` reporting."""
         self._session_created_files[path] = None
 
+    def forget_created_files(self, paths: Iterable[Path]) -> None:
+        """Remove rolled-back paths from the session-created file list."""
+        for path in paths:
+            self._session_created_files.pop(path, None)
+
     def mark_tool_running(self, tool_call_id: str) -> None:
         """Transition an awaiting-approval tool card back to running state."""
         card = self._tool_cards.get(tool_call_id)

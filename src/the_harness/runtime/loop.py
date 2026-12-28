@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
     from the_harness.config import Config, ModelSpec
+    from the_harness.runtime.checkpoints import CheckpointStore
     from the_harness.tools import ToolContext, ToolRegistry
     from the_harness.tools.lsp import LSPTool
 
@@ -70,6 +71,7 @@ class AgentLoop:
         permission_policy: PermissionPolicy | None = None,
         reasoning_effort: ReasoningEffort = ReasoningEffort.off,
         context_safety_reserve: int | None = None,
+        checkpoint_store: CheckpointStore | None = None,
     ) -> None:
         if context_safety_reserve is not None and (
             isinstance(context_safety_reserve, bool)
@@ -91,6 +93,7 @@ class AgentLoop:
         )
         self._reasoning_effort = reasoning_effort
         self._context_safety_reserve = context_safety_reserve
+        self._checkpoint_store = checkpoint_store
         self._include_usage = True
 
     @property
@@ -288,6 +291,7 @@ class AgentLoop:
             ctx=self._ctx,
             policy=self._permission_policy,
             session=session,
+            checkpoint_store=self._checkpoint_store,
         )
         try:
             for tool_call in tool_calls:

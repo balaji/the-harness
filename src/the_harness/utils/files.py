@@ -53,21 +53,19 @@ def capture_file_snapshot(target: Path, raw: bytes | None = None) -> FileSnapsho
     return FileSnapshot(mtime_ns=st.st_mtime_ns, size=st.st_size, sha256=digest)
 
 
-def atomic_write_text(target: Path, content: str, mode: int) -> None:
-    """Atomically write UTF-8 text to ``target`` while preserving ``mode``."""
+def atomic_write_bytes(target: Path, data: bytes, mode: int) -> None:
+    """Atomically write raw bytes to ``target`` while preserving ``mode``."""
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="",
+            mode="wb",
             dir=target.parent,
             prefix=f".{target.name}.",
             suffix=".tmp",
             delete=False,
         ) as tmp:
             tmp_path = Path(tmp.name)
-            tmp.write(content)
+            tmp.write(data)
             tmp.flush()
             os.fsync(tmp.fileno())
         tmp_path.chmod(mode)
@@ -77,6 +75,11 @@ def atomic_write_text(target: Path, content: str, mode: int) -> None:
         if tmp_path is not None:
             with contextlib.suppress(OSError):
                 tmp_path.unlink()
+
+
+def atomic_write_text(target: Path, content: str, mode: int) -> None:
+    """Atomically write UTF-8 text to ``target`` while preserving ``mode``."""
+    atomic_write_bytes(target, content.encode("utf-8"), mode)
 
 
 def build_unified_diff(old_text: str, new_text: str, display: str, header: str) -> str:

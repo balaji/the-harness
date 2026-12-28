@@ -18,6 +18,7 @@ from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
     AgentEvent,
     AgentLoop,
+    CheckpointStore,
     PermissionMode,
     PermissionPolicy,
     ReasoningEffort,
@@ -26,17 +27,19 @@ from the_harness.runtime import (
     TurnComplete,
     TurnError,
     TurnUsage,
+    UndoResult,
     allowed_reasoning_efforts,
     clamp_reasoning_effort,
     next_reasoning_effort,
 )
 from the_harness.session import Session, SessionStore, session_from_raw_messages
 from the_harness.skills.loader import identified_claude_skills
-from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
+from the_harness.tools import FileSnapshot, ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping
+    from contextlib import AbstractContextManager
 
     from openai.types.chat import ChatCompletionMessageParam
 
@@ -82,6 +85,7 @@ class Harness:
         reasoning_effort: ReasoningEffort = ReasoningEffort.off,
         context_safety_reserve: int | None = None,
         session_store: SessionStore | None = None,
+        checkpoint_store: CheckpointStore | None = None,
     ) -> None:
         self._config = config
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
@@ -102,6 +106,10 @@ class Harness:
         self._known_models: set[tuple[str, str]] = set()
         self._context_safety_reserve = context_safety_reserve
         self._session_store = session_store if session_store is not None else SessionStore()
+        self._checkpoint_store = (
+            checkpoint_store if checkpoint_store is not None else CheckpointStore()
+        )
+        self._file_snapshots: dict[Path, FileSnapshot] = {}
 
     @property
     def config(self) -> Config:
@@ -112,6 +120,27 @@ class Harness:
     def session_store(self) -> SessionStore:
         """Return the session store used to persist workspace sessions."""
         return self._session_store
+
+    @property
+    def checkpoint_depth(self) -> int:
+        """Return the number of checkpointed turns available for ``/undo``."""
+        return self._checkpoint_store.depth
+
+    def turn_checkpoint(self) -> AbstractContextManager[None]:
+        """Return a context manager grouping mutations within a single user turn."""
+        return self._checkpoint_store.turn()
+
+    def undo_last_turn(self) -> UndoResult | None:
+        """Roll back the most recent checkpointed turn and sync snapshots/LSP state."""
+        return self._checkpoint_store.undo(
+            file_snapshots=self._file_snapshots,
+            lsp_tool=self._lsp_tool if self._lsp_initialized else None,
+        )
+
+    def reset_turn_state(self) -> None:
+        """Clear file checkpoints and cached read snapshots (e.g. on ``/clear``)."""
+        self._checkpoint_store.clear()
+        self._file_snapshots.clear()
 
     @property
     def reasoning_effort(self) -> ReasoningEffort:
@@ -250,6 +279,7 @@ class Harness:
             workspace_root=self.workspace_root,
             lsp_tool=self._get_lsp_tool(),
             subagent_runner=runner,
+            file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
         )
         loop = AgentLoop(
@@ -262,6 +292,7 @@ class Harness:
             permission_policy=self.permission_policy,
             reasoning_effort=self._reasoning_effort,
             context_safety_reserve=self._context_safety_reserve,
+            checkpoint_store=self._checkpoint_store,
         )
         try:
             async with aclosing(self._stream_and_persist(loop, session)) as events:
@@ -353,6 +384,7 @@ class Harness:
                 workspace_root=self.workspace_root,
                 lsp_tool=lsp_tool,
                 subagent_runner=_runner,
+                file_snapshots=self._file_snapshots,
                 allowed_read_paths=shared_read_paths,
             )
             sub_loop = AgentLoop(
@@ -365,6 +397,7 @@ class Harness:
                 permission_policy=self.permission_policy,
                 reasoning_effort=self._reasoning_effort,
                 context_safety_reserve=self._context_safety_reserve,
+                checkpoint_store=self._checkpoint_store,
             )
             return await _drain_loop(sub_loop, sub_session, on_event=on_event)
 
@@ -383,6 +416,7 @@ class Harness:
             workspace_root=self.workspace_root,
             lsp_tool=self._get_lsp_tool(),
             subagent_runner=runner,
+            file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
         )
         loop = AgentLoop(
@@ -395,6 +429,7 @@ class Harness:
             permission_policy=self.permission_policy,
             reasoning_effort=self._reasoning_effort,
             context_safety_reserve=self._context_safety_reserve,
+            checkpoint_store=self._checkpoint_store,
         )
         final_content: str | None = None
         async with aclosing(self._stream_and_persist(loop, session)) as events:
@@ -412,11 +447,12 @@ class Harness:
     ) -> AsyncIterator[AgentEvent]:
         self._persist_session(session)
         try:
-            async with aclosing(loop.run(session)) as events:
-                async for event in events:
-                    if isinstance(event, _PERSIST_EVENTS):
-                        self._persist_session(session)
-                    yield event
+            with self._checkpoint_store.turn():
+                async with aclosing(loop.run(session)) as events:
+                    async for event in events:
+                        if isinstance(event, _PERSIST_EVENTS):
+                            self._persist_session(session)
+                        yield event
         finally:
             self._persist_session(session)
 

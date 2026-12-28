@@ -1,3 +1,9 @@
+from the_harness.runtime.checkpoints import (
+    CheckpointStore,
+    FileCheckpointEntry,
+    TurnCheckpoint,
+    UndoResult,
+)
 from the_harness.runtime.context_budget import (
     CONTEXT_OVERFLOW_CAUSE,
     ContextBudget,
@@ -65,8 +71,10 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalRequest",
     "ApprovalRequired",
+    "CheckpointStore",
     "ContextBudget",
     "ContextBudgetExceededError",
+    "FileCheckpointEntry",
     "PermissionAction",
     "PermissionEvaluation",
     "PermissionMode",
@@ -80,10 +88,12 @@ __all__ = [
     "ToolCallStart",
     "ToolCallStatus",
     "ToolOutputDelta",
+    "TurnCheckpoint",
     "TurnComplete",
     "TurnError",
     "TurnStart",
     "TurnUsage",
+    "UndoResult",
     "allowed_reasoning_efforts",
     "build_reasoning_request_kwargs",
     "clamp_reasoning_effort",

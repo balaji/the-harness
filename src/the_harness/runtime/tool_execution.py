@@ -23,13 +23,18 @@ from the_harness.runtime.permissions import (
     format_fail_closed_denial,
     format_user_denial,
 )
+from the_harness.utils.files import resolve_tool_path
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from the_harness.runtime.checkpoints import CheckpointStore
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools import Tool, ToolContext, ToolRegistry
     from the_harness.tools.protocol import ToolOutputStream
+
+
+_MUTATING_TOOLS: frozenset[str] = frozenset({"Edit", "Write"})
 
 
 _TIMEOUT_PREFIXES: tuple[str, ...] = (
@@ -52,6 +57,7 @@ class ToolExecutionContext:
     ctx: ToolContext
     policy: PermissionPolicy
     session: Session
+    checkpoint_store: CheckpointStore | None = None
 
 
 async def execute_tool_call(
@@ -129,6 +135,7 @@ async def execute_tool_call(
             )
             return
 
+    await _capture_pre_mutation(tool.name, args, exec_ctx)
     result = ""
     async for item in _execute_with_output_events(turn, tool_call, tool, args, exec_ctx):
         if isinstance(item, ToolOutputDelta):
@@ -221,6 +228,21 @@ def _classify_execution_result(tool_name: str, result: str) -> tuple[bool, ToolC
     ):
         return False, "error"
     return False, "success"
+
+
+async def _capture_pre_mutation(
+    tool_name: str,
+    args: dict[str, Any],
+    exec_ctx: ToolExecutionContext,
+) -> None:
+    store = exec_ctx.checkpoint_store
+    if store is None or tool_name not in _MUTATING_TOOLS:
+        return
+    file_path = args.get("file_path")
+    if not isinstance(file_path, str) or not file_path:
+        return
+    target = resolve_tool_path(file_path, exec_ctx.ctx.workspace_root)
+    await asyncio.to_thread(store.capture, target)
 
 
 def _record_tool_result(session: Session, event: ToolCallResult) -> ToolCallResult:

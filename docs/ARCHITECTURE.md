@@ -73,7 +73,7 @@ flowchart TD
 | `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery. | `skills/`, `tools/`, `utils/` |
-| `runtime/` | `AgentLoop`, `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, pricing, reasoning, `PermissionPolicy`, guardrails. | `config/`, `session/`, `tools/`, `utils/` |
+| `runtime/` | `AgentLoop`, `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails. | `config/`, `session/`, `tools/`, `utils/` |
 | `tui/` | Textual app, transcript/composer/status widgets, inline approval prompts, diffs, slash commands, autocomplete. | `config/`, `harness`, `logging`, `runtime/`, `session/`, `skills/`, `utils/` (never `openai`, `tools/`, `lsp/`) |
 
 ### Root Composition Modules
@@ -95,7 +95,7 @@ flowchart TD
 ### 2. Turn Execution (`AgentLoop`)
 
 1. `Harness.stream(session)` builds a `ToolContext` (workspace root, optional `LSPTool`, subagent runner, session `allowed_read_paths`) and runs `AgentLoop`.
-2. Before each API call, `runtime/context_budget.py:prepare_request_messages()` projects `Session` via `session/projection.py`, estimates input tokens, and prunes bulky stale tool outputs when approaching `context_window - safety_reserve`.
+2. Before each API call, `runtime/auto_compaction.py:AutoCompactor` checks whether context usage approaches `85%` of `context_window` (after #64 pruning) and, if needed, compacts older turns while preserving the full raw transcript via `SessionStore.record_compaction()`. Then `runtime/context_budget.py:prepare_request_messages()` projects `Session` via `session/projection.py`, estimates input tokens, and prunes bulky stale tool outputs when approaching `context_window - safety_reserve`.
 3. `AsyncOpenAI` streams chat completions (`stream=True`, `include_usage=True` with HTTP 400 fallback). `StreamAccumulator` reassembles indexed `tool_calls` chunks, normalizes reasoning fields, and emits `TextDelta` / `ReasoningDelta`.
 4. `AgentLoop` executes requested tool calls sequentially via `runtime/tool_execution.py`:
    - `ToolRegistry.prepare_call()` parses and validates JSON arguments against the tool's JSON Schema.

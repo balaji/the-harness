@@ -30,6 +30,10 @@ class SlashCommand:
 
 BUILTIN_SLASH_COMMANDS: tuple[SlashCommand, ...] = (
     SlashCommand(name="clear", description="Clear conversation and start a new session"),
+    SlashCommand(
+        name="compact",
+        description="Summarize the conversation to free context (optional focus)",
+    ),
     SlashCommand(name="cost", description="Show session token and cost breakdown"),
     SlashCommand(name="diff", description="Review uncommitted workspace and session changes"),
     SlashCommand(name="exit", description="Exit the-harness"),

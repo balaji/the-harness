@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 from openai import APIError, AsyncOpenAI, OpenAIError
 
+from the_harness.runtime.auto_compaction import AutoCompactor
+from the_harness.runtime.compaction import AUTO_COMPACT_THRESHOLD
 from the_harness.runtime.context_budget import (
     CONTEXT_OVERFLOW_CAUSE,
     ContextBudgetExceededError,
@@ -48,6 +50,7 @@ if TYPE_CHECKING:
 
     from the_harness.config import Config, ModelSpec
     from the_harness.runtime.checkpoints import CheckpointStore
+    from the_harness.runtime.compaction import CompactionApplier
     from the_harness.tools import ToolContext, ToolRegistry
     from the_harness.tools.lsp import LSPTool
 
@@ -82,6 +85,8 @@ class AgentLoop:
         context_safety_reserve: int | None = None,
         doom_loop_threshold: int = DEFAULT_DOOM_LOOP_THRESHOLD,
         checkpoint_store: CheckpointStore | None = None,
+        auto_compact_threshold: float | None = AUTO_COMPACT_THRESHOLD,
+        compaction_applier: CompactionApplier | None = None,
     ) -> None:
         if context_safety_reserve is not None and (
             isinstance(context_safety_reserve, bool)
@@ -107,6 +112,14 @@ class AgentLoop:
         self._doom_loop_threshold = doom_loop_threshold
         self._checkpoint_store = checkpoint_store
         self._include_usage = True
+        self._auto_compactor = AutoCompactor(
+            config,
+            self._client,
+            threshold=auto_compact_threshold,
+            applier=compaction_applier,
+            safety_reserve_override=context_safety_reserve,
+            secrets=self._known_secrets(),
+        )
 
     @property
     def permission_policy(self) -> PermissionPolicy:
@@ -124,47 +137,14 @@ class AgentLoop:
 
         tools_catalog = self._registry.catalog()
         detector = DoomLoopDetector(self._doom_loop_threshold)
+        self._auto_compactor.reset()
         for turn in range(1, self._max_turns + 1):
-            yield TurnStart(turn=turn)
-            _attach_new_diagnostics(session, self._ctx.lsp_tool)
-
-            outcome: list[_TurnStreamOutcome] = []
-            async with aclosing(self._stream_turn(turn, session, tools_catalog)) as stream_items:
-                async for item in stream_items:
-                    if isinstance(item, _TurnStreamOutcome):
-                        outcome.append(item)
-                    else:
-                        yield item
-            if not outcome:
-                return
-            accumulator = outcome[0].accumulator
-            prepared = outcome[0].prepared
-
-            if not accumulator.saw_choice:
-                yield TurnError(
-                    turn=turn,
-                    message="Error: no choices in response",
-                    cause="empty_choices",
-                )
-                return
-
-            recorded = accumulator.record_assistant_message(session)
-            turn_usage = self._resolve_turn_usage(turn, accumulator, recorded, prepared)
-            model_key = f"{self._config.provider}:{self._config.model}"
-            session.record_usage(turn_usage, model_key=model_key)
-            yield TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
-
-            terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
-            if terminal_event is not None:
-                yield terminal_event
-                return
-
             async with aclosing(
-                self._run_tool_calls(turn, recorded.tool_calls, session, detector)
+                self._run_single_turn(turn, session, tools_catalog, detector)
             ) as events:
                 async for event in events:
                     yield event
-                    if isinstance(event, TurnError):
+                    if isinstance(event, (TurnComplete, TurnError)):
                         return
 
         yield TurnError(
@@ -172,6 +152,61 @@ class AgentLoop:
             message=f"Reached max turns ({self._max_turns}) without completion.",
             cause="max_turns",
         )
+
+    async def _run_single_turn(
+        self,
+        turn: int,
+        session: Session,
+        tools_catalog: Any,
+        detector: DoomLoopDetector,
+    ) -> AsyncIterator[AgentEvent]:
+        yield TurnStart(turn=turn)
+        _attach_new_diagnostics(session, self._ctx.lsp_tool)
+        async with aclosing(
+            self._auto_compactor.maybe_compact(turn, session, tools_catalog)
+        ) as compaction_events:
+            async for compaction_event in compaction_events:
+                yield compaction_event
+
+        outcome: list[_TurnStreamOutcome] = []
+        async with aclosing(self._stream_turn(turn, session, tools_catalog)) as stream_items:
+            async for item in stream_items:
+                if isinstance(item, _TurnStreamOutcome):
+                    outcome.append(item)
+                else:
+                    yield item
+        if not outcome:
+            return
+        accumulator = outcome[0].accumulator
+        prepared = outcome[0].prepared
+
+        if not accumulator.saw_choice:
+            yield TurnError(
+                turn=turn,
+                message="Error: no choices in response",
+                cause="empty_choices",
+            )
+            return
+
+        recorded = accumulator.record_assistant_message(session)
+        turn_usage = self._resolve_turn_usage(turn, accumulator, recorded, prepared)
+        model_key = f"{self._config.provider}:{self._config.model}"
+        session.record_usage(turn_usage, model_key=model_key)
+        self._auto_compactor.observe_input_tokens(turn_usage.input_tokens)
+        yield TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
+
+        terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
+        if terminal_event is not None:
+            yield terminal_event
+            return
+
+        async with aclosing(
+            self._run_tool_calls(turn, recorded.tool_calls, session, detector)
+        ) as events:
+            async for event in events:
+                yield event
+                if isinstance(event, TurnError):
+                    return
 
     async def _stream_turn(
         self,

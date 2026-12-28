@@ -5,6 +5,9 @@ from typing import TYPE_CHECKING
 from the_harness.runtime import (
     AgentEvent,
     ApprovalRequired,
+    CompactionComplete,
+    CompactionFailed,
+    CompactionStart,
     ReasoningDelta,
     TextDelta,
     ToolCallResult,
@@ -14,6 +17,11 @@ from the_harness.runtime import (
     TurnError,
     TurnStart,
     TurnUsage,
+)
+from the_harness.tui.compaction import (
+    format_compaction_complete,
+    format_compaction_failed,
+    format_compaction_start,
 )
 from the_harness.tui.session_diff import extract_created_write_path
 from the_harness.tui.tool_card import ToolCard
@@ -112,6 +120,8 @@ class TranscriptEventController:
             await self._mount_error_notice(transcript, event)
         elif isinstance(event, TurnUsage):
             self._update_usage(event)
+        elif isinstance(event, (CompactionStart, CompactionComplete, CompactionFailed)):
+            await self._handle_compaction(transcript, event)
 
     async def finalize_assistant(self) -> None:
         """Finalize the currently streaming assistant message, if any."""
@@ -242,6 +252,22 @@ class TranscriptEventController:
             transcript.follow_if_enabled()
             return
         await transcript.mount(TranscriptNotice(format_turn_error(event), classes="notice-error"))
+        transcript.follow_if_enabled()
+
+    async def _handle_compaction(
+        self,
+        transcript: TranscriptView,
+        event: CompactionStart | CompactionComplete | CompactionFailed,
+    ) -> None:
+        await self.finalize_assistant()
+        if isinstance(event, CompactionStart):
+            text, css_class = format_compaction_start(event), "notice-info"
+        elif isinstance(event, CompactionComplete):
+            text, css_class = format_compaction_complete(event), "notice-info"
+            self._get_status_bar().update_fields(context_tokens=event.tokens_after)
+        else:
+            text, css_class = format_compaction_failed(event)
+        await transcript.mount(TranscriptNotice(text, classes=css_class))
         transcript.follow_if_enabled()
 
     def _update_usage(self, event: TurnUsage) -> None:

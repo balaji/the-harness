@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from the_harness.tools.protocol import RiskTier, ToolOutputStream
 
 ToolCallStatus = Literal["success", "error", "timeout", "denied"]
+CompactionTriggerKind = Literal["manual", "auto"]
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,36 @@ class TurnComplete:
     truncated: bool = False
 
 
+@dataclass(frozen=True)
+class CompactionStart:
+    """Emitted before summarizing older conversation turns to free context."""
+
+    turn: int
+    trigger: CompactionTriggerKind
+    tokens_before: int
+    context_window: int | None = None
+
+
+@dataclass(frozen=True)
+class CompactionComplete:
+    """Emitted after the active message window was replaced by a compaction summary."""
+
+    turn: int
+    trigger: CompactionTriggerKind
+    tokens_before: int
+    tokens_after: int
+    summarized_messages: int
+
+
+@dataclass(frozen=True)
+class CompactionFailed:
+    """Emitted when compaction fails non-fatally; session messages are left unchanged."""
+
+    turn: int
+    trigger: CompactionTriggerKind
+    message: str
+
+
 AgentEvent = (
     TurnStart
     | TextDelta
@@ -127,4 +158,7 @@ AgentEvent = (
     | TurnUsage
     | TurnError
     | TurnComplete
+    | CompactionStart
+    | CompactionComplete
+    | CompactionFailed
 )

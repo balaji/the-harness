@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 _EXACT_COMMANDS: frozenset[str] = frozenset(
     {"/clear", "/diff", "/exit", "/help", "/resume", "/undo"}
 )
-_ARG_COMMANDS: frozenset[str] = frozenset({"/model", "/cost", "/reasoning"})
+_ARG_COMMANDS: frozenset[str] = frozenset({"/compact", "/model", "/cost", "/reasoning"})
 
 
 @dataclass(frozen=True)

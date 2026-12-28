@@ -18,9 +18,18 @@ from the_harness.runtime.context_budget import (
     prepare_request_messages,
     resolve_context_budget,
 )
+from the_harness.runtime.doom_loop import (
+    DEFAULT_DOOM_LOOP_THRESHOLD,
+    DOOM_LOOP_CAUSE,
+    SKIPPED_DOOM_LOOP_RESULT,
+    DoomLoopDetector,
+    DoomLoopMatch,
+    format_doom_loop_message,
+)
 from the_harness.runtime.errors import is_retryable_error, normalize_api_error
 from the_harness.runtime.events import (
     AgentEvent,
+    ToolCallResult,
     TurnComplete,
     TurnError,
     TurnStart,
@@ -42,7 +51,7 @@ if TYPE_CHECKING:
     from the_harness.tools import ToolContext, ToolRegistry
     from the_harness.tools.lsp import LSPTool
 
-DEFAULT_MAX_TURNS = 30
+DEFAULT_MAX_TURNS = 100
 CANCELLED_TOOL_RESULT = "Cancelled by user"
 logger = logging.getLogger(__name__)
 _STREAM_OPTIONS: dict[str, bool] = {"include_usage": True}
@@ -71,6 +80,7 @@ class AgentLoop:
         permission_policy: PermissionPolicy | None = None,
         reasoning_effort: ReasoningEffort = ReasoningEffort.off,
         context_safety_reserve: int | None = None,
+        doom_loop_threshold: int = DEFAULT_DOOM_LOOP_THRESHOLD,
         checkpoint_store: CheckpointStore | None = None,
     ) -> None:
         if context_safety_reserve is not None and (
@@ -79,6 +89,7 @@ class AgentLoop:
             or context_safety_reserve <= 0
         ):
             raise ValueError("context_safety_reserve must be a positive integer")
+        DoomLoopDetector(doom_loop_threshold)
         self._config = config
         self._registry = registry
         self._ctx = ctx
@@ -93,6 +104,7 @@ class AgentLoop:
         )
         self._reasoning_effort = reasoning_effort
         self._context_safety_reserve = context_safety_reserve
+        self._doom_loop_threshold = doom_loop_threshold
         self._checkpoint_store = checkpoint_store
         self._include_usage = True
 
@@ -111,6 +123,7 @@ class AgentLoop:
             session.add_user_message(user_prompt)
 
         tools_catalog = self._registry.catalog()
+        detector = DoomLoopDetector(self._doom_loop_threshold)
         for turn in range(1, self._max_turns + 1):
             yield TurnStart(turn=turn)
             _attach_new_diagnostics(session, self._ctx.lsp_tool)
@@ -146,9 +159,13 @@ class AgentLoop:
                 yield terminal_event
                 return
 
-            async with aclosing(self._run_tool_calls(turn, recorded.tool_calls, session)) as events:
+            async with aclosing(
+                self._run_tool_calls(turn, recorded.tool_calls, session, detector)
+            ) as events:
                 async for event in events:
                     yield event
+                    if isinstance(event, TurnError):
+                        return
 
         yield TurnError(
             turn=self._max_turns,
@@ -285,6 +302,7 @@ class AgentLoop:
         turn: int,
         tool_calls: Sequence[ToolCallRecord],
         session: Session,
+        detector: DoomLoopDetector,
     ) -> AsyncIterator[AgentEvent]:
         exec_ctx = ToolExecutionContext(
             registry=self._registry,
@@ -294,13 +312,41 @@ class AgentLoop:
             checkpoint_store=self._checkpoint_store,
         )
         try:
-            for tool_call in tool_calls:
+            for index, tool_call in enumerate(tool_calls):
                 async with aclosing(execute_tool_call(turn, tool_call, exec_ctx)) as events:
                     async for event in events:
                         yield event
+                        if isinstance(event, ToolCallResult):
+                            args = tool_call.arguments if tool_call.type == "function" else ""
+                            match = detector.record(
+                                event.name,
+                                args,
+                                failed=event.is_error or event.status != "success",
+                            )
+                            if match is not None:
+                                _backfill_tool_results(
+                                    session,
+                                    tool_calls[index + 1 :],
+                                    SKIPPED_DOOM_LOOP_RESULT,
+                                )
+                                yield self._doom_loop_error(turn, match)
+                                return
         except asyncio.CancelledError, GeneratorExit:
-            _backfill_cancelled_tool_results(session, tool_calls)
+            _backfill_tool_results(session, tool_calls, CANCELLED_TOOL_RESULT)
             raise
+
+    def _doom_loop_error(self, turn: int, match: DoomLoopMatch) -> TurnError:
+        logger.warning(
+            "Doom loop detected on turn %d: tool=%s count=%d",
+            turn,
+            match.tool_name,
+            match.count,
+        )
+        return TurnError(
+            turn=turn,
+            message=format_doom_loop_message(match, secrets=self._known_secrets()),
+            cause=DOOM_LOOP_CAUSE,
+        )
 
     def _terminal_event(
         self,
@@ -373,9 +419,10 @@ def _attach_new_diagnostics(session: Session, active_lsp: LSPTool | None) -> Non
         latest_tool_message.content = f"{latest_tool_message.content}\n\n{diagnostics}"
 
 
-def _backfill_cancelled_tool_results(
+def _backfill_tool_results(
     session: Session,
     tool_calls: Sequence[ToolCallRecord],
+    content: str,
 ) -> None:
     recorded_ids: set[str] = set()
     for msg in reversed(session.messages):
@@ -385,7 +432,7 @@ def _backfill_cancelled_tool_results(
             break
     for tool_call in tool_calls:
         if tool_call.id not in recorded_ids:
-            session.add_tool_message(tool_call.id, CANCELLED_TOOL_RESULT)
+            session.add_tool_message(tool_call.id, content)
 
 
 async def _close_stream(stream: Any) -> None:

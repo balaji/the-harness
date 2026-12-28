@@ -20,7 +20,7 @@ cat diff.txt | th -p "Review these changes" [options]
 | `--base-url` | Config/env | Override the OpenAI-compatible API base URL. |
 | `--permission-mode` | `ask` | Permission mode controlling tool approvals (`plan`, `ask`, `auto_edit`, `full_auto`). |
 | `--output-format` | `text` | Headless output format: `text`, `json`, or `stream-json`. |
-| `--max-turns` | `30` | Maximum number of agent turns before stopping (headless) or prompting to continue (TUI). |
+| `--max-turns` | `100` | Maximum number of agent turns before stopping (headless) or prompting to continue (TUI). |
 | `--max-budget-usd` | `None` | Maximum estimated USD spend in headless mode (warned and skipped for unpriced models). |
 | `-v`, `--verbose` | `False` | Enable `INFO` logs on stderr and verbose headless progress output. |
 | `--debug` | `False` | Enable `DEBUG` logs (overrides `--verbose`); third-party loggers stay quiet. |
@@ -40,6 +40,7 @@ cat diff.txt | th -p "Review these changes" [options]
 | `3` | `max_turns` | Exceeded `--max-turns`. |
 | `4` | `max_budget` | Exceeded `--max-budget-usd`. |
 | `5` | `permission_denied` | A tool call was denied (including fail-closed headless approvals). |
+| `6` | `doom_loop` | Stopped after repeated identical failing tool calls. |
 | `130` | `interrupted` | Interrupted by `SIGINT`. |
 
 ## Interactive TUI & Keybindings
@@ -167,4 +168,5 @@ Supported levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Whe
 - **Skills:** Discovers `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` (with `.agents/skills` taking precedence on name collisions) using YAML frontmatter fields `name`, `description`, optional `arguments`, and optional `context: fork` (runs in an isolated subagent).
 - **Context budget & pruning:** Estimates tokens locally (`4` UTF-8 bytes/token) when provider usage is absent, enforces `context_window - context_safety_reserve` (default reserve `4096`), and prunes bulky stale tool outputs before raising a context-overflow error.
 - **Retries & usage:** Retries transient errors (`429`, `5xx`, timeouts, connection errors) up to 3 times with exponential backoff, jitter, and `Retry-After` handling. Sends `stream_options={"include_usage": True}` with HTTP `400` fallback.
+- **Doom-loop safeguard:** Stops the loop with `TurnError(cause="doom_loop")` (exit code `6` in headless mode) after `3` consecutive identical failing tool calls (normalized by tool name and JSON arguments), resetting on any succeeding or different call.
 - **Local session storage:** Persists append-only JSONL transcripts and an atomic `index.json` under `~/.local/share/the-harness/sessions/<sha256(canonical_workspace_root)>/`.

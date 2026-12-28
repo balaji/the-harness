@@ -16,6 +16,12 @@ from the_harness.runtime.context_budget import (
     prepare_request_messages,
     resolve_context_budget,
 )
+from the_harness.runtime.doom_loop import (
+    DEFAULT_DOOM_LOOP_THRESHOLD,
+    DOOM_LOOP_CAUSE,
+    DoomLoopDetector,
+    DoomLoopMatch,
+)
 from the_harness.runtime.errors import redact_secrets
 from the_harness.runtime.events import (
     AgentEvent,
@@ -62,7 +68,9 @@ from the_harness.runtime.retry import RetryPolicy
 
 __all__ = [
     "CONTEXT_OVERFLOW_CAUSE",
+    "DEFAULT_DOOM_LOOP_THRESHOLD",
     "DEFAULT_MAX_TURNS",
+    "DOOM_LOOP_CAUSE",
     "REASONING_EFFORT_CYCLE",
     "AgentEvent",
     "AgentLoop",
@@ -74,6 +82,8 @@ __all__ = [
     "CheckpointStore",
     "ContextBudget",
     "ContextBudgetExceededError",
+    "DoomLoopDetector",
+    "DoomLoopMatch",
     "FileCheckpointEntry",
     "PermissionAction",
     "PermissionEvaluation",

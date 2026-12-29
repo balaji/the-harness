@@ -8,7 +8,13 @@ from typing import TYPE_CHECKING, Any
 
 from openai import AsyncOpenAI
 
-from the_harness.harness import Harness
+from the_harness.config import Config, ConfigError, switch_config_model
+from the_harness.harness import (
+    Harness,
+    _filter_tool_registry,
+    _prompt_skill_registry,
+    build_async_client,
+)
 from the_harness.mcp import MCPManager
 from the_harness.mcp import build_server_specs as build_mcp_server_specs
 from the_harness.prompt import build_system_prompt, resolve_prompt_mentions
@@ -23,6 +29,7 @@ from the_harness.runtime import (
     TurnComplete,
     TurnError,
     TurnStart,
+    clamp_reasoning_effort,
 )
 from the_harness.session import (
     ImageBlock,
@@ -31,6 +38,7 @@ from the_harness.session import (
     TokenUsage,
     session_from_raw_messages,
 )
+from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools import (
     ToolContext,
     ToolRegistry,
@@ -43,8 +51,7 @@ from the_harness.tools import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from the_harness.config import Config
-    from the_harness.skills.skill import AsyncSubagentRunner
+    from the_harness.skills.skill import AsyncSubagentRunner, Skill, SubagentOptions
     from the_harness.tools.lsp import LSPTool
 
 DEFAULT_EVAL_MAX_TURNS = 10
@@ -74,6 +81,10 @@ class SubagentTrace:
     turns: int
     error: TurnError | None
     usage: TokenUsage
+    allowed_tools: tuple[str, ...] | None = None
+    tool_names: tuple[str, ...] = ()
+    model: str | None = None
+    provider: str | None = None
 
     def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
         """Return all captured subagent tool calls matching ``tool_name``."""
@@ -226,17 +237,33 @@ async def _run_eval_async(
             max_retries=0,
         ) as client:
             recording_client = _RecordingAsyncOpenAI(client, projected_requests)
+            loaded_skills = (
+                identified_claude_skills(
+                    workspace_root=resolved_root,
+                    user_config_dir=user_config_dir,
+                    include_user_global=include_user_global,
+                )
+                if enable_skills
+                else {}
+            )
+            prompt_registry = (
+                _prompt_skill_registry(prompt, loaded_skills, active_registry)
+                if enable_skills
+                else active_registry
+            )
             runner = _make_subagent_runner(
                 client=client,
                 max_turns=max_turns,
                 config=config,
                 workspace_root=resolved_root,
-                registry=active_registry,
+                registry=prompt_registry,
                 subagent_runs=subagent_runs,
                 permission_policy=active_policy,
                 allowed_read_paths=allowed_read_paths,
                 reasoning_effort=reasoning_effort,
                 web_search_provider=active_search,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
             )
             session = await _build_session(
                 prompt=prompt,
@@ -244,6 +271,7 @@ async def _run_eval_async(
                 registry=active_registry,
                 system_prompt=system_prompt,
                 enable_skills=enable_skills,
+                skills=loaded_skills,
                 subagent_runner=runner,
                 user_config_dir=user_config_dir,
                 include_user_global=include_user_global,
@@ -262,10 +290,12 @@ async def _run_eval_async(
                 allowed_read_paths=allowed_read_paths,
                 supports_vision=model_spec.supports_vision,
                 max_image_bytes=config.max_image_bytes,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
             )
             loop = AgentLoop(
                 config=config,
-                registry=active_registry,
+                registry=prompt_registry,
                 ctx=ctx,
                 client=recording_client,
                 max_turns=max_turns,
@@ -315,6 +345,7 @@ async def _build_session(
     system_prompt: str | None,
     enable_skills: bool,
     subagent_runner: AsyncSubagentRunner,
+    skills: dict[str, Skill] | None = None,
     user_config_dir: Path | None = None,
     include_user_global: bool = False,
     max_image_bytes: int | None = None,
@@ -344,13 +375,23 @@ async def _build_session(
         return session
 
     harness = Harness(workspace_root=workspace_root, registry=registry)
-    raw_messages = await harness.initialize_messages(
-        prompt,
-        subagent_runner=subagent_runner,
-        system_prompt=system_prompt,
-        user_config_dir=user_config_dir,
-        include_user_global=include_user_global,
-    )
+    if skills is not None:
+        raw_messages = await harness._build_initial_messages(
+            prompt,
+            skills=skills,
+            subagent_runner=subagent_runner,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+    else:
+        raw_messages = await harness.initialize_messages(
+            prompt,
+            subagent_runner=subagent_runner,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
     return session_from_raw_messages(raw_messages, workspace_root)
 
 
@@ -366,6 +407,8 @@ def _make_subagent_runner(
     allowed_read_paths: set[Path] | None = None,
     reasoning_effort: ReasoningEffort = ReasoningEffort.off,
     web_search_provider: WebSearchProvider | None = None,
+    user_config_dir: Path | None = None,
+    include_user_global: bool = True,
 ) -> AsyncSubagentRunner:
     shared_policy = (
         permission_policy
@@ -374,27 +417,78 @@ def _make_subagent_runner(
     )
     shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
 
-    async def _runner(body: str) -> str | None:
+    async def _runner(body: str, *, options: SubagentOptions | None = None) -> str | None:
+        allowed_tools = options.allowed_tools if options is not None else None
+        model_override = options.model if options is not None else None
+        sub_registry = _filter_tool_registry(registry, allowed_tools)
+        sub_config = config
+        sub_client = client
+        owns_client = False
+        if model_override is not None:
+            try:
+                sub_config = switch_config_model(config, model_override)
+                if sub_config.is_cli_backend:
+                    return (
+                        f"Error: invalid skill model override '{model_override}': "
+                        f"CLI backend '{sub_config.provider}' ({sub_config.transport}) "
+                        "is not supported for forked skill subagents"
+                    )
+                connection_changed = (
+                    sub_config.provider != config.provider
+                    or sub_config.base_url != config.base_url
+                    or sub_config.api_key_env != config.api_key_env
+                )
+                if connection_changed:
+                    sub_client = build_async_client(sub_config)
+                    owns_client = True
+            except ConfigError as exc:
+                return f"Error: invalid skill model override '{model_override}': {exc}"
+
+        child_runner = _make_subagent_runner(
+            client=sub_client,
+            max_turns=max_turns,
+            config=sub_config,
+            workspace_root=workspace_root,
+            registry=sub_registry,
+            subagent_runs=subagent_runs,
+            permission_policy=shared_policy,
+            allowed_read_paths=shared_read_paths,
+            reasoning_effort=reasoning_effort,
+            web_search_provider=web_search_provider,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
         sub_session = session_from_raw_messages(
-            Harness(workspace_root=workspace_root).subagent_messages(body),
+            Harness(workspace_root=workspace_root).subagent_messages(
+                body,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+            ),
             workspace_root,
         )
         sub_ctx = ToolContext(
             workspace_root=workspace_root,
             web_search_provider=web_search_provider,
-            subagent_runner=_runner,
+            subagent_runner=child_runner,
             allowed_read_paths=shared_read_paths,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
         )
+        sub_effort = clamp_reasoning_effort(reasoning_effort, sub_config.active_model_spec())
         sub_loop = AgentLoop(
-            config=config,
-            registry=registry,
+            config=sub_config,
+            registry=sub_registry,
             ctx=sub_ctx,
-            client=client,
+            client=sub_client,
             max_turns=max_turns,
             permission_policy=shared_policy,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=sub_effort,
         )
-        sub_events = [event async for event in sub_loop.run(sub_session)]
+        try:
+            sub_events = [event async for event in sub_loop.run(sub_session)]
+        finally:
+            if owns_client:
+                await sub_client.close()
         tool_calls, final_content, _, _, error, turns = _collect_trace(sub_events)
         subagent_runs.append(
             SubagentTrace(
@@ -405,6 +499,10 @@ def _make_subagent_runner(
                 turns=turns,
                 error=error,
                 usage=sub_session.usage,
+                allowed_tools=allowed_tools,
+                tool_names=tuple(tool.name for tool in sub_registry),
+                model=sub_config.model,
+                provider=sub_config.provider,
             )
         )
         return final_content

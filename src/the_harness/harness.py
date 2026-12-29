@@ -74,7 +74,7 @@ if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
 
     from the_harness.runtime import RetryPolicy
-    from the_harness.skills.skill import AsyncSubagentRunner, Skill
+    from the_harness.skills.skill import AsyncSubagentRunner, Skill, SubagentOptions
 
 SUBAGENT_SYSTEM_PROMPT = (
     "You are a subagent running a task on behalf of a parent agent. Complete the task "
@@ -410,7 +410,10 @@ class Harness:
             self._persist_session(session)
             return session
         self._ensure_mcp_initialized()
-        skills = self._load_skills()
+        skills = self._load_skills(
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
         system_messages = self._build_system_messages(
             skills=skills,
             system_prompt=system_prompt,
@@ -421,9 +424,18 @@ class Harness:
         self._persist_session(session)
         return session
 
-    def subagent_messages(self, body: str) -> list[ChatCompletionMessageParam]:
+    def subagent_messages(
+        self,
+        body: str,
+        *,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> list[ChatCompletionMessageParam]:
         """Build the initial, isolated conversation for a forked skill subagent."""
-        skills = self._load_skills()
+        skills = self._load_skills(
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
         messages: list[ChatCompletionMessageParam] = [
             {"role": "system", "content": SUBAGENT_SYSTEM_PROMPT}
         ]
@@ -442,7 +454,29 @@ class Harness:
     ) -> list[ChatCompletionMessageParam]:
         """Build initial system and user messages, expanding slash-command skills."""
         await asyncio.to_thread(self._ensure_mcp_initialized)
-        skills = self._load_skills()
+        skills = self._load_skills(
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+        return await self._build_initial_messages(
+            content,
+            skills=skills,
+            subagent_runner=subagent_runner,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+
+    async def _build_initial_messages(  # noqa: PLR0913
+        self,
+        content: str,
+        *,
+        skills: dict[str, Skill],
+        subagent_runner: AsyncSubagentRunner | None = None,
+        system_prompt: str | None = None,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> list[ChatCompletionMessageParam]:
         system_messages = self._build_system_messages(
             skills=skills,
             system_prompt=system_prompt,
@@ -469,7 +503,13 @@ class Harness:
         user_message = _build_user_message_param(user_text, resolution.images)
         return [*system_messages, user_message]
 
-    async def stream(self, session: Session) -> AsyncIterator[AgentEvent]:
+    async def stream(
+        self,
+        session: Session,
+        *,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> AsyncIterator[AgentEvent]:
         """Yield typed runtime events while running ``AgentLoop`` or a CLI backend."""
         config = self._resolve_config()
         if config.is_cli_backend:
@@ -487,7 +527,12 @@ class Harness:
         client = self._resolve_client()
         owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
-        runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
+        runner = self.make_subagent_runner(
+            client=client,
+            allowed_read_paths=allowed_read_paths,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
         model_spec = config.active_model_spec()
         ctx = ToolContext(
             workspace_root=self.workspace_root,
@@ -498,6 +543,8 @@ class Harness:
             allowed_read_paths=allowed_read_paths,
             supports_vision=model_spec.supports_vision,
             max_image_bytes=config.max_image_bytes,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
         )
         loop = self._build_loop(ctx, client)
         try:
@@ -512,11 +559,17 @@ class Harness:
         self,
         session: Session,
         *,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
         on_event: Callable[[AgentEvent], None] | None = None,
     ) -> str | None:
         """Run ``AgentLoop`` over ``session`` and return the final assistant content."""
         final_content: str | None = None
-        async for event in self.stream(session):
+        async for event in self.stream(
+            session,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        ):
             if on_event is not None:
                 on_event(event)
             if isinstance(event, TurnComplete):
@@ -576,11 +629,23 @@ class Harness:
         client = self._resolve_client()
         owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
-        runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
         try:
             await asyncio.to_thread(self._ensure_mcp_initialized)
-            raw_messages = await self.initialize_messages(
+            skills = self._load_skills(
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+            )
+            prompt_registry = _prompt_skill_registry(prompt, skills, self.registry)
+            runner = self.make_subagent_runner(
+                client=client,
+                allowed_read_paths=allowed_read_paths,
+                registry=prompt_registry,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+            )
+            raw_messages = await self._build_initial_messages(
                 prompt,
+                skills=skills,
                 subagent_runner=runner,
                 system_prompt=system_prompt,
                 user_config_dir=user_config_dir,
@@ -593,6 +658,9 @@ class Harness:
                 client=client,
                 runner=runner,
                 allowed_read_paths=allowed_read_paths,
+                registry=prompt_registry,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
                 on_event=on_event,
             )
         finally:
@@ -606,56 +674,151 @@ class Harness:
         self,
         session: Session,
         *,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
         on_event: Callable[[AgentEvent], None] | None = None,
     ) -> str | None:
         """Run ``session`` synchronously via ``asyncio.run``."""
-        return asyncio.run(self.run(session, on_event=on_event))
+        return asyncio.run(
+            self.run(
+                session,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+                on_event=on_event,
+            )
+        )
 
-    def make_subagent_runner(
+    def make_subagent_runner(  # noqa: PLR0913
         self,
         *,
         client: AsyncOpenAI,
         allowed_read_paths: set[Path] | None = None,
+        registry: ToolRegistry | None = None,
         on_event: Callable[[AgentEvent], None] | None = None,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
     ) -> AsyncSubagentRunner:
         """Build an async subagent runner sharing this harness's policy and tools."""
         shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
-        lsp_tool = self._get_lsp_tool()
+        return self._build_subagent_runner(
+            parent_registry=registry if registry is not None else self.registry,
+            base_client=client,
+            base_config=None,
+            shared_read_paths=shared_read_paths,
+            lsp_tool=self._get_lsp_tool(),
+            on_event=on_event,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
 
-        async def _runner(body: str) -> str | None:
+    def _build_subagent_runner(  # noqa: PLR0913
+        self,
+        *,
+        parent_registry: ToolRegistry,
+        base_client: AsyncOpenAI,
+        base_config: Config | None,
+        shared_read_paths: set[Path],
+        lsp_tool: LSPTool | None,
+        on_event: Callable[[AgentEvent], None] | None,
+        user_config_dir: Path | None,
+        include_user_global: bool,
+    ) -> AsyncSubagentRunner:
+        async def _runner(body: str, *, options: SubagentOptions | None = None) -> str | None:
+            active_base_config = base_config if base_config is not None else self._resolve_config()
+            model_override = options.model if options is not None else None
+            allowed_tools = options.allowed_tools if options is not None else None
+            try:
+                sub_config, sub_client, owns_client = self._resolve_subagent_target(
+                    active_base_config, base_client, model_override
+                )
+            except ConfigError as exc:
+                logger.warning("Invalid skill model override %r: %s", model_override, exc)
+                return f"Error: invalid skill model override '{model_override}': {exc}"
+
+            sub_registry = _filter_tool_registry(parent_registry, allowed_tools)
+            child_runner = self._build_subagent_runner(
+                parent_registry=sub_registry,
+                base_client=sub_client,
+                base_config=sub_config,
+                shared_read_paths=shared_read_paths,
+                lsp_tool=lsp_tool,
+                on_event=on_event,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+            )
             sub_session = session_from_raw_messages(
-                self.subagent_messages(body),
+                self.subagent_messages(
+                    body,
+                    user_config_dir=user_config_dir,
+                    include_user_global=include_user_global,
+                ),
                 self.workspace_root,
             )
-            config = self._resolve_config()
-            model_spec = config.active_model_spec()
+            model_spec = sub_config.active_model_spec()
             sub_ctx = ToolContext(
                 workspace_root=self.workspace_root,
                 lsp_tool=lsp_tool,
                 web_search_provider=self._get_web_search_provider(),
-                subagent_runner=_runner,
+                subagent_runner=child_runner,
                 file_snapshots=self._file_snapshots,
                 allowed_read_paths=shared_read_paths,
                 supports_vision=model_spec.supports_vision,
-                max_image_bytes=config.max_image_bytes,
+                max_image_bytes=sub_config.max_image_bytes,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
             )
             sub_loop = self._build_loop(
                 sub_ctx,
-                client,
+                sub_client,
+                config=sub_config,
+                registry=sub_registry,
                 persist_compaction=False,
                 enable_session_hooks=False,
             )
-            return await _drain_loop(sub_loop, sub_session, on_event=on_event)
+            try:
+                return await _drain_loop(sub_loop, sub_session, on_event=on_event)
+            finally:
+                if owns_client:
+                    await _close_if_async(sub_client)
 
         return _runner
 
-    async def _run_with_client(
+    def _resolve_subagent_target(
+        self,
+        base_config: Config,
+        base_client: AsyncOpenAI,
+        model_override: str | None,
+    ) -> tuple[Config, AsyncOpenAI, bool]:
+        if model_override is None:
+            return base_config, base_client, False
+        target_config = switch_config_model(
+            base_config, model_override, extra_models=self._known_models
+        )
+        if target_config.is_cli_backend:
+            raise ConfigError(
+                f"CLI backend '{target_config.provider}' ({target_config.transport}) "
+                "is not supported for forked skill subagents"
+            )
+        connection_changed = (
+            target_config.provider != base_config.provider
+            or target_config.base_url != base_config.base_url
+            or target_config.api_key_env != base_config.api_key_env
+        )
+        if not connection_changed:
+            return target_config, base_client, False
+        builder = self._client_factory or build_async_client
+        return target_config, builder(target_config), True
+
+    async def _run_with_client(  # noqa: PLR0913
         self,
         session: Session,
         *,
         client: AsyncOpenAI,
         runner: AsyncSubagentRunner,
         allowed_read_paths: set[Path],
+        registry: ToolRegistry | None = None,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
         on_event: Callable[[AgentEvent], None] | None = None,
     ) -> str | None:
         config = self._resolve_config()
@@ -669,8 +832,10 @@ class Harness:
             allowed_read_paths=allowed_read_paths,
             supports_vision=model_spec.supports_vision,
             max_image_bytes=config.max_image_bytes,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
         )
-        loop = self._build_loop(ctx, client)
+        loop = self._build_loop(ctx, client, registry=registry)
         final_content: str | None = None
         async with aclosing(self._stream_and_persist(loop, session)) as events:
             async for event in events:
@@ -680,24 +845,28 @@ class Harness:
                     final_content = event.content
         return final_content
 
-    def _build_loop(
+    def _build_loop(  # noqa: PLR0913
         self,
         ctx: ToolContext,
         client: AsyncOpenAI,
         *,
+        config: Config | None = None,
+        registry: ToolRegistry | None = None,
         persist_compaction: bool = True,
         enable_session_hooks: bool = True,
     ) -> AgentLoop:
+        active_config = config if config is not None else self._resolve_config()
+        effort = clamp_reasoning_effort(self._reasoning_effort, active_config.active_model_spec())
         return AgentLoop(
-            config=self._resolve_config(),
-            registry=self.registry,
+            config=active_config,
+            registry=registry if registry is not None else self.registry,
             ctx=ctx,
             client=client,
             max_turns=self.max_turns,
             max_budget_usd=self.max_budget_usd,
             permission_policy=self.permission_policy,
             retry_policy=self._retry_policy,
-            reasoning_effort=self._reasoning_effort,
+            reasoning_effort=effort,
             context_safety_reserve=self._context_safety_reserve,
             checkpoint_store=self._checkpoint_store,
             compaction_applier=self._record_compaction if persist_compaction else None,
@@ -930,11 +1099,22 @@ class Harness:
             self.registry.unregister(name)
         self._registered_mcp_tools.clear()
 
-    def _load_skills(self) -> dict[str, Skill]:
-        return (
-            identified_claude_skills()
-            if self._explicit_workspace_root is None
-            else identified_claude_skills(workspace_root=self._explicit_workspace_root)
+    def _load_skills(
+        self,
+        *,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> dict[str, Skill]:
+        if (
+            self._explicit_workspace_root is None
+            and user_config_dir is None
+            and include_user_global
+        ):
+            return identified_claude_skills()
+        return identified_claude_skills(
+            workspace_root=self._explicit_workspace_root,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
         )
 
     def _build_system_messages(
@@ -987,6 +1167,41 @@ def _build_user_message_param(
             image_url["detail"] = image.detail
         parts.append({"type": "image_url", "image_url": image_url})
     return cast("ChatCompletionMessageParam", {"role": "user", "content": parts})
+
+
+def _filter_tool_registry(
+    registry: ToolRegistry,
+    allowed_tools: tuple[str, ...] | None,
+) -> ToolRegistry:
+    if allowed_tools is None:
+        return registry
+    unknown = [name for name in allowed_tools if name not in registry]
+    if unknown:
+        logger.warning("Ignoring unknown allowed-tools entries for skill: %s", ", ".join(unknown))
+    return registry.filter(allowed_tools)
+
+
+def _prompt_skill_registry(
+    prompt: str,
+    skills: Mapping[str, Skill],
+    base_registry: ToolRegistry,
+) -> ToolRegistry:
+    if not skills:
+        return base_registry
+    slash_commands = slash_commands_in_prompt(prompt, skills)
+    if not slash_commands:
+        return base_registry
+    restricted: tuple[str, ...] | None = None
+    for cmd in slash_commands:
+        skill = skills[cmd]
+        if skill.is_forked() or skill.allowed_tools is None:
+            continue
+        if restricted is None:
+            restricted = skill.allowed_tools
+        else:
+            allowed_set = set(skill.allowed_tools)
+            restricted = tuple(name for name in restricted if name in allowed_set)
+    return _filter_tool_registry(base_registry, restricted)
 
 
 def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMessageParam]:

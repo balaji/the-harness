@@ -75,7 +75,7 @@ flowchart TD
 | `lsp/` | Stdio JSON-RPC 2.0 transport, built-in/custom server specs, lazy multi-language `LSPManager`. | None |
 | `mcp/` | Stdlib MCP client supporting `stdio` (NDJSON JSON-RPC 2.0) and Streamable HTTP (`application/json` & SSE) transports via `MCPManager`. | None |
 | `session/` | Canonical `Session`/`Message`/`ContentBlock` (`TextBlock`, `ImageBlock`)/`TokenUsage` models, OpenAI projection (keeping `tool` messages strictly textual with follow-up synthetic user image messages), crash-safe JSONL store & index. | `utils/` |
-| `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
+| `skills/` | `~/.config/the-harness/skills/<name>/SKILL.md`, `.claude/skills/<name>/SKILL.md`, and `.agents/skills/<name>/SKILL.md` discovery (precedence: `.agents/skills` > `.claude/skills` > user-global), frontmatter validation (`arguments`, `context`, `allowed-tools`, `model`), argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, dynamic `MCPTool` adapter, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `mcp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery, `@file` mention parsing/fuzzy indexing/context resolution. | `skills/`, `tools/`, `utils/` |
 | `runtime/` | `AgentBackend` protocol, `AgentLoop`, `runtime/backends/` zero-SDK stdio CLI adapter (`agy_acp`), `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails, declarative permission-rule matching (`permission_rules.py`), conflict-aware tool batching (`tool_batching.py`), lifecycle shell hooks (`hooks.py`). | `config/`, `session/`, `tools/`, `utils/` |
@@ -115,7 +115,7 @@ flowchart TD
 1. Static prefix (core guidelines + sorted registered tool names & guidance).
 2. Dynamic workspace environment (OS, shell, workspace root, git root, branch, clean/dirty state).
 3. Hierarchically discovered `AGENTS.md` / `CLAUDE.md` files (user-global `~/.config/the-harness/` then `git_root` to `workspace_root`, outermost-to-innermost, size-capped).
-4. Discovered `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` metadata for slash-command invocation and the `Skill` tool.
+4. Discovered user-global (`~/.config/the-harness/skills/<name>/SKILL.md`), `.claude/skills/<name>/SKILL.md`, and `.agents/skills/<name>/SKILL.md` metadata for slash-command invocation and the `Skill` tool.
 
 `Harness.initialize_messages` (headless/eval flows) and `HarnessTuiApp._run_turn` share `prompt/file_mentions.py:resolve_prompt_mentions()` to expand `@path` / `@path:start-end` tokens into line-numbered context blocks after slash-skill expansion; sensitive, external, binary, directory, and oversized mentions become non-fatal notices.
 

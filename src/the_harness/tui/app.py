@@ -95,6 +95,7 @@ class HarnessTuiApp(App[None]):
         harness: Harness,
         *,
         session: Session | None = None,
+        user_config_dir: Path | None = None,
         include_user_global: bool = True,
         history_path: Path | None = None,
         shell_timeout_seconds: int = DEFAULT_SHELL_TIMEOUT,
@@ -107,6 +108,7 @@ class HarnessTuiApp(App[None]):
         apply_terminal_theme(self, theme_detector=theme_detector)
         self._harness = harness
         self._session = session
+        self._user_config_dir = user_config_dir
         self._include_user_global = include_user_global
         self._history_path = history_path
         self._shell_timeout_seconds = shell_timeout_seconds
@@ -180,6 +182,8 @@ class HarnessTuiApp(App[None]):
         skills = await asyncio.to_thread(
             identified_claude_skills,
             workspace_root=self._harness.workspace_root,
+            user_config_dir=self._user_config_dir,
+            include_user_global=self._include_user_global,
         )
         self.query_one("#composer", PromptComposer).set_slash_commands(build_slash_commands(skills))
         self._sync_model_status()
@@ -437,7 +441,10 @@ class HarnessTuiApp(App[None]):
             )
 
     def _create_session(self) -> Session:
-        return self._harness.create_session(include_user_global=self._include_user_global)
+        return self._harness.create_session(
+            user_config_dir=self._user_config_dir,
+            include_user_global=self._include_user_global,
+        )
 
     async def _ensure_session(self) -> Session:
         if self._session is None:
@@ -651,7 +658,13 @@ class HarnessTuiApp(App[None]):
     async def _stream_with_continuation(self, transcript: TranscriptView) -> None:
         assert self._session is not None
         while True:
-            async with aclosing(self._harness.stream(self._session)) as events:
+            async with aclosing(
+                self._harness.stream(
+                    self._session,
+                    user_config_dir=self._user_config_dir,
+                    include_user_global=self._include_user_global,
+                )
+            ) as events:
                 async for event in events:
                     await self._event_controller.handle_event(event)
             reason = self._event_controller.consume_pending_continuation()

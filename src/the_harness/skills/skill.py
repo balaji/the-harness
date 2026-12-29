@@ -1,19 +1,62 @@
 import logging
 import re
 import shlex
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from the_harness.utils.text import validate_argument_names
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
-SubagentRunner = Callable[[str], str | None]
-AsyncSubagentRunner = Callable[[str], Awaitable[str | None]]
+
+
+@dataclass(frozen=True)
+class SubagentOptions:
+    """Optional overrides applied when executing a forked skill subagent."""
+
+    allowed_tools: tuple[str, ...] | None = None
+    model: str | None = None
+
+
+class SubagentRunner(Protocol):
+    """Sync callback executing a forked skill body with optional overrides."""
+
+    def __call__(self, body: str, *, options: SubagentOptions | None = None) -> str | None:
+        """Execute ``body`` synchronously and return the subagent output."""
+        ...
+
+
+class AsyncSubagentRunner(Protocol):
+    """Async callback executing a forked skill body with optional overrides."""
+
+    def __call__(
+        self, body: str, *, options: SubagentOptions | None = None
+    ) -> Awaitable[str | None]:
+        """Execute ``body`` asynchronously and return the subagent output."""
+        ...
+
+
+def validate_allowed_tools(allowed_tools: tuple[str, ...] | None) -> None:
+    """Validate optional ``allowed-tools`` entries as non-empty whitespace-free strings."""
+    if allowed_tools is None:
+        return
+    if not isinstance(allowed_tools, tuple):
+        raise TypeError("allowed_tools must be a tuple of strings or None")
+    for name in allowed_tools:
+        if not isinstance(name, str) or not name or any(ch.isspace() for ch in name):
+            raise ValueError(f"Invalid allowed-tools entry {name!r}; expected non-empty tool name")
+
+
+def validate_skill_model(model: str | None) -> None:
+    """Validate an optional skill ``model`` override as a non-empty whitespace-free string."""
+    if model is None:
+        return
+    if not isinstance(model, str) or not model or any(ch.isspace() for ch in model):
+        raise ValueError(f"Invalid skill model {model!r}; expected non-empty identifier")
 
 
 @dataclass(frozen=True)
@@ -26,6 +69,8 @@ class Skill:
     body: str
     arguments: tuple[str, ...] = ()
     context: str = ""
+    allowed_tools: tuple[str, ...] | None = None
+    model: str | None = None
 
     FORK_CONTEXT = "fork"
     _VALID_CONTEXTS = ("", FORK_CONTEXT)
@@ -38,6 +83,8 @@ class Skill:
         validate_argument_names(self.arguments)
         if self.context not in self._VALID_CONTEXTS:
             raise ValueError(f"Invalid skill context {self.context!r}; expected 'fork' or empty")
+        validate_allowed_tools(self.allowed_tools)
+        validate_skill_model(self.model)
 
     def has_arguments(self) -> bool:
         """Return whether the skill body references any argument placeholders."""
@@ -48,6 +95,12 @@ class Skill:
     def is_forked(self) -> bool:
         """Return whether the skill runs in a separate subagent context."""
         return self.context == self.FORK_CONTEXT
+
+    def subagent_options(self) -> SubagentOptions | None:
+        """Return ``SubagentOptions`` when ``allowed_tools`` or ``model`` is set."""
+        if self.allowed_tools is None and self.model is None:
+            return None
+        return SubagentOptions(allowed_tools=self.allowed_tools, model=self.model)
 
     def skill_details(
         self,
@@ -75,7 +128,7 @@ class Skill:
         rendered = self._render_body(phrase)
         if self.is_forked():
             return self._run_subagent(rendered, subagent_runner)
-        return rendered
+        return self._format_inline_output(rendered)
 
     async def resolve(
         self,
@@ -85,11 +138,15 @@ class Skill:
         """Render the skill body or run a forked skill via an async subagent runner."""
         rendered = self._render_body(phrase)
         if not self.is_forked():
-            return rendered
+            return self._format_inline_output(rendered)
         if subagent_runner is None:
             return f"Error: subagent runner is not configured for skill '{self.name}'"
+        options = self.subagent_options()
         logger.info("[subagent] %s started", self.name)
-        output = await subagent_runner(rendered)
+        if options is None:
+            output = await subagent_runner(rendered)
+        else:
+            output = await subagent_runner(rendered, options=options)
         logger.info("[subagent] %s finished", self.name)
         if output is None:
             return f"Error: subagent for skill '{self.name}' did not complete"
@@ -130,6 +187,15 @@ class Skill:
 
         return self._ARGUMENT_PATTERN.sub(_replace, self.body)
 
+    def _format_inline_output(self, rendered: str) -> str:
+        if self.allowed_tools is None:
+            return rendered
+        allowed_label = ", ".join(self.allowed_tools) if self.allowed_tools else "(none)"
+        header = f"Allowed tools for this skill: {allowed_label}"
+        if not rendered.strip():
+            return header
+        return f"{header}\n\n{rendered}"
+
     def _run_subagent(
         self,
         rendered: str,
@@ -138,8 +204,12 @@ class Skill:
         if subagent_runner is None:
             return f"Error: subagent runner is not configured for skill '{self.name}'"
 
+        options = self.subagent_options()
         logger.info("[subagent] %s started", self.name)
-        output = subagent_runner(rendered)
+        if options is None:
+            output = subagent_runner(rendered)
+        else:
+            output = subagent_runner(rendered, options=options)
         logger.info("[subagent] %s finished", self.name)
         if output is None:
             return f"Error: subagent for skill '{self.name}' did not complete"

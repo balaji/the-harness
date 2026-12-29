@@ -382,9 +382,10 @@ class AgentLoop:
         kwargs: dict[str, Any] = {
             "model": self._config.model,
             "messages": active_prepared.messages,
-            "tools": tools_catalog,
             "stream": True,
         }
+        if tools_catalog:
+            kwargs["tools"] = tools_catalog
         if self._include_usage:
             kwargs["stream_options"] = dict(_STREAM_OPTIONS)
         kwargs.update(

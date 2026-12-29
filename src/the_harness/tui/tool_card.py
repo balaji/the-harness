@@ -35,11 +35,13 @@ if TYPE_CHECKING:
     from rich.text import Text
     from textual.app import ComposeResult
     from textual.binding import BindingType
+    from textual.events import Click
     from textual.timer import Timer
 
     from the_harness.runtime import ToolCallResult, ToolCallStart
 
 ToolCardState = Literal["running", "awaiting_approval", "success", "error", "timeout", "denied"]
+ToolCardExpansion = Literal["collapsed", "preview", "full"]
 
 SPINNER_FRAMES: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 SPINNER_INTERVAL_SECONDS = 0.1
@@ -107,8 +109,9 @@ class ToolCard(VerticalGroup):
         self._approval_reason: str | None = None
         self._parsed_diff: ParsedUnifiedDiff | None = None
         self._created_content: str | None = None
-        self._collapsible = False
-        self._expanded = False
+        self._has_body = False
+        self._has_second_level = False
+        self._expansion: ToolCardExpansion = "collapsed"
         self._mounted = False
         super().__init__(classes="tool-card status-running")
         self.can_focus = False
@@ -132,10 +135,20 @@ class ToolCard(VerticalGroup):
         self._stop_spinner()
         self._stop_flush_timer()
 
-    def on_click(self) -> None:
-        """Toggle collapsible output when the card is clicked."""
-        if self._collapsible:
-            self.toggle_output()
+    def on_click(self, event: Click) -> None:
+        """Toggle collapsed header or second-level full output when clicked."""
+        if not self._has_body or self._state in {"running", "awaiting_approval"}:
+            return
+        target = event.widget
+        if target is not None and target.has_class("tool-card-toggle"):
+            self.toggle_full_output()
+            event.stop()
+            return
+        if self._expansion == "collapsed" or (
+            target is not None and target.has_class("tool-card-header")
+        ):
+            self.toggle_collapsed()
+            event.stop()
 
     @property
     def tool_call_id(self) -> str:
@@ -163,14 +176,24 @@ class ToolCard(VerticalGroup):
         return self._elapsed_seconds
 
     @property
-    def is_collapsible(self) -> bool:
-        """Return whether the card body supports expanding and collapsing."""
-        return self._collapsible
+    def expansion(self) -> ToolCardExpansion:
+        """Return the current expansion level of the card output."""
+        return self._expansion
+
+    @property
+    def is_expandable(self) -> bool:
+        """Return whether the completed card has a body that can be expanded."""
+        return self._has_body
+
+    @property
+    def has_full_output_toggle(self) -> bool:
+        """Return whether the card exposes a second-level full-output toggle."""
+        return self._has_second_level
 
     @property
     def expanded(self) -> bool:
-        """Return whether collapsible output is currently expanded."""
-        return self._expanded
+        """Return whether the card body is currently expanded beyond one line."""
+        return self._expansion != "collapsed"
 
     @property
     def is_diff(self) -> bool:
@@ -224,14 +247,41 @@ class ToolCard(VerticalGroup):
         self._approval_reason = None
         self._set_state(event.status)
         self._configure_output(event)
-        self.can_focus = self._collapsible
+        self.can_focus = self._has_body
+        self.set_class(self._has_body, "expandable")
+        self._sync_view()
+
+    def toggle_collapsed(self) -> None:
+        """Toggle between the single-line header and first-level expansion."""
+        if not self._has_body or self._state in {"running", "awaiting_approval"}:
+            return
+        if self._expansion == "collapsed":
+            self._expansion = "preview" if self._has_second_level else "full"
+        else:
+            self._expansion = "collapsed"
+        self._sync_view()
+
+    def toggle_full_output(self) -> None:
+        """Toggle between first-level preview and full output when supported."""
+        if (
+            not self._has_second_level
+            or self._expansion == "collapsed"
+            or self._state in {"running", "awaiting_approval"}
+        ):
+            return
+        self._expansion = "preview" if self._expansion == "full" else "full"
         self._sync_view()
 
     def toggle_output(self) -> None:
-        """Flip the expanded state of collapsible card output."""
-        if not self._collapsible:
+        """Cycle through collapsed, preview (if available), and full expansion levels."""
+        if not self._has_body or self._state in {"running", "awaiting_approval"}:
             return
-        self._expanded = not self._expanded
+        if self._expansion == "collapsed":
+            self._expansion = "preview" if self._has_second_level else "full"
+        elif self._expansion == "preview":
+            self._expansion = "full"
+        else:
+            self._expansion = "collapsed"
         self._sync_view()
 
     def action_toggle_output(self) -> None:
@@ -247,24 +297,25 @@ class ToolCard(VerticalGroup):
     def _configure_output(self, event: ToolCallResult) -> None:
         self._parsed_diff = None
         self._created_content = None
+        self._expansion = "collapsed"
         if event.status == "success" and event.name in {"Edit", "Write"}:
             diff = parse_unified_diff(event.result)
             if diff is not None:
                 self._parsed_diff = diff
-                self._collapsible = len(diff.diff_lines) > DIFF_COLLAPSE_LINE_THRESHOLD
-                self._expanded = not self._collapsible
+                self._has_body = True
+                self._has_second_level = len(diff.diff_lines) > DIFF_COLLAPSE_LINE_THRESHOLD
                 return
         if event.status == "success" and is_created_write_result(event.name, event.result):
             self._created_content = extract_write_content(self._raw_arguments)
-            self._collapsible = bool(self._created_content)
-            self._expanded = False
+            self._has_body = bool(event.result or self._created_content)
+            self._has_second_level = bool(self._created_content)
             return
         if event.status == "success" and is_noop_write_result(event.name, event.result):
-            self._collapsible = False
-            self._expanded = True
+            self._has_body = bool(event.result)
+            self._has_second_level = False
             return
-        self._collapsible = is_long_output(event.result)
-        self._expanded = not self._collapsible
+        self._has_body = bool(event.result)
+        self._has_second_level = is_long_output(event.result)
 
     def _start_spinner(self) -> None:
         if self._spinner_timer is not None:
@@ -342,6 +393,8 @@ class ToolCard(VerticalGroup):
             status_parts = [p for p in (_STATUS_LABELS[self._state], self._elapsed_label()) if p]
             if status_parts:
                 meta.append(" · ".join(status_parts))
+            if self._has_body:
+                meta.append("▾" if self._expansion != "collapsed" else "▸")
         return f"{main}  {' '.join(meta)}" if meta else main
 
     def _elapsed_label(self) -> str:
@@ -352,8 +405,10 @@ class ToolCard(VerticalGroup):
             return self._live_output.tail_preview(secrets=self._secrets) or None
         if self._state == "awaiting_approval":
             return self._approval_reason or None
+        if self._expansion == "collapsed":
+            return None
         if self._parsed_diff is not None:
-            max_lines = None if self._expanded else DIFF_PREVIEW_LINES
+            max_lines = None if self._expansion == "full" else DIFF_PREVIEW_LINES
             return render_unified_diff(
                 self._parsed_diff,
                 max_lines=max_lines,
@@ -367,38 +422,43 @@ class ToolCard(VerticalGroup):
         if not self._result_text:
             return None
         redacted = redact_secrets(self._result_text, self._secrets)
-        if self._collapsible and not self._expanded:
+        if self._has_second_level and self._expansion == "preview":
             return build_preview(redacted)
         return truncate_output(redacted, max_chars=MAX_DISPLAY_CHARS)
 
     def _format_created_body(self) -> str:
         header = redact_secrets(self._result_text, self._secrets)
-        if self._expanded and self._created_content:
+        if self._expansion == "full" and self._created_content:
             redacted = redact_secrets(self._created_content, self._secrets)
             preview = truncate_output(redacted, max_chars=MAX_DISPLAY_CHARS)
             return f"{header}\n\n{preview}"
         return header
 
     def _build_toggle_label(self) -> str | None:
-        if not self._collapsible:
+        if (
+            self._state in {"running", "awaiting_approval"}
+            or self._expansion == "collapsed"
+            or not self._has_second_level
+        ):
             return None
+        is_full = self._expansion == "full"
         if self._parsed_diff is not None:
             lines = len(self._parsed_diff.diff_lines)
             return (
-                f"▾ Hide diff ({lines} lines)"
-                if self._expanded
+                f"▾ Hide full diff ({lines} lines)"
+                if is_full
                 else f"▸ Show full diff ({lines} lines)"
             )
         if self._created_content:
             lines = count_lines(self._created_content)
             return (
                 f"▾ Hide content ({lines} lines)"
-                if self._expanded
+                if is_full
                 else f"▸ Preview content ({lines} lines)"
             )
         lines = count_lines(self._result_text)
         return (
-            f"▾ Collapse output ({lines} lines)"
-            if self._expanded
+            f"▾ Hide full output ({lines} lines)"
+            if is_full
             else f"▸ Show full output ({lines} lines)"
         )

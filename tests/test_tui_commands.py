@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 from tests.tui_support import FakeStreamClient, make_chunk, make_config, make_usage
 from the_harness.config import Config, ModelSpec
@@ -16,7 +16,7 @@ from the_harness.runtime import (
     ReasoningEffort,
 )
 from the_harness.tools import ToolRegistry
-from the_harness.tui import HarnessTuiApp, ModelPicker, ReasoningPicker
+from the_harness.tui import CostDialog, HarnessTuiApp, ModelPicker, ReasoningPicker
 from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS
 from the_harness.tui.composer import PromptComposer
 from the_harness.tui.status import StatusBar
@@ -293,10 +293,13 @@ class TestBuiltinSlashCommands:
                 composer.post_message(PromptComposer.Submitted("/cost"))
                 await pilot.pause()
                 assert len(client_oa.requests) == 1
-                cost_notice = str(list(app.query(TranscriptNotice))[-1].render())
-                assert "Per-model breakdown:" in cost_notice
-                assert "openrouter/anthropic/claude-haiku-4.5" in cost_notice
-                assert "openai/gpt-4o" in cost_notice
+                cost_body = str(app.query_one("#cost-dialog #info-dialog-body", Static).render())
+                assert "Per-model breakdown:" in cost_body
+                assert "openrouter/anthropic/claude-haiku-4.5" in cost_body
+                assert "openai/gpt-4o" in cost_body
+                await pilot.press("escape")
+                await pilot.pause()
+                assert list(app.query(CostDialog)) == []
 
         asyncio.run(_run())
 
@@ -312,16 +315,75 @@ class TestBuiltinSlashCommands:
                 composer.post_message(PromptComposer.Submitted("/cost"))
                 await pilot.pause()
                 assert client.requests == []
-                notice = str(list(app.query(TranscriptNotice))[-1].render())
-                assert "turns: 0" in notice
-                assert "$0.0000" in notice
+                assert list(app.query(TranscriptNotice)) == []
+                dialog = app.query_one("#cost-dialog", CostDialog)
+                header = str(dialog.query_one("#info-dialog-header", Static).render())
+                body = str(dialog.query_one("#info-dialog-body", Static).render())
+                assert "Session cost summary" in header
+                assert "turns: 0" in body
+                assert "$0.0000" in body
+                assert dialog.query_one("#info-dialog-scroll").size.height > 0
+
+                await pilot.press("enter")
+                await pilot.pause()
+                assert list(app.query(CostDialog)) == []
+                assert composer.query_one("#prompt-input").has_focus
+
+                composer.post_message(PromptComposer.Submitted("/cost"))
+                await pilot.pause()
+                assert app.query_one(CostDialog) is not None
+                await pilot.press("ctrl+c")
+                await pilot.pause()
+                assert list(app.query(CostDialog)) == []
+                assert app.is_running
 
                 composer.post_message(PromptComposer.Submitted("/cost extra"))
                 await pilot.pause()
+                assert list(app.query(CostDialog)) == []
                 assert "Usage: /cost" in str(list(app.query(TranscriptNotice))[-1].render())
                 assert client.requests == []
 
         asyncio.run(_run())
+
+    def test_cost_dialog_overlay_replacement_and_shortcuts(self, tmp_path: Path) -> None:
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+
+                composer.post_message(PromptComposer.Submitted("/model"))
+                await pilot.pause()
+                assert app.query_one(ModelPicker) is not None
+                composer.post_message(PromptComposer.Submitted("/cost"))
+                await pilot.pause()
+                assert list(app.query(ModelPicker)) == []
+                assert app.query_one(CostDialog) is not None
+
+                initial_mode = app._harness.permission_policy.mode
+                initial_effort = app.status_snapshot.reasoning_effort
+                await pilot.press("shift+tab", "ctrl+t")
+                await pilot.pause()
+                assert app._harness.permission_policy.mode is initial_mode
+                assert app.status_snapshot.reasoning_effort is initial_effort
+
+                await pilot.click("#info-dialog-hint")
+                await pilot.pause()
+                assert list(app.query(CostDialog)) == []
+                assert composer.query_one("#prompt-input").has_focus
+
+                composer.post_message(PromptComposer.Submitted("/cost"))
+                await pilot.pause()
+                assert app.query_one(CostDialog) is not None
+                composer.post_message(PromptComposer.Submitted("/reasoning"))
+                await pilot.pause()
+                assert list(app.query(CostDialog)) == []
+                assert app.query_one(ReasoningPicker) is not None
+
+        asyncio.run(_run())
+        assert client.requests == []
 
     def test_reasoning_command_ctrl_t_unsupported_note_and_clear_persistence(
         self, tmp_path: Path
@@ -461,12 +523,16 @@ class TestBuiltinSlashCommands:
 
                 composer.post_message(PromptComposer.Submitted("/cost"))
                 await pilot.pause()
-                notice = str(list(app.query(TranscriptNotice))[-1].render())
-                assert "unpriced" in notice
-                assert "input=100" in notice
-                assert "output=25" in notice
-                assert "$0.00" not in notice
+                dialog = app.query_one("#cost-dialog", CostDialog)
+                body = str(dialog.query_one("#info-dialog-body", Static).render())
+                assert "unpriced" in body
+                assert "input=100" in body
+                assert "output=25" in body
+                assert "$0.00" not in body
                 assert len(client.requests) == 1
+                await pilot.press("escape")
+                await pilot.pause()
+                assert list(app.query(CostDialog)) == []
 
         asyncio.run(_run())
 

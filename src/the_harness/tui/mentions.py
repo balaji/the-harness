@@ -16,7 +16,7 @@ class FileMentionAutocomplete(OptionList):
     FileMentionAutocomplete {
         height: auto;
         max-height: 8;
-        margin: 0 0 1 0;
+        margin: 0;
         border: round $primary;
         background: $surface;
     }

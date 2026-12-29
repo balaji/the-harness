@@ -4,7 +4,12 @@ import asyncio
 import stat
 from typing import TYPE_CHECKING
 
+from rich.text import Text
+from textual.containers import VerticalScroll
+from textual.widgets import Static
+
 from tests.tui_support import FakeStreamClient, make_app, make_chunk
+from the_harness.tui import CostDialog, HelpDialog
 from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS, SlashAutocomplete
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.history import ComposerHistory
@@ -192,17 +197,73 @@ class TestHelpCommandPilot:
                 assert client.requests == []
                 assert app.session is not None
                 assert len(app.session.messages) == initial_count
-                notices = app.query(TranscriptNotice)
-                assert len(notices) == 1
-                rendered = str(notices[0].render())
+                assert list(app.query(TranscriptNotice)) == []
+                dialog = app.query_one("#help-dialog", HelpDialog)
+                assert isinstance(dialog.body_content, Text)
+                body = dialog.query_one("#info-dialog-body", Static).render()
+                rendered = str(body)
                 assert "/clear" in rendered
                 assert "/help" in rendered
                 assert "/demo-skill" in rendered
                 assert "!<command>" in rendered
                 assert "Shift+Tab" in rendered
                 assert "Alt+F / Alt+B" in rendered
+                assert any("bold" in str(span.style) for span in dialog.body_content.spans)
+
+                await pilot.press("escape")
+                await pilot.pause()
+                assert list(app.query(HelpDialog)) == []
+                assert prompt_input.has_focus
 
         asyncio.run(_run())
+
+    def test_help_dialog_scrolls_overflow_and_dismisses(self, tmp_path: Path) -> None:
+        skills_root = tmp_path / ".claude" / "skills"
+        for idx in range(12):
+            skill_dir = skills_root / f"skill-{idx:02d}"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: skill-{idx:02d}\ndescription: Skill description {idx}\n---\nBody\n",
+                encoding="utf-8",
+            )
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = make_app(tmp_path, client)
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/help"))
+                await pilot.pause()
+
+                dialog = app.query_one("#help-dialog", HelpDialog)
+                scroll = dialog.query_one("#info-dialog-scroll", VerticalScroll)
+                header = dialog.query_one("#info-dialog-header", Static)
+                hint = dialog.query_one("#info-dialog-hint", Static)
+                assert scroll.max_scroll_y > 0
+                assert header.region.y >= dialog.content_region.y
+                assert hint.region.bottom <= dialog.content_region.bottom
+
+                await pilot.press("down", "j", "pagedown", "end")
+                await pilot.pause(0.2)
+                assert scroll.scroll_target_y > 0 or scroll.scroll_y > 0
+
+                await pilot.press("home")
+                await pilot.pause(0.2)
+                assert scroll.scroll_target_y == 0
+
+                composer.post_message(PromptComposer.Submitted("/cost"))
+                await pilot.pause()
+                assert list(app.query(HelpDialog)) == []
+                assert app.query_one("#cost-dialog", CostDialog) is not None
+
+                await pilot.click("#info-dialog-hint")
+                await pilot.pause()
+                assert list(app.query(CostDialog)) == []
+                assert composer.query_one("#prompt-input").has_focus
+
+        asyncio.run(_run())
+        assert client.requests == []
 
 
 class TestInlineShellPilot:

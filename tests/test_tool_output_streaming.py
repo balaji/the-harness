@@ -237,10 +237,17 @@ class TestTuiLiveToolCardOutput:
                 await pilot.pause()
 
                 assert card.state == "success"
-                assert card.is_collapsible
+                assert card.is_expandable
+                assert card.has_full_output_toggle
+                assert card.expansion == "collapsed"
                 assert not card.expanded
+                assert live_body.has_class("hidden")
                 card.toggle_output()
                 await pilot.pause()
+                assert card.expansion == "preview"
+                card.toggle_output()
+                await pilot.pause()
+                assert card.expansion == "full"
                 final_text = str(live_body.render())
                 assert "step 1" not in final_text
                 assert "[Full output (99999 chars) saved to /tmp/spill.log" in final_text
@@ -274,6 +281,9 @@ class TestTuiLiveToolCardOutput:
                 await pilot.pause()
 
                 assert card.state == "success"
+                assert card.query_one(".tool-card-body", Static).has_class("hidden")
+                card.toggle_collapsed()
+                await pilot.pause()
                 assert str(card.query_one(".tool-card-body", Static).render()) == "final summary"
 
             # Directly exercise live burst coalescing and bounded tail rendering while running.
@@ -347,6 +357,9 @@ class TestTuiLiveToolCardOutput:
                 await pilot.pause()
 
                 assert card.state == status
+                assert body.has_class("hidden")
+                card.toggle_collapsed()
+                await pilot.pause()
                 rendered = str(body.render())
                 assert rendered == result
                 assert "partial live stdout" not in rendered

@@ -87,7 +87,7 @@ async def _mount_assistant_turn(
     secrets: tuple[str, ...],
 ) -> None:
     if message.reasoning or message.content:
-        assistant = AssistantMessage()
+        assistant = AssistantMessage(show_reasoning_elapsed=False)
         await transcript.mount(assistant)
         if message.reasoning:
             await assistant.append_reasoning(message.reasoning)

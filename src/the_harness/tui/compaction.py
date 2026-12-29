@@ -75,7 +75,7 @@ async def run_compaction_command(  # noqa: PLR0913
     is_mounted: Callable[[], bool] = lambda: True,
 ) -> None:
     """Run ``/compact`` end to end, owning composer busy state and cancellation notices."""
-    composer.set_busy(busy=True)
+    composer.set_busy(busy=True, label="Compacting conversation...")
     try:
         session = await ensure_session()
         if not is_mounted():

@@ -10,9 +10,10 @@ from the_harness.config import Config, ConfigError
 from the_harness.harness import Harness
 from the_harness.runtime import PermissionMode, PermissionPolicy
 from the_harness.tui import ApprovalPrompt, ContinuationPrompt, HarnessTuiApp, ToolCard
+from the_harness.tui.activity import ACTIVITY_SPINNER_FRAMES
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.status import StatusBar
-from the_harness.tui.widgets import AssistantMessage, UserMessage
+from the_harness.tui.widgets import AssistantMessage, ReasoningBlock, UserMessage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -426,5 +427,58 @@ def test_tui_tool_card_redacts_secret_output(
             ]
             assert all(fake_secret not in body for body in rendered_bodies)
             assert any("[REDACTED]" in body for body in rendered_bodies)
+
+    asyncio.run(_run())
+
+
+def test_tui_live_activity_indicator_and_thought_summary(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify the live busy indicator shows spinner/elapsed and thought blocks summarize."""
+    (tmp_path / "info.txt").write_text("codename = FALCON-42\n", encoding="utf-8")
+
+    async def _run() -> None:
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.full_auto)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+            indicator = app.query_one("#busy-indicator", Static)
+
+            composer.post_message(
+                PromptComposer.Submitted(
+                    "Find the codename recorded in `info.txt` and report it briefly."
+                )
+            )
+
+            busy_samples: list[str] = []
+            elapsed = 0.0
+            step = 0.05
+            timeout_seconds = 60.0
+            while composer.is_busy or elapsed < 0.3:
+                if indicator.has_class("visible"):
+                    text = str(indicator.render()).strip()
+                    if text:
+                        busy_samples.append(text)
+                await asyncio.sleep(step)
+                elapsed += step
+                if elapsed >= timeout_seconds:
+                    raise TimeoutError("Timed out waiting for live activity eval turn")
+
+            await pilot.pause()
+            assert busy_samples, "Expected visible live busy indicator samples during turn"
+            assert any(
+                sample.startswith(ACTIVITY_SPINNER_FRAMES) and sample.endswith("s")
+                for sample in busy_samples
+            ), f"Unexpected busy indicator samples: {busy_samples[:5]}"
+            assert not indicator.has_class("visible")
+
+            assistants = list(app.query(AssistantMessage))
+            assert assistants
+            assert "FALCON-42" in assistants[-1].text
+
+            for block in app.query(ReasoningBlock):
+                assert block.title.startswith("Thought for "), block.title
+                assert "chars)" not in block.title
 
     asyncio.run(_run())

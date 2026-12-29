@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,13 @@ from the_harness.prompt import (
     offset_to_location,
     rank_paths,
     replace_mention_token,
+)
+from the_harness.tui.activity import (
+    ACTIVITY_SPINNER_FRAMES,
+    ACTIVITY_TICK_INTERVAL_SECONDS,
+    DEFAULT_ACTIVITY_LABEL,
+    DEFAULT_MAX_ACTIVITY_WIDTH,
+    format_busy_line,
 )
 from the_harness.tui.autocomplete import (
     BUILTIN_SLASH_COMMANDS,
@@ -41,11 +49,12 @@ from the_harness.utils.images import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from textual.app import ComposeResult
+    from textual.timer import Timer
 
-BUSY_LABEL = "Thinking..."
+BUSY_LABEL = DEFAULT_ACTIVITY_LABEL
 __all__ = ["BUSY_LABEL", "NEWLINE_KEYS", "PromptComposer", "PromptInput"]
 
 
@@ -69,9 +78,15 @@ class PromptComposer(Vertical):
         workspace_root: Path | None = None,
         max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
         clipboard_reader: ClipboardImageReader | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(id=id)
         self._busy = False
+        self._clock = clock
+        self._busy_label = BUSY_LABEL
+        self._busy_started_at: float | None = None
+        self._spinner_index = 0
+        self._busy_timer: Timer | None = None
         self._suppress_autocomplete_once = False
         self._slash_commands: tuple[SlashCommand, ...] = tuple(slash_commands)
         self._history = ComposerHistory(history_path)
@@ -92,6 +107,10 @@ class PromptComposer(Vertical):
     async def on_mount(self) -> None:
         """Warm the cached workspace file index used by ``@file`` completion."""
         await self._file_index.candidates()
+
+    def on_unmount(self) -> None:
+        """Stop the busy indicator timer when the composer unmounts."""
+        self._stop_busy_timer()
 
     @property
     def is_busy(self) -> bool:
@@ -254,18 +273,38 @@ class PromptComposer(Vertical):
             return self._accept_file_mention(mention.selected_path())
         return False
 
-    def set_busy(self, *, busy: bool) -> None:
+    def set_busy(self, *, busy: bool, label: str = BUSY_LABEL) -> None:
         """Toggle busy state, locking input while an assistant turn runs."""
         self._busy = busy
         indicator = self.query_one("#busy-indicator", Static)
         prompt_input = self._prompt_input()
-        indicator.update(BUSY_LABEL if busy else "")
+        if busy:
+            self._busy_label = label or BUSY_LABEL
+            self._busy_started_at = self._clock()
+            self._spinner_index = 0
+            self._render_busy_indicator()
+            self._stop_busy_timer()
+            self._busy_timer = self.set_interval(
+                ACTIVITY_TICK_INTERVAL_SECONDS,
+                self._tick_busy_indicator,
+            )
+        else:
+            self._stop_busy_timer()
+            self._busy_started_at = None
+            self._busy_label = BUSY_LABEL
+            indicator.update("")
         indicator.set_class(busy, "visible")
         prompt_input.read_only = busy
         if busy:
             self.hide_autocomplete()
         else:
             prompt_input.focus()
+
+    def set_busy_label(self, label: str) -> None:
+        """Update the active busy indicator text while a turn is running."""
+        self._busy_label = label or BUSY_LABEL
+        if self._busy and self.is_mounted:
+            self._render_busy_indicator()
 
     def set_overlay_active(self, *, active: bool) -> None:
         """Disable composer focus while an interactive overlay owns keyboard focus."""
@@ -325,6 +364,34 @@ class PromptComposer(Vertical):
         indicator = self.query_one("#busy-indicator", Static)
         indicator.update(text)
         indicator.set_class(visible, "visible")
+
+    def _render_busy_indicator(self) -> None:
+        indicator = self.query_one("#busy-indicator", Static)
+        started = self._busy_started_at
+        elapsed = max(0.0, self._clock() - started) if started is not None else 0.0
+        width = indicator.size.width or self.content_size.width or (self.size.width - 2)
+        max_width = width if width > 0 else DEFAULT_MAX_ACTIVITY_WIDTH
+        frame = ACTIVITY_SPINNER_FRAMES[self._spinner_index]
+        indicator.update(
+            format_busy_line(
+                self._busy_label,
+                spinner_frame=frame,
+                elapsed_seconds=elapsed,
+                max_width=max_width,
+            )
+        )
+
+    def _tick_busy_indicator(self) -> None:
+        if not self._busy or not self.is_mounted:
+            self._stop_busy_timer()
+            return
+        self._spinner_index = (self._spinner_index + 1) % len(ACTIVITY_SPINNER_FRAMES)
+        self._render_busy_indicator()
+
+    def _stop_busy_timer(self) -> None:
+        if self._busy_timer is not None:
+            self._busy_timer.stop()
+            self._busy_timer = None
 
     def _prompt_input(self) -> PromptInput:
         return self.query_one("#prompt-input", PromptInput)

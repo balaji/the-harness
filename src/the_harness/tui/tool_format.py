@@ -110,7 +110,12 @@ def parse_tool_arguments(raw_arguments: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def extract_tool_target(name: str, raw_arguments: str) -> str:
+def extract_tool_target(
+    name: str,
+    raw_arguments: str,
+    *,
+    secrets: Iterable[str] = (),
+) -> str:
     """Extract a concise display target string from a tool call's raw JSON arguments."""
     if not isinstance(raw_arguments, str) or not raw_arguments.strip():
         return ""
@@ -120,7 +125,7 @@ def extract_tool_target(name: str, raw_arguments: str) -> str:
     target = _extract_known_target(name, args) or _extract_fallback_target(args)
     if not target:
         return ""
-    return _truncate_single_line(target, TARGET_MAX_CHARS)
+    return _truncate_single_line(redact_secrets(target, secrets), TARGET_MAX_CHARS)
 
 
 def extract_write_content(raw_arguments: str) -> str | None:

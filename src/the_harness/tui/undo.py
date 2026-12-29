@@ -54,7 +54,7 @@ async def run_undo_command(  # noqa: PLR0913
     is_mounted: Callable[[], bool] = lambda: True,
 ) -> None:
     """Run ``/undo``, restoring the last turn's checkpoint and reporting the rolled-back paths."""
-    composer.set_busy(busy=True)
+    composer.set_busy(busy=True, label="Undoing last turn...")
     try:
         result = await asyncio.to_thread(harness.undo_last_turn)
         if not is_mounted():

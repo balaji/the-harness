@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 from the_harness.runtime import (
@@ -18,6 +19,7 @@ from the_harness.runtime import (
     TurnStart,
     TurnUsage,
 )
+from the_harness.tui.activity import TurnActivityTracker
 from the_harness.tui.compaction import (
     format_compaction_complete,
     format_compaction_failed,
@@ -48,7 +50,7 @@ CANCELLED_TOOL_RESULT = "Cancelled by user"
 class TranscriptEventController:
     """Projects runtime ``AgentEvent`` updates onto transcript and status bar widgets."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         *,
         workspace_root: Path,
@@ -56,12 +58,17 @@ class TranscriptEventController:
         get_transcript: Callable[[], TranscriptView],
         get_status_bar: Callable[[], StatusBar],
         get_secrets: Callable[[], Iterable[str]] = tuple,
+        set_activity: Callable[[str], None] = lambda _label: None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._workspace_root = workspace_root
         self._get_session = get_session
         self._get_transcript = get_transcript
         self._get_status_bar = get_status_bar
         self._get_secrets = get_secrets
+        self._set_activity = set_activity
+        self._clock = clock
+        self._activity = TurnActivityTracker(get_secrets=get_secrets)
         self._active_assistant: AssistantMessage | None = None
         self._tool_cards: dict[str, ToolCard] = {}
         self._pending_tool_args: dict[str, str] = {}
@@ -93,6 +100,11 @@ class TranscriptEventController:
         card = self._tool_cards.get(tool_call_id)
         if card is not None:
             card.set_running()
+        self._set_activity(self._activity.on_tool_approved(tool_call_id))
+
+    def reset_activity(self) -> None:
+        """Reset buffered live reasoning and active tool status text."""
+        self._activity.reset()
 
     def reset(self) -> None:
         """Clear tracked tool cards, pending arguments, and session-created files."""
@@ -100,6 +112,7 @@ class TranscriptEventController:
         self._pending_tool_args.clear()
         self._session_created_files.clear()
         self._pending_continuation = None
+        self._activity.reset()
 
     async def handle_event(self, event: AgentEvent) -> None:
         """Route a single runtime ``AgentEvent`` to its transcript or status handler."""
@@ -148,6 +161,7 @@ class TranscriptEventController:
             )
         self._tool_cards.clear()
         self._pending_tool_args.clear()
+        self._activity.reset()
         await transcript.mount(TranscriptNotice(INTERRUPTED_NOTICE, classes="notice-warning"))
         transcript.follow_if_enabled()
 
@@ -159,6 +173,7 @@ class TranscriptEventController:
         await self.finalize_assistant()
         if isinstance(event, TurnStart):
             self._pending_continuation = None
+            self._set_activity(self._activity.on_turn_start())
             return
         if event.truncated:
             self._pending_continuation = "truncated"
@@ -173,8 +188,10 @@ class TranscriptEventController:
         assistant = await self._ensure_active_assistant(transcript)
         if isinstance(event, ReasoningDelta):
             await assistant.append_reasoning(event.delta)
+            self._set_activity(self._activity.on_reasoning_delta(event.delta))
         else:
             await assistant.append_text(event.delta)
+            self._set_activity(self._activity.on_text_delta(event.delta))
         transcript.follow_if_enabled()
 
     async def _handle_tool_start(
@@ -183,6 +200,7 @@ class TranscriptEventController:
         event: ToolCallStart,
     ) -> None:
         await self.finalize_assistant()
+        self._set_activity(self._activity.on_tool_start(event))
         if event.name == "Write":
             self._pending_tool_args[event.tool_call_id] = event.arguments
         card = ToolCard(event, secrets=self._get_secrets())
@@ -206,6 +224,7 @@ class TranscriptEventController:
         transcript: TranscriptView,
         event: ApprovalRequired,
     ) -> None:
+        self._set_activity(self._activity.on_approval_required(event))
         card = self._tool_cards.get(event.tool_call_id)
         if card is not None:
             card.set_awaiting_approval(event.reason)
@@ -217,6 +236,7 @@ class TranscriptEventController:
         event: ToolCallResult,
     ) -> None:
         await self.finalize_assistant()
+        self._set_activity(self._activity.on_tool_result(event))
         raw_args = self._pending_tool_args.pop(event.tool_call_id, "")
         if event.status == "success":
             created_path = extract_created_write_path(
@@ -261,8 +281,10 @@ class TranscriptEventController:
     ) -> None:
         await self.finalize_assistant()
         if isinstance(event, CompactionStart):
+            self._set_activity(self._activity.on_compaction_start())
             text, css_class = format_compaction_start(event), "notice-info"
         elif isinstance(event, CompactionComplete):
+            self._set_activity(self._activity.on_compaction_end())
             text, css_class = format_compaction_complete(event), "notice-info"
             session = self._get_session()
             updates: dict[str, int | float | None] = {"context_tokens": event.tokens_after}
@@ -270,6 +292,7 @@ class TranscriptEventController:
                 updates["estimated_cost"] = session.usage.estimated_cost
             self._get_status_bar().update_fields(**updates)
         else:
+            self._set_activity(self._activity.on_compaction_end())
             text, css_class = format_compaction_failed(event)
         await transcript.mount(TranscriptNotice(text, classes=css_class))
         transcript.follow_if_enabled()
@@ -288,6 +311,6 @@ class TranscriptEventController:
 
     async def _ensure_active_assistant(self, transcript: TranscriptView) -> AssistantMessage:
         if self._active_assistant is None:
-            self._active_assistant = AssistantMessage()
+            self._active_assistant = AssistantMessage(clock=self._clock)
             await transcript.mount(self._active_assistant)
         return self._active_assistant

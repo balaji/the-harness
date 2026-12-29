@@ -27,6 +27,7 @@ from the_harness.logging import (
 )
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
+    DEFAULT_PERMISSION_MODE,
     PermissionMode,
     PermissionPolicy,
     is_model_priced,
@@ -263,7 +264,7 @@ def _resolve_permission_policy(
     if permission_policy is not None:
         return permission_policy
     raw_mode = getattr(args, "permission_mode", None)
-    mode = PermissionMode(raw_mode) if raw_mode is not None else PermissionMode.ask
+    mode = PermissionMode(raw_mode) if raw_mode is not None else DEFAULT_PERMISSION_MODE
     rules = config.permission_rules if isinstance(config, Config) else None
     return PermissionPolicy(mode=mode, rules=rules)
 

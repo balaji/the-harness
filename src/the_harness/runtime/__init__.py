@@ -69,6 +69,7 @@ from the_harness.runtime.loop import (
     session_has_pending_images,
 )
 from the_harness.runtime.permissions import (
+    DEFAULT_PERMISSION_MODE,
     ApprovalAction,
     ApprovalCallback,
     ApprovalDecision,
@@ -105,6 +106,7 @@ __all__ = [
     "DEFAULT_DOOM_LOOP_THRESHOLD",
     "DEFAULT_MAX_TOOL_CONCURRENCY",
     "DEFAULT_MAX_TURNS",
+    "DEFAULT_PERMISSION_MODE",
     "DOOM_LOOP_CAUSE",
     "NOTHING_TO_COMPACT",
     "REASONING_EFFORT_CYCLE",

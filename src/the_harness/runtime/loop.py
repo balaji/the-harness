@@ -35,7 +35,7 @@ from the_harness.runtime.events import (
     TurnStart,
     TurnUsage,
 )
-from the_harness.runtime.permissions import PermissionMode, PermissionPolicy
+from the_harness.runtime.permissions import DEFAULT_PERMISSION_MODE, PermissionPolicy
 from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
 from the_harness.runtime.reasoning import ReasoningEffort, build_reasoning_request_kwargs
 from the_harness.runtime.retry import RetryPolicy
@@ -140,7 +140,7 @@ class AgentLoop:
         self._permission_policy = (
             permission_policy
             if permission_policy is not None
-            else PermissionPolicy(mode=PermissionMode.ask)
+            else PermissionPolicy(mode=DEFAULT_PERMISSION_MODE)
         )
         self._reasoning_effort = reasoning_effort
         self._context_safety_reserve = context_safety_reserve

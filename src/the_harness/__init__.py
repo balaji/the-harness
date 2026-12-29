@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from the_harness.app import run_tui, the_loop
 from the_harness.headless import EXIT_INVALID_ARGS, OUTPUT_FORMATS, write_stderr_line
 from the_harness.logging import configure_logging, resolve_cli_log_level
-from the_harness.runtime import PermissionMode
+from the_harness.runtime import DEFAULT_PERMISSION_MODE, PermissionMode
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -73,8 +73,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--permission-mode",
         choices=[mode.value for mode in PermissionMode],
-        default=PermissionMode.ask.value,
-        help="Permission mode controlling tool approvals (default: ask)",
+        default=DEFAULT_PERMISSION_MODE.value,
+        help=f"Permission mode controlling tool approvals (default: {DEFAULT_PERMISSION_MODE.value})",
     )
     p.add_argument(
         "--output-format",

@@ -400,25 +400,55 @@ class TestDecisionMatrix:
 
 
 class TestAgentLoopPermissions:
-    def test_defaults_to_ask_mode_and_fails_closed_without_callback(self, tmp_path: Path) -> None:
+    def test_defaults_to_auto_edit_mode_allows_write_and_fails_closed_on_execute(
+        self, tmp_path: Path
+    ) -> None:
+        assert PermissionPolicy().mode is PermissionMode.auto_edit
+        assert (
+            harness_module.Harness(config=_config(), workspace_root=tmp_path).permission_policy.mode
+            is PermissionMode.auto_edit
+        )
+        assert (
+            app._resolve_permission_policy(SimpleNamespace(), None).mode is PermissionMode.auto_edit
+        )
+
         writer = _RecordingTool("Write", "write")
-        client = _FakeAsyncClient(
+        write_client = _FakeAsyncClient(
             [_tool_stream("c1", "Write", {"file_path": "a.txt"}), _text_stream("done")]
         )
-        loop = AgentLoop(
-            _config(), ToolRegistry([writer]), ToolContext(workspace_root=tmp_path), client=client
+        write_loop = AgentLoop(
+            _config(),
+            ToolRegistry([writer]),
+            ToolContext(workspace_root=tmp_path),
+            client=write_client,
         )
+        assert write_loop.permission_policy.mode is PermissionMode.auto_edit
 
-        assert loop.permission_policy.mode is PermissionMode.ask
-
-        async def _collect() -> list[AgentEvent]:
+        async def _collect(loop: AgentLoop) -> list[AgentEvent]:
             return [event async for event in loop.run(Session(workspace_root=tmp_path), "go")]
 
-        events = asyncio.run(_collect())
+        write_events = asyncio.run(_collect(write_loop))
+        assert len(writer.calls) == 1
+        assert not any(isinstance(e, ApprovalRequired) for e in write_events)
 
-        assert writer.calls == []
+        bash = _RecordingTool("Bash", "execute")
+        exec_client = _FakeAsyncClient(
+            [_tool_stream("c2", "Bash", {"command": "echo hi"}), _text_stream("blocked")]
+        )
+        exec_loop = AgentLoop(
+            _config(),
+            ToolRegistry([bash]),
+            ToolContext(workspace_root=tmp_path),
+            client=exec_client,
+        )
+        assert exec_loop.permission_policy.mode is PermissionMode.auto_edit
+
+        exec_events = asyncio.run(_collect(exec_loop))
+        assert bash.calls == []
         relevant = [
-            e for e in events if isinstance(e, (ToolCallStart, ApprovalRequired, ToolCallResult))
+            e
+            for e in exec_events
+            if isinstance(e, (ToolCallStart, ApprovalRequired, ToolCallResult))
         ]
         assert [type(e) for e in relevant] == [ToolCallStart, ApprovalRequired, ToolCallResult]
         result = relevant[2]
@@ -804,7 +834,7 @@ class TestSubagentInheritanceAndCLI:
     def test_cli_permission_mode_parser_and_wiring(self, mock_api_key: None) -> None:
         parser = _build_parser()
         default_args = parser.parse_args(["-p", "hello"])
-        assert default_args.permission_mode == "ask"
+        assert default_args.permission_mode == "auto_edit"
 
         for mode in ("plan", "ask", "auto_edit", "full_auto"):
             parsed = parser.parse_args(["-p", "hello", "--permission-mode", mode])

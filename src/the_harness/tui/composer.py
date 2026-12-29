@@ -267,6 +267,10 @@ class PromptComposer(Vertical):
         else:
             prompt_input.focus()
 
+    def set_overlay_active(self, *, active: bool) -> None:
+        """Disable composer focus while an interactive overlay owns keyboard focus."""
+        self._prompt_input().can_focus = not active
+
     def focus_input(self) -> None:
         """Focus the underlying prompt editor."""
         self._prompt_input().focus()

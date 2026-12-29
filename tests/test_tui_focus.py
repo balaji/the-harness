@@ -6,16 +6,17 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from textual import events
-from textual.widgets import Static
+from textual.widgets import Input, Static
+from textual.widgets.collapsible import CollapsibleTitle
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk
 from the_harness.runtime import PermissionMode, ToolCallResult, ToolCallStart
 from the_harness.tools import ToolRegistry
-from the_harness.tui import ApprovalPrompt
+from the_harness.tui import ApprovalPrompt, HelpDialog, ModelPicker
 from the_harness.tui.composer import PromptComposer
 from the_harness.tui.prompt_input import PromptInput
 from the_harness.tui.tool_card import ToolCard
-from the_harness.tui.widgets import TranscriptView, UserMessage
+from the_harness.tui.widgets import ReasoningBlock, TranscriptView, UserMessage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -63,6 +64,16 @@ async def _mount_expandable_card(app: HarnessTuiApp, pilot: Any) -> ToolCard:
     return card
 
 
+async def _mount_reasoning_block(app: HarnessTuiApp, pilot: Any) -> ReasoningBlock:
+    transcript = app.query_one("#transcript", TranscriptView)
+    reasoning = ReasoningBlock()
+    await transcript.mount(reasoning)
+    await pilot.pause()
+    reasoning.append_delta("thinking...")
+    await pilot.pause()
+    return reasoning
+
+
 async def _wait_for_prompt(app: HarnessTuiApp, *, timeout_seconds: float = 5.0) -> None:
     elapsed = 0.0
     while not app.query("#approval-allow-once"):
@@ -106,6 +117,12 @@ class TestComposerFocus:
                 await pilot.pause()
                 assert card.expansion == "preview"
                 assert not body.has_class("hidden")
+                assert prompt_input.has_focus
+
+                reasoning = await _mount_reasoning_block(app, pilot)
+                await pilot.click(reasoning.query_one(CollapsibleTitle))
+                await pilot.pause()
+                assert reasoning.collapsed is False
                 assert prompt_input.has_focus
 
         asyncio.run(_run())
@@ -164,6 +181,12 @@ class TestComposerFocus:
                 await pilot.press("x")
                 await pilot.pause()
                 assert prompt_input.text == ""
+                await pilot.press("ctrl+z")
+                await pilot.pause()
+                assert prompt_input.text == ""
+                await pilot.press("ctrl+y")
+                await pilot.pause()
+                assert prompt_input.text == ""
                 await pilot.click("#transcript")
                 await pilot.pause()
                 assert prompt_input.has_focus
@@ -213,6 +236,8 @@ class TestComposerFocus:
             )
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
+                await _mount_expandable_card(app, pilot)
+                reasoning = await _mount_reasoning_block(app, pilot)
                 composer = app.query_one("#composer", PromptComposer)
                 composer.post_message(PromptComposer.Submitted("write a.txt"))
                 await _wait_for_prompt(app)
@@ -226,6 +251,15 @@ class TestComposerFocus:
                 await pilot.click("#transcript")
                 await pilot.pause()
                 assert prompt.has_focus
+                await pilot.press("tab", "tab")
+                await pilot.pause()
+                assert prompt.has_focus
+                reasoning.scroll_visible(animate=False)
+                await pilot.pause()
+                await pilot.click(reasoning.query_one(CollapsibleTitle))
+                await pilot.pause()
+                assert reasoning.collapsed is False
+                assert prompt.has_focus
                 app.post_message(events.AppFocus())
                 await pilot.pause()
                 assert prompt.has_focus
@@ -235,5 +269,50 @@ class TestComposerFocus:
                 await pilot.pause()
                 assert len(writer.calls) == 1
                 assert app.query_one("#prompt-input", PromptInput).has_focus
+
+        asyncio.run(_run())
+
+    def test_non_busy_overlays_own_focus_until_dismissed(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+
+                composer.post_message(PromptComposer.Submitted("/help"))
+                await pilot.pause()
+                dialog = app.query_one("#help-dialog", HelpDialog)
+                assert prompt_input.read_only is False
+                assert dialog.has_focus
+
+                await pilot.click("#prompt-input")
+                await pilot.pause()
+                assert dialog.has_focus
+                await pilot.press("tab")
+                await pilot.pause()
+                assert dialog.has_focus
+                await pilot.press("escape")
+                await pilot.pause()
+                assert list(app.query(HelpDialog)) == []
+                assert prompt_input.has_focus
+
+                composer.post_message(PromptComposer.Submitted("/model"))
+                await pilot.pause()
+                picker = app.query_one("#model-picker", ModelPicker)
+                filter_input = picker.query_one("#model-picker-filter", Input)
+                assert prompt_input.read_only is False
+                assert filter_input.has_focus
+
+                await pilot.click("#prompt-input")
+                await pilot.pause()
+                assert filter_input.has_focus
+                await pilot.press("tab")
+                await pilot.pause()
+                assert filter_input.has_focus
+                await pilot.press("escape")
+                await pilot.pause()
+                assert list(app.query(ModelPicker)) == []
+                assert prompt_input.has_focus
 
         asyncio.run(_run())

@@ -132,6 +132,7 @@ class HarnessTuiApp(App[None]):
             mount_before_composer=self._mount_before_composer,
             on_tool_approved=self._event_controller.mark_tool_running,
             refocus_composer=self._refocus_composer,
+            on_overlay_change=self._sync_overlay_focus,
         )
 
     def compose(self) -> ComposeResult:
@@ -214,6 +215,18 @@ class HarnessTuiApp(App[None]):
             return
         effort = self._harness.cycle_reasoning_effort()
         self.query_one("#status-bar", StatusBar).update_fields(reasoning_effort=effort)
+
+    def action_focus_next(self) -> None:
+        """Block Tab focus traversal while an interactive overlay owns focus."""
+        if self._overlays.has_active:
+            return
+        super().action_focus_next()
+
+    def action_focus_previous(self) -> None:
+        """Block reverse focus traversal while an interactive overlay owns focus."""
+        if self._overlays.has_active:
+            return
+        super().action_focus_previous()
 
     def notify_catalog_refreshed(self) -> None:
         """Schedule a thread-safe status bar sync after catalog metadata updates."""
@@ -620,10 +633,18 @@ class HarnessTuiApp(App[None]):
             self.query_one("#composer", PromptComposer).clear_hint()
 
     def _refocus_composer(self) -> None:
-        if self._overlays.has_active:
+        if not self.is_running or self._overlays.has_active:
             return
         with suppress(NoMatches):
             self.query_one("#composer", PromptComposer).focus_input()
+
+    def _sync_overlay_focus(self) -> None:
+        if not self.is_running:
+            return
+        with suppress(NoMatches):
+            self.query_one("#composer", PromptComposer).set_overlay_active(
+                active=self._overlays.has_active
+            )
 
 
 def _merge_images(

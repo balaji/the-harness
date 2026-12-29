@@ -46,9 +46,17 @@ class PromptInput(TextArea):
         """Update overflow line indicators when the prompt input is resized."""
         self._sync_scroll_indicators()
 
-    def focus_on_click(self) -> bool:
-        """Accept click focus only while editable so locked prompts keep their own focus."""
-        return not self.read_only
+    def action_undo(self) -> None:
+        """Undo edits only while editable so locked turns cannot restore cleared drafts."""
+        if self.read_only:
+            return
+        super().action_undo()
+
+    def action_redo(self) -> None:
+        """Redo edits only while editable so locked turns cannot mutate the draft."""
+        if self.read_only:
+            return
+        super().action_redo()
 
     async def _on_key(self, event: events.Key) -> None:
         if self.disabled or self.read_only:

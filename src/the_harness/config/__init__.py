@@ -18,6 +18,15 @@ from the_harness.config.defaults import (
     PROJECT_CONFIG_RELATIVE_PATH,
     USER_CONFIG_PATH,
 )
+from the_harness.config.hooks_models import (
+    DEFAULT_HOOK_TIMEOUT_SECONDS,
+    HOOK_EVENT_NAMES,
+    MAX_HOOK_TIMEOUT_SECONDS,
+    HookDefinition,
+    HookEventName,
+    HooksConfig,
+    HookSource,
+)
 from the_harness.config.loader import load_config
 from the_harness.config.models import (
     DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS,
@@ -63,6 +72,7 @@ __all__ = [
     "DEFAULT_CATALOG_SOURCES",
     "DEFAULT_CATALOG_TTL_SECONDS",
     "DEFAULT_CONTEXT_SAFETY_RESERVE",
+    "DEFAULT_HOOK_TIMEOUT_SECONDS",
     "DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS",
     "DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_MAX_IMAGE_BYTES",
@@ -72,12 +82,18 @@ __all__ = [
     "DEFAULT_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_WEB_SEARCH_MAX_RESULTS",
     "DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS",
+    "HOOK_EVENT_NAMES",
+    "MAX_HOOK_TIMEOUT_SECONDS",
     "PROJECT_CONFIG_RELATIVE_PATH",
     "USER_CONFIG_PATH",
     "VALID_TRANSPORTS",
     "Config",
     "ConfigError",
     "ConfiguredModel",
+    "HookDefinition",
+    "HookEventName",
+    "HookSource",
+    "HooksConfig",
     "LSPConfig",
     "LSPServerOverride",
     "ModelCatalogCache",

@@ -16,6 +16,8 @@ from the_harness.config.defaults import (
     PROJECT_CONFIG_RELATIVE_PATH,
     USER_CONFIG_PATH,
 )
+from the_harness.config.hooks_loader import apply_hooks_env_overrides, merge_hooks_config
+from the_harness.config.hooks_models import HooksConfig, HookSource
 from the_harness.config.lsp_loader import merge_lsp_config
 from the_harness.config.models import (
     Config,
@@ -57,6 +59,7 @@ class _ConfigState:
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
     lsp: LSPConfig = field(default_factory=LSPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
+    hooks: HooksConfig = field(default_factory=HooksConfig)
 
 
 def load_config(  # noqa: PLR0913
@@ -75,11 +78,14 @@ def load_config(  # noqa: PLR0913
 
     source_env = os.environ if env is None else env
     base_cwd = Path.cwd() if cwd is None else cwd
-    paths = (
-        USER_CONFIG_PATH if user_config_path is None else user_config_path,
-        base_cwd / PROJECT_CONFIG_RELATIVE_PATH
-        if project_config_path is None
-        else project_config_path,
+    layer_paths: tuple[tuple[Path, HookSource], ...] = (
+        (USER_CONFIG_PATH if user_config_path is None else user_config_path, "user"),
+        (
+            base_cwd / PROJECT_CONFIG_RELATIVE_PATH
+            if project_config_path is None
+            else project_config_path,
+            "project",
+        ),
     )
     providers = dict(DEFAULT_PROVIDERS)
     declared_providers: set[str] = set()
@@ -94,10 +100,11 @@ def load_config(  # noqa: PLR0913
         PermissionRules(),
         LSPConfig(),
         WebSearchConfig(),
+        HooksConfig(),
     )
 
-    for path in paths:
-        state = _apply_toml_layer(path, providers, declared_providers, state)
+    for path, source in layer_paths:
+        state = _apply_toml_layer(path, providers, declared_providers, state, source=source)
     state = _apply_env_overrides(source_env, providers, state)
     state = _apply_cli_overrides(cli_overrides, state)
     enabled_providers = _resolve_enabled_providers(
@@ -130,6 +137,8 @@ def _apply_toml_layer(
     providers: dict[str, ProviderProfile],
     declared_providers: set[str],
     state: _ConfigState,
+    *,
+    source: HookSource = "user",
 ) -> _ConfigState:
     data = read_toml(path)
     if not data:
@@ -152,6 +161,7 @@ def _apply_toml_layer(
         permission_rules=state.permission_rules.merged_with(parse_permission_rules(data, path)),
         lsp=merge_lsp_config(state.lsp, data, path),
         web_search=merge_web_search_config(state.web_search, data, path),
+        hooks=merge_hooks_config(state.hooks, data, path, source=source),
     )
 
 
@@ -176,6 +186,7 @@ def _apply_env_overrides(
     max_image_bytes = _env_positive_int(env, "HARNESS_MAX_IMAGE_BYTES", state.max_image_bytes)
     lsp = _apply_lsp_env_overrides(env, state.lsp)
     web_search = apply_web_search_env_overrides(env, state.web_search)
+    hooks = apply_hooks_env_overrides(env, state.hooks)
     return _ConfigState(
         provider=provider,
         model=model,
@@ -187,6 +198,7 @@ def _apply_env_overrides(
         permission_rules=state.permission_rules,
         lsp=lsp,
         web_search=web_search,
+        hooks=hooks,
     )
 
 
@@ -256,6 +268,7 @@ def _apply_cli_overrides(
         permission_rules=state.permission_rules,
         lsp=state.lsp,
         web_search=state.web_search,
+        hooks=state.hooks,
     )
 
 
@@ -305,4 +318,5 @@ def _build_config(
         permission_rules=state.permission_rules,
         lsp=state.lsp,
         web_search=state.web_search,
+        hooks=state.hooks,
     )

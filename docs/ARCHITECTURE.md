@@ -68,13 +68,13 @@ flowchart TD
 | Package | Responsibility | Allowed `the_harness.*` Imports |
 | :--- | :--- | :--- |
 | `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `images.py`, `search.py`, `shell.py`, `text.py`). | None |
-| `config/` | Layered TOML config, provider/model registries, `[lsp]` and `[web_search]` overrides, env-only key lookup, model switching. | None |
+| `config/` | Layered TOML config, provider/model registries, `[lsp]`, `[web_search]`, and `[hooks]` overrides (with project-hook trust settings restricted to user config), env-only key lookup, model switching. | None |
 | `lsp/` | Stdio JSON-RPC 2.0 transport, built-in/custom server specs, lazy multi-language `LSPManager`. | None |
 | `session/` | Canonical `Session`/`Message`/`ContentBlock` (`TextBlock`, `ImageBlock`)/`TokenUsage` models, OpenAI projection (keeping `tool` messages strictly textual with follow-up synthetic user image messages), crash-safe JSONL store & index. | `utils/` |
 | `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery, `@file` mention parsing/fuzzy indexing/context resolution. | `skills/`, `tools/`, `utils/` |
-| `runtime/` | `AgentBackend` protocol, `AgentLoop`, `runtime/backends/` zero-SDK stdio CLI adapter (`agy_acp`), `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails, declarative permission-rule matching (`permission_rules.py`), conflict-aware tool batching (`tool_batching.py`). | `config/`, `session/`, `tools/`, `utils/` |
+| `runtime/` | `AgentBackend` protocol, `AgentLoop`, `runtime/backends/` zero-SDK stdio CLI adapter (`agy_acp`), `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails, declarative permission-rule matching (`permission_rules.py`), conflict-aware tool batching (`tool_batching.py`), lifecycle shell hooks (`hooks.py`). | `config/`, `session/`, `tools/`, `utils/` |
 | `tui/` | Textual app, transcript/composer/status widgets, inline approval prompts, diffs, slash commands, autocomplete (slash commands + `@file` picker). | `config/`, `harness`, `logging`, `prompt/`, `runtime/`, `session/`, `skills/`, `utils/` (never `openai`, `tools/`, `lsp/`) |
 
 ### Root Composition Modules
@@ -95,7 +95,7 @@ flowchart TD
 
 ### 2. Turn Execution (`AgentLoop`)
 
-1. `Harness.stream(session)` builds a `ToolContext` (workspace root, optional `LSPTool`, subagent runner, session `allowed_read_paths`) and runs `AgentLoop`.
+1. `Harness.stream(session)` builds a `ToolContext` (workspace root, optional `LSPTool`, subagent runner, session `allowed_read_paths`) and runs `AgentLoop`. `HookRunner` executes configured `SessionStart` hooks once per session (and on TUI `/clear` or `/resume`), `PreToolUse`/`PostToolUse` around tool calls (with hooked tools scheduled as sequential barriers), and `TurnComplete` hooks before yielding `TurnComplete`.
 2. Before each API call, `runtime/auto_compaction.py:AutoCompactor` checks whether context usage approaches `85%` of `context_window` (after stale tool-output pruning) and, if needed, compacts older turns while preserving the full raw transcript via `SessionStore.record_compaction()`. Then `runtime/context_budget.py:prepare_request_messages()` projects `Session` via `session/projection.py`, estimates input tokens, and prunes bulky stale tool outputs when approaching `context_window - safety_reserve`.
 3. `AsyncOpenAI` streams chat completions (`stream=True`, `include_usage=True` with HTTP 400 fallback). `StreamAccumulator` reassembles indexed `tool_calls` chunks, normalizes reasoning fields, and emits `TextDelta` / `ReasoningDelta`.
 4. `AgentLoop` executes requested tool calls via conflict-aware lazy batching (`runtime/tool_batching.py` and `runtime/tool_execution.py`):
@@ -124,6 +124,7 @@ flowchart TD
    - `config/toml_loader.py:reject_embedded_secrets()` forbids raw `api_key` fields in TOML; keys resolve solely from environment variables via `api_key_env`.
    - Sensitive files (`.env`, `.env.*` except example/sample/template, `*.pem`, `*.key`, `~/.ssh/*`) never receive session grants and redact approval previews.
    - Headless mode fails closed whenever approval is required and no handler is attached. See ADR [0004](decisions/0004-permission-policy-and-fail-closed-guardrails.md).
+   - Project-level lifecycle shell hooks in `.harness/config.toml` are skipped unless explicitly trusted in user config (`[hooks] trusted_project_roots` / `allow_project_hooks`) or `HARNESS_ALLOW_PROJECT_HOOKS=1`; project configs cannot declare trust settings. `PreToolUse` fails closed on block decisions, non-zero exits, timeouts, and errors, while `PostToolUse`/`SessionStart`/`TurnComplete` failures are non-fatal.
 5. **Stale-read guard via `ToolContext.file_snapshots`.** `Read` records SHA-256 content hashes; `Write` and `Edit` verify against snapshots before mutating existing files.
 6. **Append-only JSONL persistence & atomic index.** `session/storage.py` appends deltas to `<sha256(canonical_cwd)>/<session_id>.jsonl`, preserves raw pre-compaction history via compaction view records, and updates `index.json` atomically. See ADR [0005](decisions/0005-append-only-jsonl-session-storage.md).
 7. **Logging hygiene.** Never use `print()` under `src/` (Ruff `T201`); use `logging.getLogger(__name__)` for diagnostics and `sys.stdout`/`sys.stderr` strictly for CLI output. Keep `propagate = True`, keep third-party loggers quiet by default, suppress stderr logs while Textual is mounted, and route logs/errors through `SecretRedactionFilter`.

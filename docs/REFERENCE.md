@@ -173,7 +173,7 @@ requires_api_key = true
 catalog_provider = "openai"
 ```
 
-Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MAX_IMAGE_BYTES`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MAX_IMAGE_BYTES`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_HOOKS_ENABLED`, `HARNESS_ALLOW_PROJECT_HOOKS`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
 
 ### LSP Configuration
 
@@ -228,6 +228,53 @@ provider = "tavily"
 - Default cloud endpoints (`tavily`/`brave`/`serper` using built-in `base_url`) enforce public-IP SSRF checks; self-hosted `searxng`/`custom` or explicit `base_url` overrides allow private/local endpoints.
 - Environment overrides: `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, and `HARNESS_WEB_SEARCH_MAX_RESULTS`.
 - Unknown keys, unsupported providers, invalid `base_url` schemes, non-positive timeouts, out-of-range `max_results` (must be `1..20`), or missing `base_url` for `searxng`/`custom` raise `ConfigError`.
+
+### Lifecycle Hooks
+
+The optional `[hooks]` table configures deterministic shell hooks for harness lifecycle events across user (`~/.config/the-harness/config.toml`) and project (`.harness/config.toml`) configs:
+
+```toml
+[hooks]
+enabled = true
+default_timeout_seconds = 10.0
+# User config only — project configs cannot self-trust:
+trusted_project_roots = ["~/work/my-repo"]
+# allow_project_hooks = false
+
+[[hooks.PreToolUse]]
+command = "python3 scripts/check_tool.py"
+matcher = "Write|Edit"
+timeout_seconds = 5.0
+
+[[hooks.PostToolUse]]
+command = "ruff format"
+matcher = ["Write", "Edit"]
+
+[[hooks.SessionStart]]
+command = "echo starting"
+
+[[hooks.TurnComplete]]
+command = "notify-send 'turn finished'"
+```
+
+- **Supported events:** `PreToolUse`, `PostToolUse`, `SessionStart`, and `TurnComplete`. Hooks merge additively across layers (user hooks run before project hooks in declared order).
+- **Settings:** `enabled` (boolean; project config cannot re-enable hooks disabled in user config), `default_timeout_seconds` (finite number `> 0` and `<= 600`, default `10.0`), and per-hook `command` (required non-empty string), `timeout_seconds`, and `enabled`.
+- **Matchers (`PreToolUse` / `PostToolUse` only):** Optional `matcher` accepts a glob string (including `|`-separated alternatives like `"Write|Edit"`) or a non-empty list of glob strings (`fnmatchcase` against tool names). Omitting `matcher` matches all tools. Passing `matcher` on `SessionStart` or `TurnComplete` raises `ConfigError`.
+- **Execution contract:** Hooks run via `run_shell_process` in `workspace_root` with `start_new_session=True`, bounded timeouts, and process-group `SIGKILL` cleanup on timeout or cancellation. Hooked tools execute as sequential barriers while unhooked read-only calls still run concurrently.
+- **JSON stdin payload & env vars:** Every hook receives a JSON object on `stdin` containing `hook_event`, `session_id`, `workspace_root`, `cwd`, `provider`, `model`, `permission_mode`, and `timestamp` (UTC ISO-8601), plus event-specific fields:
+  - `SessionStart`: `resumed`, `source` (`"new"`, `"resume"`, or `"clear"`).
+  - `PreToolUse`: `turn`, `tool_call_id`, `tool_name`, `tool_input`, `raw_arguments`, `risk_tier`.
+  - `PostToolUse`: same as `PreToolUse` plus `tool_output` (bounded to `65_536` chars), `status`, `is_error`.
+  - `TurnComplete`: `turn`, `content`, `finish_reason`, `truncated`, `usage`.
+  - Environment variables exported to every hook: `HARNESS_HOOK_EVENT`, `HARNESS_SESSION_ID`, `HARNESS_WORKSPACE_ROOT`, and `HARNESS_TOOL_NAME` (for tool hooks).
+- **Decisions & annotations:**
+  - `PermissionPolicy` hard denials (`plan` mode, `deny_commands`, `deny_paths`) always run **before** `PreToolUse` hooks.
+  - `PreToolUse` fails closed: non-zero exit, timeout, spawn error, or exit `0` with JSON `{"decision": "block" | "deny", "reason": "..."}` blocks the tool call (skipping any `ApprovalRequired` prompt) and returns redacted, bounded feedback to the model as a denied `ToolCallResult`.
+  - Exit `0` with JSON containing a non-empty `"annotation"`, `"message"`, or `"additionalContext"` string attaches `[PreToolUse hook]: ...` or `[PostToolUse hook]: ...` notes to the tool result without changing its status.
+  - `PostToolUse`, `SessionStart`, and `TurnComplete` failures/timeouts are logged as warnings (redacted) and are strictly non-fatal.
+  - Subagents inherit `PreToolUse`/`PostToolUse` hooks without firing user-level `SessionStart`/`TurnComplete`.
+- **Project-level trust boundary:** Untrusted project hooks in `.harness/config.toml` are skipped with a warning log (and a TUI warning notice) unless opted in via `[hooks] trusted_project_roots` or `allow_project_hooks = true` in `~/.config/the-harness/config.toml`, or `HARNESS_ALLOW_PROJECT_HOOKS=1`. Declaring `allow_project_hooks` or `trusted_project_roots` inside `.harness/config.toml` raises `ConfigError`.
+- **Environment overrides:** `HARNESS_HOOKS_ENABLED` and `HARNESS_ALLOW_PROJECT_HOOKS` accept `true`/`false`/`1`/`0`/`yes`/`no` (raising `ConfigError` on invalid values).
 
 ### Permission Rules
 

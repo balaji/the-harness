@@ -23,6 +23,7 @@ from the_harness.utils.files import resolve_tool_path
 
 if TYPE_CHECKING:
     from the_harness.runtime.checkpoints import CheckpointStore
+    from the_harness.runtime.hooks import HookRunner
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools import Tool, ToolContext, ToolRegistry
     from the_harness.tools.protocol import ToolOutputStream
@@ -55,6 +56,7 @@ class ToolExecutionContext:
     policy: PermissionPolicy
     session: Session
     checkpoint_store: CheckpointStore | None = None
+    hook_runner: HookRunner | None = None
 
 
 async def request_tool_approval(

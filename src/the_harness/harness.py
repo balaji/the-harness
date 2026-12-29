@@ -29,8 +29,11 @@ from the_harness.runtime import (
     CompactionError,
     CompactionResult,
     Compactor,
+    HookRunner,
+    HookRunResult,
     PermissionPolicy,
     ReasoningEffort,
+    SessionStartSource,
     ToolCallResult,
     ToolCallStart,
     TurnComplete,
@@ -148,6 +151,7 @@ class Harness:
         )
         self._retry_policy = retry_policy
         self._file_snapshots: dict[Path, FileSnapshot] = {}
+        self._hook_runner: HookRunner | None = None
 
     @property
     def config(self) -> Config:
@@ -196,6 +200,26 @@ class Harness:
             self._lsp_tool.close()
             self._lsp_tool = None
             self._lsp_initialized = False
+
+    def untrusted_project_hooks_warning(self) -> str | None:
+        """Return an actionable warning when project hooks are skipped for this workspace."""
+        return self._get_hook_runner().untrusted_project_hooks_warning()
+
+    async def run_session_start_hooks(
+        self,
+        session: Session,
+        *,
+        resumed: bool = False,
+        source: SessionStartSource = "new",
+        force: bool = False,
+    ) -> tuple[HookRunResult, ...]:
+        """Run configured ``SessionStart`` hooks for ``session``."""
+        return await self._get_hook_runner().run_session_start(
+            session,
+            resumed=resumed,
+            source=source,
+            force=force,
+        )
 
     def preflight_sync(self) -> None:
         """Verify binary and auth requirements for the active backend synchronously."""
@@ -531,6 +555,7 @@ class Harness:
                 include_user_global=include_user_global,
             )
             session = session_from_raw_messages(raw_messages, self.workspace_root)
+            await self.run_session_start_hooks(session, resumed=False, source="new")
             result = await self._run_with_client(
                 session,
                 client=client,
@@ -582,7 +607,12 @@ class Harness:
                 supports_vision=model_spec.supports_vision,
                 max_image_bytes=config.max_image_bytes,
             )
-            sub_loop = self._build_loop(sub_ctx, client, persist_compaction=False)
+            sub_loop = self._build_loop(
+                sub_ctx,
+                client,
+                persist_compaction=False,
+                enable_session_hooks=False,
+            )
             return await _drain_loop(sub_loop, sub_session, on_event=on_event)
 
         return _runner
@@ -624,6 +654,7 @@ class Harness:
         client: AsyncOpenAI,
         *,
         persist_compaction: bool = True,
+        enable_session_hooks: bool = True,
     ) -> AgentLoop:
         return AgentLoop(
             config=self._resolve_config(),
@@ -638,6 +669,8 @@ class Harness:
             context_safety_reserve=self._context_safety_reserve,
             checkpoint_store=self._checkpoint_store,
             compaction_applier=self._record_compaction if persist_compaction else None,
+            hook_runner=self._get_hook_runner(),
+            enable_session_hooks=enable_session_hooks,
         )
 
     async def _run_cli_prompt(
@@ -661,6 +694,7 @@ class Harness:
         )
         image_blocks = tuple(ImageBlock.from_payload(img) for img in resolution.images)
         session.add_user_message(resolution.content, content_blocks=image_blocks)
+        await self.run_session_start_hooks(session, resumed=False, source="new")
         final_content: str | None = None
         try:
             backend = self._get_or_create_cli_backend(config)
@@ -725,6 +759,8 @@ class Harness:
                     async for event in events:
                         if isinstance(event, _PERSIST_EVENTS):
                             self._persist_session(session)
+                        if loop.is_delegated and isinstance(event, TurnComplete):
+                            await self._get_hook_runner().run_turn_complete(session, event)
                         yield event
         finally:
             self._persist_session(session)
@@ -757,6 +793,21 @@ class Harness:
             return self._client
         builder = self._client_factory or build_async_client
         return builder(self._resolve_config())
+
+    def _get_hook_runner(self) -> HookRunner:
+        if self._hook_runner is None:
+            config = self._resolve_config()
+            self._hook_runner = HookRunner(
+                config.hooks,
+                self.workspace_root,
+                get_provider_model=lambda: (
+                    self._resolve_config().provider,
+                    self._resolve_config().model,
+                ),
+                get_permission_mode=lambda: self.permission_policy.mode.value,
+                get_secrets=self.known_secrets,
+            )
+        return self._hook_runner
 
     def _get_web_search_provider(self) -> WebSearchProvider | None:
         if self._web_search_initialized:

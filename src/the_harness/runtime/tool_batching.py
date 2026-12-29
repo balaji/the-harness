@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.doom_loop import SKIPPED_DOOM_LOOP_RESULT, DoomLoopDetector, DoomLoopMatch
 from the_harness.runtime.events import AgentEvent, ToolCallResult, ToolCallStart, TurnError
+from the_harness.runtime.hooks import append_hook_annotations
 from the_harness.runtime.tool_conflicts import BatchItem, build_next_batch
 from the_harness.runtime.tool_execution import (
     ToolExecutionContext,
@@ -34,6 +35,7 @@ class _BatchState:
     completed_by_id: dict[str, ToolCallResult] = field(default_factory=dict)
     completed_images: dict[int, tuple[ImagePayload, ...]] = field(default_factory=dict)
     completed_images_by_id: dict[str, tuple[ImagePayload, ...]] = field(default_factory=dict)
+    pre_annotations: dict[int, tuple[str, ...]] = field(default_factory=dict)
     approved: list[tuple[int, BatchItem]] = field(default_factory=list)
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
     queue: asyncio.Queue[Any] = field(default_factory=asyncio.Queue)
@@ -217,6 +219,22 @@ class _BatchRunner:
             state.record_result(batch_idx, denied)
             yield denied
             return
+        if self._exec_ctx.hook_runner is not None:
+            pre_outcome = await self._exec_ctx.hook_runner.run_pre_tool_use(
+                turn=self._turn,
+                session=self._exec_ctx.session,
+                tool_call=tc,
+                tool=item.tool,
+                args=item.args,
+            )
+            if pre_outcome.blocked:
+                reason = pre_outcome.feedback or "Error: Tool call blocked by PreToolUse hook."
+                denied = _denied_result(self._turn, tc, reason)
+                state.record_result(batch_idx, denied)
+                yield denied
+                return
+            if pre_outcome.annotations:
+                state.pre_annotations[batch_idx] = pre_outcome.annotations
         if evaluation.action == "ask":
             yield build_approval_event(
                 self._turn, tc, item.tool, self._exec_ctx.policy.mode, evaluation
@@ -233,7 +251,14 @@ class _BatchRunner:
 
     async def _run_exec_phase(self, state: _BatchState) -> AsyncIterator[AgentEvent]:
         state.tasks = [
-            asyncio.create_task(self._run_prepared_call(batch_idx, item, state.queue))
+            asyncio.create_task(
+                self._run_prepared_call(
+                    batch_idx,
+                    item,
+                    state.queue,
+                    pre_annotations=state.pre_annotations.get(batch_idx, ()),
+                )
+            )
             for batch_idx, item in state.approved
         ]
         remaining = len(state.tasks)
@@ -253,7 +278,12 @@ class _BatchRunner:
                 yield msg
 
     async def _run_prepared_call(
-        self, batch_idx: int, item: BatchItem, queue: asyncio.Queue[Any]
+        self,
+        batch_idx: int,
+        item: BatchItem,
+        queue: asyncio.Queue[Any],
+        *,
+        pre_annotations: tuple[str, ...] = (),
     ) -> None:
         assert item.tool is not None and item.args is not None
         try:
@@ -267,17 +297,35 @@ class _BatchRunner:
                     exec_ctx=self._exec_ctx,
                     queue=queue,
                 )
+                is_error, status = classify_execution_result(item.tool.name, result)
+                post_annotations: tuple[str, ...] = ()
+                if self._exec_ctx.hook_runner is not None:
+                    post_outcome = await self._exec_ctx.hook_runner.run_post_tool_use(
+                        turn=self._turn,
+                        session=self._exec_ctx.session,
+                        tool_call=item.tool_call,
+                        tool=item.tool,
+                        args=item.args,
+                        tool_output=result,
+                        status=status,
+                        is_error=is_error,
+                    )
+                    post_annotations = post_outcome.annotations
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001
             queue.put_nowait(_CallFailed(exc))
             return
-        is_error, status = classify_execution_result(item.tool.name, result)
+        combined_result = append_hook_annotations(
+            result,
+            pre_annotations=pre_annotations,
+            post_annotations=post_annotations,
+        )
         result_event = ToolCallResult(
             turn=self._turn,
             tool_call_id=item.tool_call.id,
             name=item.tool.name,
-            result=result,
+            result=combined_result,
             is_error=is_error,
             status=status,
         )

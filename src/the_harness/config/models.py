@@ -2,6 +2,8 @@ import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from the_harness.config.hooks_models import HooksConfig
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -257,6 +259,7 @@ class Config:
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
     lsp: LSPConfig = field(default_factory=LSPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
+    hooks: HooksConfig = field(default_factory=HooksConfig)
 
     @property
     def transport(self) -> TransportKind:

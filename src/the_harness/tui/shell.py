@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 from textual.containers import VerticalGroup
+from textual.css.query import NoMatches
 from textual.widgets import Static
 
 from the_harness.tui.styles import SHELL_COMMAND_CSS
+from the_harness.utils.shell import run_shell_process
 from the_harness.utils.text import MAX_OUTPUT_CHARS
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
     from textual.app import ComposeResult
 
+    from the_harness.tui.composer import PromptComposer
+    from the_harness.tui.widgets import TranscriptView
     from the_harness.utils.shell import ShellExecutionResult
 
 EMPTY_SHELL_WARNING = "Usage: !<command> (no command provided)"
@@ -34,6 +43,49 @@ def format_shell_status(result: ShellExecutionResult) -> tuple[str, str]:
     if code == 0:
         return ("exit 0", "status-ok")
     return (f"exit {code}", "status-error")
+
+
+async def run_shell_command(  # noqa: PLR0913
+    command: str,
+    *,
+    workspace_root: Path,
+    transcript: TranscriptView,
+    composer: PromptComposer,
+    timeout_seconds: int,
+    refresh_git_branch: Callable[[], None] = lambda: None,
+    is_mounted: Callable[[], bool] = lambda: True,
+) -> None:
+    """Run an inline ``!command``, streaming its output and exit status into the transcript."""
+    composer.set_busy(busy=True)
+    view = ShellCommandView(command)
+    await transcript.mount(view)
+    transcript.follow_if_enabled(force=True)
+    try:
+
+        def _on_output(stream: str, chunk: str) -> None:
+            if is_mounted():
+                view.append_output(chunk, stream=stream)
+                transcript.follow_if_enabled()
+
+        result = await run_shell_process(
+            command,
+            workspace_root,
+            timeout_seconds=timeout_seconds,
+            on_output=_on_output,
+        )
+        if is_mounted():
+            view.finish(result)
+            transcript.follow_if_enabled()
+    except asyncio.CancelledError:
+        if is_mounted():
+            view.mark_cancelled()
+            transcript.follow_if_enabled()
+        raise
+    finally:
+        if is_mounted():
+            with suppress(NoMatches):
+                composer.set_busy(busy=False)
+                refresh_git_branch()
 
 
 class ShellCommandView(VerticalGroup):

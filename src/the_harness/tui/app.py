@@ -13,37 +13,34 @@ from textual.css.query import NoMatches
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
 from the_harness.prompt import resolve_prompt_mentions
-from the_harness.runtime import UndoResult, allowed_reasoning_efforts, next_permission_mode
-from the_harness.session import SessionStorageError
+from the_harness.runtime import allowed_reasoning_efforts, next_permission_mode
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
-from the_harness.tui.compaction import run_manual_compaction
+from the_harness.tui.compaction import run_compaction_command
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.continuation import CONTINUATION_PROMPT_TEXT
 from the_harness.tui.event_controller import TranscriptEventController
 from the_harness.tui.exit_guard import ExitConfirmGuard
 from the_harness.tui.help import render_help_content
 from the_harness.tui.hydration import hydrate_transcript, status_updates_for_session
+from the_harness.tui.notices import mount_notice
 from the_harness.tui.overlays import OverlayController
+from the_harness.tui.resume import list_saved_sessions, load_picked_session
 from the_harness.tui.scrollbar import use_slim_scrollbars
-from the_harness.tui.session_diff import (
-    SessionDiffView,
-    collect_session_diff,
-    format_session_diff_notice,
-)
+from the_harness.tui.session_diff import collect_session_diff, present_session_diff
 from the_harness.tui.shell import (
     EMPTY_SHELL_WARNING,
-    ShellCommandView,
     parse_shell_command,
+    run_shell_command,
 )
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
 from the_harness.tui.theme import apply_terminal_theme, detect_terminal_theme
-from the_harness.tui.widgets import TranscriptNotice, TranscriptView, UserMessage
-from the_harness.utils.files import display_path
+from the_harness.tui.undo import run_undo_command
+from the_harness.tui.widgets import TranscriptView, UserMessage
 from the_harness.utils.git import detect_git_branch
-from the_harness.utils.shell import DEFAULT_SHELL_TIMEOUT, run_shell_process
+from the_harness.utils.shell import DEFAULT_SHELL_TIMEOUT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -244,8 +241,7 @@ class HarnessTuiApp(App[None]):
             return False
         if not shell_command:
             transcript = self.query_one("#transcript", TranscriptView)
-            await transcript.mount(TranscriptNotice(EMPTY_SHELL_WARNING, classes="notice-warning"))
-            transcript.follow_if_enabled(force=True)
+            await mount_notice(transcript, EMPTY_SHELL_WARNING, "notice-warning")
             self.query_one("#composer", PromptComposer).focus_input()
             return True
         self._turn_worker = self._run_shell_command(shell_command)
@@ -295,26 +291,14 @@ class HarnessTuiApp(App[None]):
         event.stop()
         await self._overlays.close_session_picker()
         composer = self.query_one("#composer", PromptComposer)
-        try:
-            loaded = await asyncio.to_thread(
-                self._harness.session_store.load_session,
-                self._harness.workspace_root,
-                event.session_id,
-            )
-        except (OSError, SessionStorageError) as exc:
-            if not self.is_mounted:
-                return
-            transcript = self.query_one("#transcript", TranscriptView)
-            await transcript.mount(
-                TranscriptNotice(
-                    f"[error] Failed to load session '{event.session_id}': {exc}",
-                    classes="notice-error",
-                )
-            )
-            transcript.follow_if_enabled(force=True)
-            composer.focus_input()
-            return
-        if not self.is_mounted:
+        loaded = await load_picked_session(
+            self._harness,
+            event.session_id,
+            transcript=self.query_one("#transcript", TranscriptView),
+            composer=composer,
+            is_mounted=lambda: self.is_running,
+        )
+        if loaded is None or not self.is_running:
             return
         await self._event_controller.finalize_assistant()
         self._event_controller.reset()
@@ -348,6 +332,11 @@ class HarnessTuiApp(App[None]):
 
     def _create_session(self) -> Session:
         return self._harness.create_session(include_user_global=self._include_user_global)
+
+    async def _ensure_session(self) -> Session:
+        if self._session is None:
+            self._session = await asyncio.to_thread(self._create_session)
+        return self._session
 
     async def _hydrate_current_session(self) -> None:
         if self._session is None:
@@ -394,8 +383,7 @@ class HarnessTuiApp(App[None]):
             self.query_one("#status-bar", StatusBar).update_fields(**result.status_updates)
         if result.notice is not None:
             transcript = self.query_one("#transcript", TranscriptView)
-            await transcript.mount(TranscriptNotice(result.notice, classes=result.notice_class))
-            transcript.follow_if_enabled(force=True)
+            await mount_notice(transcript, result.notice, result.notice_class)
         self.query_one("#composer", PromptComposer).focus_input()
 
     @work(exclusive=True, group="git")
@@ -419,120 +407,57 @@ class HarnessTuiApp(App[None]):
 
     @work(exclusive=True, group="turn")
     async def _run_compact(self, focus: str) -> None:
-        composer = self.query_one("#composer", PromptComposer)
-        composer.set_busy(busy=True)
         try:
-            if self._session is None:
-                self._session = await asyncio.to_thread(self._create_session)
-            if not self.is_mounted:
-                return
-            await run_manual_compaction(
+            await run_compaction_command(
                 self._harness,
-                self._session,
-                focus or None,
+                focus,
+                ensure_session=self._ensure_session,
                 transcript=self.query_one("#transcript", TranscriptView),
+                composer=self.query_one("#composer", PromptComposer),
                 status_bar=self.query_one("#status-bar", StatusBar),
-                is_mounted=lambda: self.is_mounted,
+                is_mounted=lambda: self.is_running,
             )
-        except asyncio.CancelledError:
-            if self.is_mounted:
-                with suppress(NoMatches):
-                    transcript = self.query_one("#transcript", TranscriptView)
-                    await transcript.mount(
-                        TranscriptNotice(
-                            "Compaction cancelled. Conversation left unchanged.",
-                            classes="notice-warning",
-                        )
-                    )
-                    transcript.follow_if_enabled(force=True)
-            raise
         finally:
             self._turn_worker = None
-            if self.is_mounted:
-                with suppress(NoMatches):
-                    composer.set_busy(busy=False)
-                    composer.focus_input()
 
     @work(exclusive=True, group="turn")
     async def _run_diff(self) -> None:
-        created_files = self._event_controller.created_files
         report = await asyncio.to_thread(
             collect_session_diff,
             self._harness.workspace_root,
-            created_files,
+            self._event_controller.created_files,
         )
-        if not self.is_mounted:
+        if not self.is_running:
             return
-        transcript = self.query_one("#transcript", TranscriptView)
-        composer = self.query_one("#composer", PromptComposer)
-        notice = format_session_diff_notice(report)
-        if notice is not None:
-            await transcript.mount(TranscriptNotice(notice[0], classes=notice[1]))
-        if report.has_changes:
-            await transcript.mount(SessionDiffView(report))
-        transcript.follow_if_enabled(force=True)
-        composer.focus_input()
+        await present_session_diff(
+            report,
+            transcript=self.query_one("#transcript", TranscriptView),
+            composer=self.query_one("#composer", PromptComposer),
+        )
 
     @work(exclusive=True, group="turn")
     async def _run_resume(self) -> None:
-        try:
-            summaries = await asyncio.to_thread(
-                self._harness.session_store.list_sessions,
-                self._harness.workspace_root,
-            )
-        except (OSError, SessionStorageError) as exc:
-            if not self.is_mounted:
-                return
-            transcript = self.query_one("#transcript", TranscriptView)
-            await transcript.mount(
-                TranscriptNotice(
-                    f"[error] Failed to list saved sessions: {exc}",
-                    classes="notice-error",
-                )
-            )
-            transcript.follow_if_enabled(force=True)
-            self.query_one("#composer", PromptComposer).focus_input()
-            return
-        if not self.is_mounted:
-            return
+        summaries = await list_saved_sessions(
+            self._harness,
+            transcript=self.query_one("#transcript", TranscriptView),
+            composer=self.query_one("#composer", PromptComposer),
+            is_mounted=lambda: self.is_running,
+        )
         if not summaries:
-            transcript = self.query_one("#transcript", TranscriptView)
-            await transcript.mount(
-                TranscriptNotice(
-                    "No saved sessions found for this workspace.",
-                    classes="notice-info",
-                )
-            )
-            transcript.follow_if_enabled(force=True)
-            self.query_one("#composer", PromptComposer).focus_input()
             return
         current_id = self._session.id if self._session is not None else None
         await self._overlays.open_session_picker(summaries, current_session_id=current_id)
 
     @work(exclusive=True, group="turn")
     async def _run_undo(self) -> None:
-        composer = self.query_one("#composer", PromptComposer)
-        composer.set_busy(busy=True)
-        try:
-            result = await asyncio.to_thread(self._harness.undo_last_turn)
-            if not self.is_mounted:
-                return
-            if result is not None and result.deleted:
-                self._event_controller.forget_created_files(result.deleted)
-            transcript = self.query_one("#transcript", TranscriptView)
-            message, css_class = _format_undo_notice(
-                result,
-                self._harness.workspace_root,
-                self._harness.checkpoint_depth,
-            )
-            await transcript.mount(TranscriptNotice(message, classes=css_class))
-            transcript.follow_if_enabled(force=True)
-            self._refresh_git_branch()
-        finally:
-            if self.is_mounted:
-                with suppress(NoMatches):
-                    composer.set_busy(busy=False)
-                    composer.focus_input()
+        await run_undo_command(
+            self._harness,
+            transcript=self.query_one("#transcript", TranscriptView),
+            composer=self.query_one("#composer", PromptComposer),
+            forget_created_files=self._event_controller.forget_created_files,
+            refresh_git_branch=self._refresh_git_branch,
+            is_mounted=lambda: self.is_running,
+        )
 
     async def _run_help(self) -> None:
         composer = self.query_one("#composer", PromptComposer)
@@ -547,39 +472,18 @@ class HarnessTuiApp(App[None]):
 
     @work(exclusive=True, group="turn")
     async def _run_shell_command(self, command: str) -> None:
-        transcript = self.query_one("#transcript", TranscriptView)
-        composer = self.query_one("#composer", PromptComposer)
-        composer.set_busy(busy=True)
-        view = ShellCommandView(command)
-        await transcript.mount(view)
-        transcript.follow_if_enabled(force=True)
         try:
-
-            def _on_output(stream: str, chunk: str) -> None:
-                if self.is_mounted:
-                    view.append_output(chunk, stream=stream)
-                    transcript.follow_if_enabled()
-
-            result = await run_shell_process(
+            await run_shell_command(
                 command,
-                self._harness.workspace_root,
+                workspace_root=self._harness.workspace_root,
+                transcript=self.query_one("#transcript", TranscriptView),
+                composer=self.query_one("#composer", PromptComposer),
                 timeout_seconds=self._shell_timeout_seconds,
-                on_output=_on_output,
+                refresh_git_branch=self._refresh_git_branch,
+                is_mounted=lambda: self.is_running,
             )
-            if self.is_mounted:
-                view.finish(result)
-                transcript.follow_if_enabled()
-        except asyncio.CancelledError:
-            if self.is_mounted:
-                view.mark_cancelled()
-                transcript.follow_if_enabled()
-            raise
         finally:
             self._turn_worker = None
-            if self.is_mounted:
-                with suppress(NoMatches):
-                    composer.set_busy(busy=False)
-                    self._refresh_git_branch()
 
     @work(exclusive=True, group="turn")
     async def _run_turn(self, prompt: str) -> None:
@@ -588,8 +492,7 @@ class HarnessTuiApp(App[None]):
         composer.set_busy(busy=True)
         transcript.focus()
         try:
-            if self._session is None:
-                self._session = await asyncio.to_thread(self._create_session)
+            session = await self._ensure_session()
             resolution = await asyncio.to_thread(
                 resolve_prompt_mentions,
                 prompt,
@@ -597,20 +500,19 @@ class HarnessTuiApp(App[None]):
             )
             await transcript.mount(UserMessage(prompt))
             transcript.follow_if_enabled(force=True)
-            self._session.add_user_message(resolution.content)
+            session.add_user_message(resolution.content)
             with self._harness.turn_checkpoint():
                 await self._stream_with_continuation(transcript)
         except asyncio.CancelledError:
-            if self.is_mounted:
+            if self.is_running:
                 await self._event_controller.handle_turn_cancelled(transcript)
             raise
         except ConfigError as exc:
             await self._event_controller.finalize_assistant()
-            await transcript.mount(TranscriptNotice(f"[error] {exc}", classes="notice-error"))
-            transcript.follow_if_enabled()
+            await mount_notice(transcript, f"[error] {exc}", "notice-error", force=False)
         finally:
             self._turn_worker = None
-            if self.is_mounted:
+            if self.is_running:
                 with suppress(NoMatches):
                     await self._event_controller.finalize_assistant()
                     composer.set_busy(busy=False)
@@ -623,13 +525,13 @@ class HarnessTuiApp(App[None]):
                 async for event in events:
                     await self._event_controller.handle_event(event)
             reason = self._event_controller.consume_pending_continuation()
-            if reason is None or not self.is_mounted:
+            if reason is None or not self.is_running:
                 return
             should_continue = await self._overlays.request_continuation(
                 reason,
                 max_turns=self._harness.max_turns,
             )
-            if not should_continue or not self.is_mounted:
+            if not should_continue or not self.is_running:
                 return
             if reason == "truncated":
                 await transcript.mount(UserMessage(CONTINUATION_PROMPT_TEXT))
@@ -643,29 +545,5 @@ class HarnessTuiApp(App[None]):
         return True
 
     def _clear_exit_hint(self) -> None:
-        if self.is_mounted:
+        if self.is_running:
             self.query_one("#composer", PromptComposer).clear_hint()
-
-
-def _format_undo_notice(
-    result: UndoResult | None,
-    workspace_root: Path,
-    remaining: int,
-) -> tuple[str, str]:
-    if result is None:
-        return ("Nothing to undo.", "notice-info")
-    lines: list[str] = []
-    if result.restored:
-        paths = ", ".join(display_path(p, workspace_root) for p in result.restored)
-        lines.append(f"Restored: {paths}")
-    if result.deleted:
-        paths = ", ".join(display_path(p, workspace_root) for p in result.deleted)
-        lines.append(f"Deleted: {paths}")
-    if result.errors:
-        lines.append(f"[error] Failed to undo: {'; '.join(result.errors)}")
-    if not lines:
-        return ("Nothing changed.", "notice-info")
-    suffix = f" ({remaining} checkpoint{'s' if remaining != 1 else ''} remaining)"
-    lines[0] = f"Undid last turn{suffix}.\n{lines[0]}"
-    notice_class = "notice-error" if result.errors else "notice-info"
-    return ("\n".join(lines), notice_class)

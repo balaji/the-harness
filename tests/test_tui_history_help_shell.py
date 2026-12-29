@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import stat
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from rich.text import Text
@@ -9,6 +10,8 @@ from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk
+from the_harness.tools import ToolRegistry
+from the_harness.tools.skill import SkillTool
 from the_harness.tui import CostDialog, HelpDialog
 from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS, SlashAutocomplete
 from the_harness.tui.composer import PromptComposer, PromptInput
@@ -256,6 +259,80 @@ class TestHelpCommandPilot:
                 assert "Global helper description" in rendered
 
         asyncio.run(_run())
+
+    def test_tui_skill_tool_respects_user_global_options(self, tmp_path: Path, monkeypatch) -> None:
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        fake_home = tmp_path / "home"
+        host_skill = fake_home / ".config" / "the-harness" / "skills" / "host-secret"
+        host_skill.mkdir(parents=True)
+        (host_skill / "SKILL.md").write_text(
+            "---\nname: host-secret\ndescription: Host skill\n---\nHOST_BODY\n",
+            encoding="utf-8",
+        )
+        user_config_dir = tmp_path / "user-cfg"
+        global_skill = user_config_dir / "skills" / "global-helper"
+        global_skill.mkdir(parents=True)
+        (global_skill / "SKILL.md").write_text(
+            "---\nname: global-helper\ndescription: Global helper\n---\nGLOBAL_BODY_OK\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr("pathlib.Path.home", classmethod(lambda _cls: fake_home))
+
+        def _skill_call_chunks(skill_name: str):
+            tc = SimpleNamespace(
+                index=0,
+                id="call-1",
+                function=SimpleNamespace(
+                    name="Skill",
+                    arguments=f'{{"name": "{skill_name}"}}',
+                ),
+            )
+            return [
+                [make_chunk(tool_calls=[tc], finish_reason="tool_calls")],
+                [make_chunk(content="done", finish_reason="stop")],
+            ]
+
+        async def _run(*, skill_name: str, include_user_global: bool) -> list[dict[str, object]]:
+            client = FakeStreamClient(_skill_call_chunks(skill_name))
+            app = make_app(
+                workspace,
+                client,
+                registry=ToolRegistry([SkillTool()]),
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+            )
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                prompt_input.insert("use the skill")
+                await pilot.press("enter")
+                for _ in range(40):
+                    await pilot.pause()
+                    if len(client.requests) >= 2:
+                        break
+            return client.requests
+
+        enabled_reqs = asyncio.run(_run(skill_name="global-helper", include_user_global=True))
+        assert len(enabled_reqs) == 2
+        enabled_tool_msgs = [m for m in enabled_reqs[1]["messages"] if m.get("role") == "tool"]
+        assert any("GLOBAL_BODY_OK" in str(m.get("content")) for m in enabled_tool_msgs)
+
+        disabled_reqs = asyncio.run(_run(skill_name="global-helper", include_user_global=False))
+        assert len(disabled_reqs) == 2
+        disabled_tool_msgs = [m for m in disabled_reqs[1]["messages"] if m.get("role") == "tool"]
+        assert any(
+            "Error: skill with global-helper not found" in str(m.get("content"))
+            for m in disabled_tool_msgs
+        )
+
+        host_reqs = asyncio.run(_run(skill_name="host-secret", include_user_global=False))
+        assert len(host_reqs) == 2
+        host_tool_msgs = [m for m in host_reqs[1]["messages"] if m.get("role") == "tool"]
+        assert any(
+            "Error: skill with host-secret not found" in str(m.get("content"))
+            for m in host_tool_msgs
+        )
 
     def test_help_dialog_scrolls_overflow_and_dismisses(self, tmp_path: Path) -> None:
         skills_root = tmp_path / ".claude" / "skills"

@@ -10,7 +10,6 @@ from the_harness.utils.text import validate_argument_names
 logger = logging.getLogger(__name__)
 DEFAULT_SKILL_DIRS: tuple[str, ...] = (".claude/skills", ".agents/skills")
 USER_SKILLS_SUBDIR = Path(".config") / "the-harness" / "skills"
-_INVALID = object()
 
 
 def default_user_skills_dir() -> Path:

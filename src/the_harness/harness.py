@@ -458,6 +458,25 @@ class Harness:
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
         )
+        return await self._build_initial_messages(
+            content,
+            skills=skills,
+            subagent_runner=subagent_runner,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+
+    async def _build_initial_messages(  # noqa: PLR0913
+        self,
+        content: str,
+        *,
+        skills: dict[str, Skill],
+        subagent_runner: AsyncSubagentRunner | None = None,
+        system_prompt: str | None = None,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> list[ChatCompletionMessageParam]:
         system_messages = self._build_system_messages(
             skills=skills,
             system_prompt=system_prompt,
@@ -484,7 +503,13 @@ class Harness:
         user_message = _build_user_message_param(user_text, resolution.images)
         return [*system_messages, user_message]
 
-    async def stream(self, session: Session) -> AsyncIterator[AgentEvent]:
+    async def stream(
+        self,
+        session: Session,
+        *,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> AsyncIterator[AgentEvent]:
         """Yield typed runtime events while running ``AgentLoop`` or a CLI backend."""
         config = self._resolve_config()
         if config.is_cli_backend:
@@ -502,7 +527,12 @@ class Harness:
         client = self._resolve_client()
         owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
-        runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
+        runner = self.make_subagent_runner(
+            client=client,
+            allowed_read_paths=allowed_read_paths,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
         model_spec = config.active_model_spec()
         ctx = ToolContext(
             workspace_root=self.workspace_root,
@@ -513,6 +543,8 @@ class Harness:
             allowed_read_paths=allowed_read_paths,
             supports_vision=model_spec.supports_vision,
             max_image_bytes=config.max_image_bytes,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
         )
         loop = self._build_loop(ctx, client)
         try:
@@ -527,11 +559,17 @@ class Harness:
         self,
         session: Session,
         *,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
         on_event: Callable[[AgentEvent], None] | None = None,
     ) -> str | None:
         """Run ``AgentLoop`` over ``session`` and return the final assistant content."""
         final_content: str | None = None
-        async for event in self.stream(session):
+        async for event in self.stream(
+            session,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        ):
             if on_event is not None:
                 on_event(event)
             if isinstance(event, TurnComplete):
@@ -591,12 +629,6 @@ class Harness:
         client = self._resolve_client()
         owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
-        runner = self.make_subagent_runner(
-            client=client,
-            allowed_read_paths=allowed_read_paths,
-            user_config_dir=user_config_dir,
-            include_user_global=include_user_global,
-        )
         try:
             await asyncio.to_thread(self._ensure_mcp_initialized)
             skills = self._load_skills(
@@ -604,8 +636,16 @@ class Harness:
                 include_user_global=include_user_global,
             )
             prompt_registry = _prompt_skill_registry(prompt, skills, self.registry)
-            raw_messages = await self.initialize_messages(
+            runner = self.make_subagent_runner(
+                client=client,
+                allowed_read_paths=allowed_read_paths,
+                registry=prompt_registry,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+            )
+            raw_messages = await self._build_initial_messages(
                 prompt,
+                skills=skills,
                 subagent_runner=runner,
                 system_prompt=system_prompt,
                 user_config_dir=user_config_dir,
@@ -634,16 +674,26 @@ class Harness:
         self,
         session: Session,
         *,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
         on_event: Callable[[AgentEvent], None] | None = None,
     ) -> str | None:
         """Run ``session`` synchronously via ``asyncio.run``."""
-        return asyncio.run(self.run(session, on_event=on_event))
+        return asyncio.run(
+            self.run(
+                session,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+                on_event=on_event,
+            )
+        )
 
-    def make_subagent_runner(
+    def make_subagent_runner(  # noqa: PLR0913
         self,
         *,
         client: AsyncOpenAI,
         allowed_read_paths: set[Path] | None = None,
+        registry: ToolRegistry | None = None,
         on_event: Callable[[AgentEvent], None] | None = None,
         user_config_dir: Path | None = None,
         include_user_global: bool = True,
@@ -651,7 +701,7 @@ class Harness:
         """Build an async subagent runner sharing this harness's policy and tools."""
         shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
         return self._build_subagent_runner(
-            parent_registry=self.registry,
+            parent_registry=registry if registry is not None else self.registry,
             base_client=client,
             base_config=None,
             shared_read_paths=shared_read_paths,

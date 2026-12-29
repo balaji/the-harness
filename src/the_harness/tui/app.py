@@ -658,7 +658,13 @@ class HarnessTuiApp(App[None]):
     async def _stream_with_continuation(self, transcript: TranscriptView) -> None:
         assert self._session is not None
         while True:
-            async with aclosing(self._harness.stream(self._session)) as events:
+            async with aclosing(
+                self._harness.stream(
+                    self._session,
+                    user_config_dir=self._user_config_dir,
+                    include_user_global=self._include_user_global,
+                )
+            ) as events:
                 async for event in events:
                     await self._event_controller.handle_event(event)
             reason = self._event_controller.consume_pending_continuation()

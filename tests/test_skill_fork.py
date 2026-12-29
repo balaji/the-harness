@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from evals.harness import _make_subagent_runner as eval_make_subagent_runner
 from the_harness import app
 from the_harness import harness as harness_module
 from the_harness.config import load_config
@@ -448,3 +449,176 @@ class TestSkillFork:
 
         forked_only = harness_module._prompt_skill_registry("/forked go", skills, base)
         assert forked_only is base
+
+    def test_run_prompt_inline_allowed_tools_restricts_nested_forked_skill(
+        self, tmp_path: Path
+    ) -> None:
+        skills_root = tmp_path / ".claude" / "skills"
+        for name, extra, body in (
+            ("inline-ro", "allowed-tools: [Read, Skill]\n", "delegate to child-fork"),
+            ("child-fork", "context: fork\nallowed-tools: [Read, Write, Bash]\n", "child body"),
+        ):
+            skill_dir = skills_root / name
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: d\n{extra}---\n{body}\n",
+                encoding="utf-8",
+            )
+
+        async def _tool_stream(call_id: str, name: str, args_json: str):
+            tc = SimpleNamespace(
+                index=0,
+                id=call_id,
+                function=SimpleNamespace(name=name, arguments=args_json),
+            )
+            delta = SimpleNamespace(content=None, tool_calls=[tc], refusal=None, model_extra=None)
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=delta, finish_reason="tool_calls")],
+                usage=None,
+            )
+
+        async def _text_stream(text: str):
+            delta = SimpleNamespace(content=text, tool_calls=None, refusal=None, model_extra=None)
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
+                usage=None,
+            )
+
+        create = AsyncMock(
+            side_effect=[
+                _tool_stream("c1", "Skill", '{"name": "child-fork"}'),
+                _text_stream("child done"),
+                _text_stream("parent done"),
+            ]
+        )
+        client = SimpleNamespace(
+            api_key="test-key",
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+            close=AsyncMock(),
+        )
+        config = load_config(
+            user_config_path=tmp_path / "missing-user.toml",
+            project_config_path=tmp_path / "missing-project.toml",
+            env={"OPENROUTER_API_KEY": "test-key"},
+            cli_overrides={"provider": "openrouter"},
+        )
+        harness = harness_module.Harness(
+            config=config,
+            workspace_root=tmp_path,
+            registry=ToolRegistry(harness_module._DEFAULT_REGISTRY),
+            client=client,  # type: ignore[arg-type]
+        )
+
+        result = asyncio.run(harness.run_prompt("/inline-ro go", include_user_global=False))
+
+        assert result == "parent done"
+        parent_tools = [t["function"]["name"] for t in create.call_args_list[0].kwargs["tools"]]
+        child_tools = [t["function"]["name"] for t in create.call_args_list[1].kwargs["tools"]]
+        assert sorted(parent_tools) == ["Read", "Skill"]
+        assert child_tools == ["Read"]
+
+    def test_run_prompt_loads_skills_once_no_duplicate_warning(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        bad_dir = tmp_path / ".claude" / "skills" / "broken"
+        bad_dir.mkdir(parents=True)
+        (bad_dir / "SKILL.md").write_text(
+            "---\nname: broken\ndescription: d\nallowed-tools: Read\n---\nbody\n",
+            encoding="utf-8",
+        )
+
+        async def _text_stream(text: str):
+            delta = SimpleNamespace(content=text, tool_calls=None, refusal=None, model_extra=None)
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=delta, finish_reason="stop")],
+                usage=None,
+            )
+
+        create = AsyncMock(return_value=_text_stream("ok"))
+        client = SimpleNamespace(
+            api_key="test-key",
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+            close=AsyncMock(),
+        )
+        config = load_config(
+            user_config_path=tmp_path / "missing-user.toml",
+            project_config_path=tmp_path / "missing-project.toml",
+            env={"OPENROUTER_API_KEY": "test-key"},
+            cli_overrides={"provider": "openrouter"},
+        )
+        harness = harness_module.Harness(
+            config=config,
+            workspace_root=tmp_path,
+            registry=ToolRegistry(harness_module._DEFAULT_REGISTRY),
+            client=client,  # type: ignore[arg-type]
+        )
+
+        with caplog.at_level("WARNING", logger="the_harness.skills.loader"):
+            result = asyncio.run(harness.run_prompt("hello", include_user_global=False))
+
+        assert result == "ok"
+        assert sum("Invalid allowed-tools" in rec.message for rec in caplog.records) == 1
+
+    def test_cross_provider_override_missing_api_key_returns_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        skill_dir = tmp_path / ".claude" / "skills" / "cross-missing-key"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: cross-missing-key\ndescription: d\ncontext: fork\n"
+            "model: openai:gpt-4o-mini\n---\ntask\n",
+            encoding="utf-8",
+        )
+        base_client = SimpleNamespace(
+            api_key="or-key",
+            chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock())),
+            close=AsyncMock(),
+        )
+        config = load_config(
+            user_config_path=tmp_path / "missing-user.toml",
+            project_config_path=tmp_path / "missing-project.toml",
+            env={"OPENROUTER_API_KEY": "or-key"},
+            cli_overrides={"provider": "openrouter"},
+        )
+        harness = harness_module.Harness(
+            config=config,
+            workspace_root=tmp_path,
+            registry=ToolRegistry(harness_module._DEFAULT_REGISTRY),
+            client=base_client,  # type: ignore[arg-type]
+        )
+        runner = harness.make_subagent_runner(
+            client=base_client,  # type: ignore[arg-type]
+            include_user_global=False,
+        )
+        ctx = ToolContext(
+            workspace_root=tmp_path,
+            subagent_runner=runner,
+            include_user_global=False,
+        )
+        harness_res = asyncio.run(
+            harness_module._DEFAULT_REGISTRY.dispatch("Skill", '{"name": "cross-missing-key"}', ctx)
+        )
+        assert harness_res.startswith("Error: invalid skill model override 'openai:gpt-4o-mini':")
+
+        eval_runner = eval_make_subagent_runner(
+            client=base_client,  # type: ignore[arg-type]
+            max_turns=3,
+            config=config,
+            workspace_root=tmp_path,
+            registry=ToolRegistry(harness_module._DEFAULT_REGISTRY),
+            subagent_runs=[],
+            include_user_global=False,
+        )
+        eval_ctx = ToolContext(
+            workspace_root=tmp_path,
+            subagent_runner=eval_runner,
+            include_user_global=False,
+        )
+        eval_res = asyncio.run(
+            harness_module._DEFAULT_REGISTRY.dispatch(
+                "Skill", '{"name": "cross-missing-key"}', eval_ctx
+            )
+        )
+        assert eval_res.startswith("Error: invalid skill model override 'openai:gpt-4o-mini':")

@@ -29,6 +29,7 @@ from the_harness.runtime import (
     TurnComplete,
     TurnError,
     TurnStart,
+    clamp_reasoning_effort,
 )
 from the_harness.session import (
     ImageBlock,
@@ -50,7 +51,7 @@ from the_harness.tools import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from the_harness.skills.skill import AsyncSubagentRunner, SubagentOptions
+    from the_harness.skills.skill import AsyncSubagentRunner, Skill, SubagentOptions
     from the_harness.tools.lsp import LSPTool
 
 DEFAULT_EVAL_MAX_TURNS = 10
@@ -236,12 +237,26 @@ async def _run_eval_async(
             max_retries=0,
         ) as client:
             recording_client = _RecordingAsyncOpenAI(client, projected_requests)
+            loaded_skills = (
+                identified_claude_skills(
+                    workspace_root=resolved_root,
+                    user_config_dir=user_config_dir,
+                    include_user_global=include_user_global,
+                )
+                if enable_skills
+                else {}
+            )
+            prompt_registry = (
+                _prompt_skill_registry(prompt, loaded_skills, active_registry)
+                if enable_skills
+                else active_registry
+            )
             runner = _make_subagent_runner(
                 client=client,
                 max_turns=max_turns,
                 config=config,
                 workspace_root=resolved_root,
-                registry=active_registry,
+                registry=prompt_registry,
                 subagent_runs=subagent_runs,
                 permission_policy=active_policy,
                 allowed_read_paths=allowed_read_paths,
@@ -250,25 +265,13 @@ async def _run_eval_async(
                 user_config_dir=user_config_dir,
                 include_user_global=include_user_global,
             )
-            prompt_registry = (
-                _prompt_skill_registry(
-                    prompt,
-                    identified_claude_skills(
-                        workspace_root=resolved_root,
-                        user_config_dir=user_config_dir,
-                        include_user_global=include_user_global,
-                    ),
-                    active_registry,
-                )
-                if enable_skills
-                else active_registry
-            )
             session = await _build_session(
                 prompt=prompt,
                 workspace_root=resolved_root,
                 registry=active_registry,
                 system_prompt=system_prompt,
                 enable_skills=enable_skills,
+                skills=loaded_skills,
                 subagent_runner=runner,
                 user_config_dir=user_config_dir,
                 include_user_global=include_user_global,
@@ -342,6 +345,7 @@ async def _build_session(
     system_prompt: str | None,
     enable_skills: bool,
     subagent_runner: AsyncSubagentRunner,
+    skills: dict[str, Skill] | None = None,
     user_config_dir: Path | None = None,
     include_user_global: bool = False,
     max_image_bytes: int | None = None,
@@ -371,13 +375,23 @@ async def _build_session(
         return session
 
     harness = Harness(workspace_root=workspace_root, registry=registry)
-    raw_messages = await harness.initialize_messages(
-        prompt,
-        subagent_runner=subagent_runner,
-        system_prompt=system_prompt,
-        user_config_dir=user_config_dir,
-        include_user_global=include_user_global,
-    )
+    if skills is not None:
+        raw_messages = await harness._build_initial_messages(
+            prompt,
+            skills=skills,
+            subagent_runner=subagent_runner,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+    else:
+        raw_messages = await harness.initialize_messages(
+            prompt,
+            subagent_runner=subagent_runner,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
     return session_from_raw_messages(raw_messages, workspace_root)
 
 
@@ -413,21 +427,22 @@ def _make_subagent_runner(
         if model_override is not None:
             try:
                 sub_config = switch_config_model(config, model_override)
+                if sub_config.is_cli_backend:
+                    return (
+                        f"Error: invalid skill model override '{model_override}': "
+                        f"CLI backend '{sub_config.provider}' ({sub_config.transport}) "
+                        "is not supported for forked skill subagents"
+                    )
+                connection_changed = (
+                    sub_config.provider != config.provider
+                    or sub_config.base_url != config.base_url
+                    or sub_config.api_key_env != config.api_key_env
+                )
+                if connection_changed:
+                    sub_client = build_async_client(sub_config)
+                    owns_client = True
             except ConfigError as exc:
                 return f"Error: invalid skill model override '{model_override}': {exc}"
-            if sub_config.is_cli_backend:
-                return (
-                    f"Error: invalid skill model override '{model_override}': "
-                    f"CLI backend '{sub_config.provider}' is not supported"
-                )
-            connection_changed = (
-                sub_config.provider != config.provider
-                or sub_config.base_url != config.base_url
-                or sub_config.api_key_env != config.api_key_env
-            )
-            if connection_changed:
-                sub_client = build_async_client(sub_config)
-                owns_client = True
 
         child_runner = _make_subagent_runner(
             client=sub_client,
@@ -459,6 +474,7 @@ def _make_subagent_runner(
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
         )
+        sub_effort = clamp_reasoning_effort(reasoning_effort, sub_config.active_model_spec())
         sub_loop = AgentLoop(
             config=sub_config,
             registry=sub_registry,
@@ -466,7 +482,7 @@ def _make_subagent_runner(
             client=sub_client,
             max_turns=max_turns,
             permission_policy=shared_policy,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=sub_effort,
         )
         try:
             sub_events = [event async for event in sub_loop.run(sub_session)]

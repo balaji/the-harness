@@ -74,7 +74,7 @@ class _BlockingStreamClient:
 class _SlowTool:
     name = "Slow"
     description = "Wait until cancelled"
-    risk_tier = "read_only"
+    risk_tier = "execute"
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {"id": {"type": "string"}},

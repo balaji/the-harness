@@ -88,6 +88,7 @@ from the_harness.runtime.reasoning import (
     parse_reasoning_effort,
 )
 from the_harness.runtime.retry import RetryPolicy
+from the_harness.runtime.tool_batching import DEFAULT_MAX_TOOL_CONCURRENCY
 from the_harness.runtime.tool_execution import classify_execution_result
 
 __all__ = [
@@ -95,6 +96,7 @@ __all__ = [
     "COMPACTION_SECTIONS",
     "CONTEXT_OVERFLOW_CAUSE",
     "DEFAULT_DOOM_LOOP_THRESHOLD",
+    "DEFAULT_MAX_TOOL_CONCURRENCY",
     "DEFAULT_MAX_TURNS",
     "DOOM_LOOP_CAUSE",
     "NOTHING_TO_COMPACT",

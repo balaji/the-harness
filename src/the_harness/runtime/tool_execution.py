@@ -3,15 +3,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
-from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.events import (
-    AgentEvent,
     ApprovalRequired,
-    ToolCallResult,
-    ToolCallStart,
     ToolCallStatus,
     ToolOutputDelta,
 )
@@ -26,8 +22,6 @@ from the_harness.runtime.permissions import (
 from the_harness.utils.files import resolve_tool_path
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
     from the_harness.runtime.checkpoints import CheckpointStore
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools import Tool, ToolContext, ToolRegistry
@@ -62,109 +56,14 @@ class ToolExecutionContext:
     checkpoint_store: CheckpointStore | None = None
 
 
-async def execute_tool_call(
-    turn: int,
-    tool_call: ToolCallRecord,
-    exec_ctx: ToolExecutionContext,
-) -> AsyncIterator[AgentEvent]:
-    """Validate, permission-check, and execute a single tool call."""
-    if tool_call.type != "function":
-        yield ToolCallStart(turn=turn, tool_call_id=tool_call.id, name=tool_call.type, arguments="")
-        err = f"Error: unsupported tool call type '{tool_call.type}'"
-        yield _record_tool_result(
-            exec_ctx.session,
-            ToolCallResult(
-                turn=turn,
-                tool_call_id=tool_call.id,
-                name=tool_call.type,
-                result=err,
-                is_error=True,
-                status="error",
-            ),
-        )
-        return
-
-    yield ToolCallStart(
-        turn=turn,
-        tool_call_id=tool_call.id,
-        name=tool_call.name,
-        arguments=tool_call.arguments,
-    )
-    tool, args, prep_error = exec_ctx.registry.prepare_call(tool_call.name, tool_call.arguments)
-    if prep_error is not None:
-        yield _record_tool_result(
-            exec_ctx.session,
-            ToolCallResult(
-                turn=turn,
-                tool_call_id=tool_call.id,
-                name=tool_call.name,
-                result=prep_error,
-                is_error=True,
-                status="error",
-            ),
-        )
-        return
-    assert tool is not None and args is not None
-
-    evaluation = exec_ctx.policy.evaluate(tool, args, exec_ctx.ctx)
-    if evaluation.action == "deny":
-        yield _record_tool_result(
-            exec_ctx.session,
-            ToolCallResult(
-                turn=turn,
-                tool_call_id=tool_call.id,
-                name=tool_call.name,
-                result=evaluation.reason,
-                is_error=True,
-                status="denied",
-            ),
-        )
-        return
-    if evaluation.action == "ask":
-        yield _approval_event(turn, tool_call, tool, exec_ctx.policy.mode, evaluation)
-        denial = await _request_approval(exec_ctx.policy, tool_call, tool, args, evaluation)
-        if denial is not None:
-            yield _record_tool_result(
-                exec_ctx.session,
-                ToolCallResult(
-                    turn=turn,
-                    tool_call_id=tool_call.id,
-                    name=tool_call.name,
-                    result=denial,
-                    is_error=True,
-                    status="denied",
-                ),
-            )
-            return
-
-    await _capture_pre_mutation(tool.name, args, exec_ctx)
-    result = ""
-    async for item in _execute_with_output_events(turn, tool_call, tool, args, exec_ctx):
-        if isinstance(item, ToolOutputDelta):
-            yield item
-        else:
-            result = item
-    is_error, status = classify_execution_result(tool.name, result)
-    yield _record_tool_result(
-        exec_ctx.session,
-        ToolCallResult(
-            turn=turn,
-            tool_call_id=tool_call.id,
-            name=tool_call.name,
-            result=result,
-            is_error=is_error,
-            status=status,
-        ),
-    )
-
-
-async def _request_approval(
+async def request_tool_approval(
     policy: PermissionPolicy,
     tool_call: ToolCallRecord,
     tool: Tool,
     args: dict[str, Any],
     evaluation: PermissionEvaluation,
 ) -> str | None:
+    """Await user approval for a gated call, returning a denial message or ``None``."""
     callback = policy.approval_callback
     if callback is None:
         return format_fail_closed_denial(evaluation.reason)
@@ -193,13 +92,14 @@ async def _request_approval(
     return format_fail_closed_denial(evaluation.reason)
 
 
-def _approval_event(
+def build_approval_event(
     turn: int,
     tool_call: ToolCallRecord,
     tool: Tool,
     mode: PermissionMode,
     evaluation: PermissionEvaluation,
 ) -> ApprovalRequired:
+    """Construct the ``ApprovalRequired`` event emitted before awaiting approval."""
     return ApprovalRequired(
         turn=turn,
         tool_call_id=tool_call.id,
@@ -233,11 +133,12 @@ def classify_execution_result(tool_name: str, result: str) -> tuple[bool, ToolCa
     return False, "success"
 
 
-async def _capture_pre_mutation(
+async def capture_pre_mutation(
     tool_name: str,
     args: dict[str, Any],
     exec_ctx: ToolExecutionContext,
 ) -> None:
+    """Capture a pre-mutation checkpoint for ``Write`` or ``Edit`` off the event loop."""
     store = exec_ctx.checkpoint_store
     if store is None or tool_name not in _MUTATING_TOOLS:
         return
@@ -248,19 +149,16 @@ async def _capture_pre_mutation(
     await asyncio.to_thread(store.capture, target)
 
 
-def _record_tool_result(session: Session, event: ToolCallResult) -> ToolCallResult:
-    session.add_tool_message(event.tool_call_id, event.result)
-    return event
-
-
-async def _execute_with_output_events(
+async def execute_prepared_to_queue(  # noqa: PLR0913
     turn: int,
     tool_call: ToolCallRecord,
     tool: Tool,
     args: dict[str, Any],
+    *,
     exec_ctx: ToolExecutionContext,
-) -> AsyncIterator[ToolOutputDelta | str]:
-    queue: asyncio.Queue[ToolOutputDelta | None] = asyncio.Queue()
+    queue: asyncio.Queue[Any],
+) -> str:
+    """Execute a prepared tool call, forwarding output chunks as ``ToolOutputDelta`` events."""
     prior_callback = exec_ctx.ctx.on_tool_output
 
     async def _on_output(stream: ToolOutputStream, chunk: str) -> None:
@@ -279,25 +177,4 @@ async def _execute_with_output_events(
                 await result
 
     call_ctx = replace(exec_ctx.ctx, on_tool_output=_on_output)
-
-    async def _run() -> str:
-        try:
-            return await exec_ctx.registry.execute_prepared(tool, args, call_ctx)
-        finally:
-            queue.put_nowait(None)
-
-    task = asyncio.create_task(_run())
-    try:
-        while True:
-            item = await queue.get()
-            if item is None:
-                break
-            yield item
-        result = await task
-    except BaseException:
-        if not task.done():
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-        raise
-    yield result
+    return await exec_ctx.registry.execute_prepared(tool, args, call_ctx)

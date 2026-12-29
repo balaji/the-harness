@@ -18,7 +18,7 @@ REFERENCE_DOC = DOCS_DIR / "REFERENCE.md"
 DECISIONS_DIR = DOCS_DIR / "decisions"
 DECISIONS_INDEX = DECISIONS_DIR / "README.md"
 
-_LEAF_PACKAGES = ("utils", "config", "lsp")
+_LEAF_PACKAGES = ("utils", "config", "lsp", "mcp")
 _ALLOWED_INTERNAL_IMPORTS: dict[str, frozenset[str]] = {
     "session": frozenset({"session", "utils"}),
     "skills": frozenset({"skills", "utils"}),
@@ -27,7 +27,7 @@ _FORBIDDEN_INTERNAL_IMPORTS: dict[str, frozenset[str]] = {
     "tools": frozenset({"runtime", "session", "tui", "config", "harness", "headless", "app"}),
     "prompt": frozenset({"runtime", "session", "tui", "config", "harness", "headless", "app"}),
     "runtime": frozenset({"tui", "harness", "headless", "app"}),
-    "tui": frozenset({"tools", "lsp"}),
+    "tui": frozenset({"tools", "lsp", "mcp"}),
 }
 
 

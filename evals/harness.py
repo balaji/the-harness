@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 from openai import AsyncOpenAI
 
 from the_harness.harness import Harness
+from the_harness.mcp import MCPManager
+from the_harness.mcp import build_server_specs as build_mcp_server_specs
 from the_harness.prompt import build_system_prompt, resolve_prompt_mentions
 from the_harness.runtime import (
     AgentEvent,
@@ -34,6 +36,7 @@ from the_harness.tools import (
     ToolRegistry,
     WebSearchProvider,
     build_default_registry,
+    build_mcp_tools,
     build_web_search_provider,
 )
 
@@ -136,6 +139,7 @@ def run_eval(
     config: Config,
     registry: ToolRegistry | None = None,
     lsp_tool: LSPTool | None = None,
+    mcp_manager: MCPManager | None = None,
     web_search_provider: WebSearchProvider | None = None,
     max_turns: int = DEFAULT_EVAL_MAX_TURNS,
     system_prompt: str | None = None,
@@ -154,6 +158,7 @@ def run_eval(
             config=config,
             registry=registry,
             lsp_tool=lsp_tool,
+            mcp_manager=mcp_manager,
             web_search_provider=web_search_provider,
             max_turns=max_turns,
             system_prompt=system_prompt,
@@ -174,6 +179,7 @@ async def _run_eval_async(
     config: Config,
     registry: ToolRegistry | None,
     lsp_tool: LSPTool | None,
+    mcp_manager: MCPManager | None,
     web_search_provider: WebSearchProvider | None,
     max_turns: int,
     system_prompt: str | None,
@@ -186,6 +192,14 @@ async def _run_eval_async(
 ) -> EvalRun:
     resolved_root = await asyncio.to_thread(workspace_root.resolve)
     active_registry = registry if registry is not None else build_default_registry()
+    active_mcp, owns_mcp = _resolve_eval_mcp_manager(mcp_manager, config, resolved_root)
+    registered_mcp: list[str] = []
+    if active_mcp is not None:
+        discovered = await asyncio.to_thread(active_mcp.connect_all)
+        for tool in build_mcp_tools(active_mcp, discovered):
+            if tool.name not in active_registry:
+                active_registry.register(tool)
+                registered_mcp.append(tool.name)
     active_search = (
         web_search_provider
         if web_search_provider is not None
@@ -204,61 +218,67 @@ async def _run_eval_async(
     subagent_runs: list[SubagentTrace] = []
     projected_requests: list[tuple[dict[str, Any], ...]] = []
 
-    async with AsyncOpenAI(
-        api_key=config.resolve_api_key(),
-        base_url=config.base_url,
-        timeout=config.request_timeout_seconds,
-        max_retries=0,
-    ) as client:
-        recording_client = _RecordingAsyncOpenAI(client, projected_requests)
-        runner = _make_subagent_runner(
-            client=client,
-            max_turns=max_turns,
-            config=config,
-            workspace_root=resolved_root,
-            registry=active_registry,
-            subagent_runs=subagent_runs,
-            permission_policy=active_policy,
-            allowed_read_paths=allowed_read_paths,
-            reasoning_effort=reasoning_effort,
-            web_search_provider=active_search,
-        )
-        session = await _build_session(
-            prompt=prompt,
-            workspace_root=resolved_root,
-            registry=active_registry,
-            system_prompt=system_prompt,
-            enable_skills=enable_skills,
-            subagent_runner=runner,
-            user_config_dir=user_config_dir,
-            include_user_global=include_user_global,
-            max_image_bytes=config.max_image_bytes,
-        )
-        initial_user_message = next(
-            (msg.text_content for msg in reversed(session.messages) if msg.role == "user"),
-            None,
-        )
-        model_spec = config.active_model_spec()
-        ctx = ToolContext(
-            workspace_root=resolved_root,
-            lsp_tool=lsp_tool,
-            web_search_provider=active_search,
-            subagent_runner=runner,
-            allowed_read_paths=allowed_read_paths,
-            supports_vision=model_spec.supports_vision,
-            max_image_bytes=config.max_image_bytes,
-        )
-        loop = AgentLoop(
-            config=config,
-            registry=active_registry,
-            ctx=ctx,
-            client=recording_client,
-            max_turns=max_turns,
-            permission_policy=active_policy,
-            reasoning_effort=reasoning_effort,
-            context_safety_reserve=context_safety_reserve,
-        )
-        events = [event async for event in loop.run(session)]
+    try:
+        async with AsyncOpenAI(
+            api_key=config.resolve_api_key(),
+            base_url=config.base_url,
+            timeout=config.request_timeout_seconds,
+            max_retries=0,
+        ) as client:
+            recording_client = _RecordingAsyncOpenAI(client, projected_requests)
+            runner = _make_subagent_runner(
+                client=client,
+                max_turns=max_turns,
+                config=config,
+                workspace_root=resolved_root,
+                registry=active_registry,
+                subagent_runs=subagent_runs,
+                permission_policy=active_policy,
+                allowed_read_paths=allowed_read_paths,
+                reasoning_effort=reasoning_effort,
+                web_search_provider=active_search,
+            )
+            session = await _build_session(
+                prompt=prompt,
+                workspace_root=resolved_root,
+                registry=active_registry,
+                system_prompt=system_prompt,
+                enable_skills=enable_skills,
+                subagent_runner=runner,
+                user_config_dir=user_config_dir,
+                include_user_global=include_user_global,
+                max_image_bytes=config.max_image_bytes,
+            )
+            initial_user_message = next(
+                (msg.text_content for msg in reversed(session.messages) if msg.role == "user"),
+                None,
+            )
+            model_spec = config.active_model_spec()
+            ctx = ToolContext(
+                workspace_root=resolved_root,
+                lsp_tool=lsp_tool,
+                web_search_provider=active_search,
+                subagent_runner=runner,
+                allowed_read_paths=allowed_read_paths,
+                supports_vision=model_spec.supports_vision,
+                max_image_bytes=config.max_image_bytes,
+            )
+            loop = AgentLoop(
+                config=config,
+                registry=active_registry,
+                ctx=ctx,
+                client=recording_client,
+                max_turns=max_turns,
+                permission_policy=active_policy,
+                reasoning_effort=reasoning_effort,
+                context_safety_reserve=context_safety_reserve,
+            )
+            events = [event async for event in loop.run(session)]
+    finally:
+        for name in registered_mcp:
+            active_registry.unregister(name)
+        if owns_mcp and active_mcp is not None:
+            await asyncio.to_thread(active_mcp.close)
 
     return _build_eval_run(
         events,
@@ -269,6 +289,22 @@ async def _run_eval_async(
         tuple(session.turn_usage),
         tuple(projected_requests),
     )
+
+
+def _resolve_eval_mcp_manager(
+    mcp_manager: MCPManager | None,
+    config: Config,
+    workspace_root: Path,
+) -> tuple[MCPManager | None, bool]:
+    if mcp_manager is not None:
+        return mcp_manager, False
+    if not config.mcp.enabled:
+        return None, False
+    mappings = config.mcp.to_spec_mappings()
+    if not mappings:
+        return None, False
+    specs = build_mcp_server_specs(mappings, workspace_root)
+    return MCPManager(workspace_root, specs), True
 
 
 async def _build_session(

@@ -1,0 +1,46 @@
+from the_harness.mcp.http_client import StreamableHTTPMCPClient
+from the_harness.mcp.manager import ClientFactory, MCPManager
+from the_harness.mcp.protocol import (
+    DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    DEFAULT_STARTUP_TIMEOUT_SECONDS,
+    MCP_PROTOCOL_VERSION,
+    MCPClient,
+    MCPConfigError,
+    MCPConnectionError,
+    MCPContentItem,
+    MCPDiscoveredTool,
+    MCPError,
+    MCPProtocolError,
+    MCPServerSpec,
+    MCPTimeoutError,
+    MCPToolCallResult,
+    MCPToolInfo,
+    build_server_specs,
+    format_mcp_tool_name,
+    parse_mcp_tool_name,
+)
+from the_harness.mcp.stdio_client import StdioMCPClient
+
+__all__ = [
+    "DEFAULT_REQUEST_TIMEOUT_SECONDS",
+    "DEFAULT_STARTUP_TIMEOUT_SECONDS",
+    "MCP_PROTOCOL_VERSION",
+    "ClientFactory",
+    "MCPClient",
+    "MCPConfigError",
+    "MCPConnectionError",
+    "MCPContentItem",
+    "MCPDiscoveredTool",
+    "MCPError",
+    "MCPManager",
+    "MCPProtocolError",
+    "MCPServerSpec",
+    "MCPTimeoutError",
+    "MCPToolCallResult",
+    "MCPToolInfo",
+    "StdioMCPClient",
+    "StreamableHTTPMCPClient",
+    "build_server_specs",
+    "format_mcp_tool_name",
+    "parse_mcp_tool_name",
+]

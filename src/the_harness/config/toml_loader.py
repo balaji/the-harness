@@ -3,6 +3,7 @@ import tomllib
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
+from the_harness.config.mcp_loader import reject_mcp_embedded_secrets
 from the_harness.config.models import (
     VALID_TRANSPORTS,
     ConfigError,
@@ -15,7 +16,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _FORBIDDEN_SECRET_KEYS = frozenset({"api_key"})
-_PERMISSION_RULE_KEYS = frozenset({"allow_commands", "deny_commands", "allow_paths", "deny_paths"})
+_PERMISSION_RULE_KEYS = frozenset(
+    {"allow_commands", "deny_commands", "allow_paths", "deny_paths", "allow_tools", "deny_tools"}
+)
 
 
 def read_toml(path: Path) -> dict[str, Any]:
@@ -45,6 +48,7 @@ def reject_embedded_secrets(data: Mapping[str, Any], path: Path) -> None:
         raise ConfigError(
             f"'[web_search]' in '{path}' must not define 'api_key'; specify 'api_key_env' instead"
         )
+    reject_mcp_embedded_secrets(data, path)
     raw_providers = data.get("providers")
     if not isinstance(raw_providers, Mapping):
         return
@@ -122,6 +126,8 @@ def parse_permission_rules(data: Mapping[str, Any], path: Path) -> PermissionRul
         deny_commands=_command_rule_list(raw, "deny_commands", path),
         allow_paths=_rule_list(raw, "allow_paths", path),
         deny_paths=_rule_list(raw, "deny_paths", path),
+        allow_tools=_rule_list(raw, "allow_tools", path),
+        deny_tools=_rule_list(raw, "deny_tools", path),
     )
 
 

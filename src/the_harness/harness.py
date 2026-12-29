@@ -12,6 +12,8 @@ from openai import AsyncOpenAI
 
 from the_harness.config import Config, ConfigError, ModelSpec, load_config, switch_config_model
 from the_harness.lsp import LSPManager, build_server_specs
+from the_harness.mcp import MCPManager
+from the_harness.mcp import build_server_specs as build_mcp_server_specs
 from the_harness.prompt import (
     build_system_prompt,
     format_skills_section,
@@ -60,6 +62,7 @@ from the_harness.tools import (
     ToolRegistry,
     WebSearchProvider,
     build_default_registry,
+    build_mcp_tools,
     build_web_search_provider,
 )
 from the_harness.tools.lsp import LSPTool
@@ -108,6 +111,7 @@ class Harness:
         max_budget_usd: float | None = None,
         permission_policy: PermissionPolicy | None = None,
         lsp_tool: LSPTool | None = None,
+        mcp_manager: MCPManager | None = None,
         web_search_provider: WebSearchProvider | None = None,
         client: AsyncOpenAI | None = None,
         client_factory: Callable[[Config], AsyncOpenAI] | None = None,
@@ -120,7 +124,7 @@ class Harness:
     ) -> None:
         self._config = config
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
-        self.registry = registry if registry is not None else _DEFAULT_REGISTRY
+        self.registry = registry if registry is not None else build_default_registry()
         self.max_turns = max_turns
         self.max_budget_usd = max_budget_usd
         default_rules = config.permission_rules if isinstance(config, Config) else None
@@ -133,6 +137,10 @@ class Harness:
         self._lsp_tool = lsp_tool
         self._lsp_initialized = lsp_tool is not None
         self._owns_lsp_tool = lsp_tool is None
+        self._mcp_manager = mcp_manager
+        self._mcp_initialized = False
+        self._owns_mcp_manager = mcp_manager is None
+        self._registered_mcp_tools: list[str] = []
         self._web_search_provider = web_search_provider
         self._web_search_initialized = web_search_provider is not None
         self._client = client
@@ -186,20 +194,38 @@ class Harness:
         self._close_cli_backend_sync()
 
     def close(self) -> None:
-        """Shut down harness-owned resources such as LSP and CLI backend subprocesses."""
-        self._close_cli_backend_sync()
-        if self._owns_lsp_tool and self._lsp_tool is not None:
-            self._lsp_tool.close()
-            self._lsp_tool = None
-            self._lsp_initialized = False
+        """Shut down harness-owned resources such as LSP, MCP, and CLI backend subprocesses."""
+        try:
+            self._close_cli_backend_sync()
+        finally:
+            try:
+                self._unregister_mcp_tools()
+                if self._owns_mcp_manager and self._mcp_manager is not None:
+                    self._mcp_manager.close()
+                self._mcp_manager = None
+                self._mcp_initialized = False
+            finally:
+                if self._owns_lsp_tool and self._lsp_tool is not None:
+                    self._lsp_tool.close()
+                    self._lsp_tool = None
+                    self._lsp_initialized = False
 
     async def aclose(self) -> None:
-        """Asynchronously shut down harness-owned CLI backend and LSP subprocesses."""
-        await self._aclose_cli_backend()
-        if self._owns_lsp_tool and self._lsp_tool is not None:
-            self._lsp_tool.close()
-            self._lsp_tool = None
-            self._lsp_initialized = False
+        """Asynchronously shut down harness-owned CLI backend, MCP, and LSP subprocesses."""
+        try:
+            await self._aclose_cli_backend()
+        finally:
+            try:
+                self._unregister_mcp_tools()
+                if self._owns_mcp_manager and self._mcp_manager is not None:
+                    await asyncio.to_thread(self._mcp_manager.close)
+                self._mcp_manager = None
+                self._mcp_initialized = False
+            finally:
+                if self._owns_lsp_tool and self._lsp_tool is not None:
+                    self._lsp_tool.close()
+                    self._lsp_tool = None
+                    self._lsp_initialized = False
 
     def untrusted_project_hooks_warning(self) -> str | None:
         """Return an actionable warning when project hooks are skipped for this workspace."""
@@ -302,6 +328,7 @@ class Harness:
                     search_key = None
                 if search_key:
                     secrets.append(search_key)
+            secrets.extend(self._config.mcp.resolve_secret_values())
         return tuple(dict.fromkeys(secrets))
 
     def update_catalog_models(self, catalog_models: Mapping[str, ModelSpec]) -> None:
@@ -382,6 +409,7 @@ class Harness:
             )
             self._persist_session(session)
             return session
+        self._ensure_mcp_initialized()
         skills = self._load_skills()
         system_messages = self._build_system_messages(
             skills=skills,
@@ -413,6 +441,7 @@ class Harness:
         include_user_global: bool = True,
     ) -> list[ChatCompletionMessageParam]:
         """Build initial system and user messages, expanding slash-command skills."""
+        await asyncio.to_thread(self._ensure_mcp_initialized)
         skills = self._load_skills()
         system_messages = self._build_system_messages(
             skills=skills,
@@ -453,6 +482,7 @@ class Harness:
                 async for event in events:
                     yield event
             return
+        await asyncio.to_thread(self._ensure_mcp_initialized)
         client = self._resolve_client()
         owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
@@ -547,6 +577,7 @@ class Harness:
         allowed_read_paths: set[Path] = set()
         runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
         try:
+            await asyncio.to_thread(self._ensure_mcp_initialized)
             raw_messages = await self.initialize_messages(
                 prompt,
                 subagent_runner=runner,
@@ -852,6 +883,51 @@ class Harness:
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             logger.warning("Error initializing LSP manager: %s", exc)
         return self._lsp_tool
+
+    def _ensure_mcp_initialized(self) -> None:
+        if self._mcp_initialized:
+            return
+        config = self._resolve_config()
+        if isinstance(config, Config) and config.is_cli_backend:
+            return
+        self._mcp_initialized = True
+        try:
+            manager = self._get_or_create_mcp_manager(config)
+            if manager is None:
+                return
+            self._register_discovered_mcp_tools(manager)
+        except (ConfigError, OSError, RuntimeError, ValueError, KeyError) as exc:
+            logger.warning("Error initializing MCP manager: %s", exc)
+
+    def _get_or_create_mcp_manager(self, config: Config) -> MCPManager | None:
+        if self._mcp_manager is not None:
+            return self._mcp_manager
+        if not isinstance(config, Config) or not config.mcp.enabled:
+            return None
+        mappings = config.mcp.to_spec_mappings()
+        if not mappings:
+            return None
+        specs = build_mcp_server_specs(mappings, self.workspace_root)
+        self._mcp_manager = MCPManager(self.workspace_root, specs)
+        return self._mcp_manager
+
+    def _register_discovered_mcp_tools(self, manager: MCPManager) -> None:
+        discovered = manager.connect_all()
+        if not discovered:
+            return
+        if self.registry is _DEFAULT_REGISTRY:
+            self.registry = ToolRegistry(self.registry)
+        for tool in build_mcp_tools(manager, discovered):
+            if tool.name in self.registry:
+                logger.warning("Skipping duplicate MCP tool name '%s'", tool.name)
+                continue
+            self.registry.register(tool)
+            self._registered_mcp_tools.append(tool.name)
+
+    def _unregister_mcp_tools(self) -> None:
+        for name in self._registered_mcp_tools:
+            self.registry.unregister(name)
+        self._registered_mcp_tools.clear()
 
     def _load_skills(self) -> dict[str, Skill]:
         return (

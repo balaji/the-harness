@@ -52,6 +52,10 @@ class ToolRegistry:
             raise ValueError(f"Tool '{tool.name}' is already registered")
         self._tools[tool.name] = tool
 
+    def unregister(self, name: str) -> bool:
+        """Remove ``name`` from the registry, returning ``True`` if it was present."""
+        return self._tools.pop(name, None) is not None
+
     def get(self, name: str) -> Tool | None:
         """Return the registered tool with ``name``, or ``None`` if absent."""
         return self._tools.get(name)
@@ -130,7 +134,7 @@ def _validate_arguments(schema: dict[str, Any], args: dict[str, Any]) -> str | N
 
     properties = schema.get("properties") or {}
     for key, spec in properties.items():
-        if key not in args or args[key] is None:
+        if key not in args or args[key] is None or not isinstance(spec, dict):
             continue
         value = args[key]
         expected_type = spec.get("type")
@@ -142,7 +146,17 @@ def _validate_arguments(schema: dict[str, Any], args: dict[str, Any]) -> str | N
     return None
 
 
-def _matches_json_type(value: Any, expected_type: str) -> bool:
+def _matches_json_type(value: Any, expected_type: str | list[str]) -> bool:
+    if isinstance(expected_type, list):
+        return any(_matches_single_json_type(value, item) for item in expected_type)
+    return _matches_single_json_type(value, expected_type)
+
+
+def _matches_single_json_type(value: Any, expected_type: Any) -> bool:
+    if not isinstance(expected_type, str):
+        return True
+    if expected_type == "null":
+        return value is None
     py_types = _JSON_TYPES.get(expected_type)
     if py_types is None:
         return True

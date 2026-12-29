@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from the_harness.config.hooks_models import HooksConfig
+from the_harness.config.mcp_models import MCPConfig
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -82,11 +83,18 @@ class PermissionRules:
     deny_commands: tuple[str, ...] = ()
     allow_paths: tuple[str, ...] = ()
     deny_paths: tuple[str, ...] = ()
+    allow_tools: tuple[str, ...] = ()
+    deny_tools: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         """Return ``True`` when any rule list is non-empty."""
         return bool(
-            self.allow_commands or self.deny_commands or self.allow_paths or self.deny_paths
+            self.allow_commands
+            or self.deny_commands
+            or self.allow_paths
+            or self.deny_paths
+            or self.allow_tools
+            or self.deny_tools
         )
 
     def merged_with(self, other: PermissionRules) -> PermissionRules:
@@ -96,6 +104,8 @@ class PermissionRules:
             deny_commands=self.deny_commands + other.deny_commands,
             allow_paths=self.allow_paths + other.allow_paths,
             deny_paths=self.deny_paths + other.deny_paths,
+            allow_tools=self.allow_tools + other.allow_tools,
+            deny_tools=self.deny_tools + other.deny_tools,
         )
 
 
@@ -258,6 +268,7 @@ class Config:
     enabled_providers: frozenset[str] = field(default_factory=frozenset)
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
     lsp: LSPConfig = field(default_factory=LSPConfig)
+    mcp: MCPConfig = field(default_factory=MCPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
     hooks: HooksConfig = field(default_factory=HooksConfig)
 

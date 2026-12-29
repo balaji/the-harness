@@ -255,13 +255,13 @@ class PromptComposer(Vertical):
         return False
 
     def set_busy(self, *, busy: bool) -> None:
-        """Toggle busy state, disabling input while an assistant turn runs."""
+        """Toggle busy state, locking input while an assistant turn runs."""
         self._busy = busy
         indicator = self.query_one("#busy-indicator", Static)
         prompt_input = self._prompt_input()
         indicator.update(BUSY_LABEL if busy else "")
         indicator.set_class(busy, "visible")
-        prompt_input.disabled = busy
+        prompt_input.read_only = busy
         if busy:
             self.hide_autocomplete()
         else:

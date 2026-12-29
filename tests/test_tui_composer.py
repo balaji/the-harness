@@ -59,7 +59,8 @@ class TestComposerAndSessionPilot:
                 await pilot.pause()
                 assert prompt_input.text == ""
                 assert composer.is_busy is True
-                assert prompt_input.disabled is True
+                assert prompt_input.read_only is True
+                assert prompt_input.has_focus
                 assert prompt_input.size.height == 1
                 assert composer.size.height == idle_composer_height + 1
                 indicator = app.query_one("#busy-indicator", Static)
@@ -69,7 +70,7 @@ class TestComposerAndSessionPilot:
                 await asyncio.sleep(0.05)
                 await pilot.pause()
                 assert composer.is_busy is False
-                assert prompt_input.disabled is False
+                assert prompt_input.read_only is False
                 assert composer.size.height == idle_composer_height
                 assert not indicator.has_class("visible")
                 assert len(client.requests) == 1

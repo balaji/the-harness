@@ -36,11 +36,13 @@ class OverlayController:
         get_transcript: Callable[[], TranscriptView],
         mount_before_composer: Callable[[Widget], Awaitable[None]],
         on_tool_approved: Callable[[str], None],
+        refocus_composer: Callable[[], None] = lambda: None,
     ) -> None:
         self._workspace_root = workspace_root
         self._get_transcript = get_transcript
         self._mount_before_composer = mount_before_composer
         self._on_tool_approved = on_tool_approved
+        self._refocus_composer = refocus_composer
         self._approval_lock = asyncio.Lock()
         self._active_approval: ApprovalPrompt | None = None
         self._active_continuation: ContinuationPrompt | None = None
@@ -102,6 +104,7 @@ class OverlayController:
                 self._active_approval = None
                 if prompt.is_mounted:
                     await prompt.remove()
+                self._refocus_composer()
             if decision.action in {"allow_once", "allow_session"}:
                 self._on_tool_approved(request.tool_call_id)
             return decision
@@ -124,6 +127,7 @@ class OverlayController:
             self._active_continuation = None
             if prompt.is_mounted:
                 await prompt.remove()
+            self._refocus_composer()
 
     async def open_model_picker(
         self,

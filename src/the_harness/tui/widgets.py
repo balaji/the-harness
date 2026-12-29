@@ -26,6 +26,7 @@ class TranscriptView(VerticalScroll):
 
     def __init__(self, *, id: str | None = None) -> None:  # noqa: A002
         super().__init__(id=id)
+        self.can_focus = False
         self._auto_follow = True
         self._follow_generation = 0
 

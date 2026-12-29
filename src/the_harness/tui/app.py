@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from textual import events
     from textual.binding import BindingType
     from textual.widget import Widget
     from textual.worker import Worker
@@ -130,6 +131,7 @@ class HarnessTuiApp(App[None]):
             get_transcript=lambda: self.query_one("#transcript", TranscriptView),
             mount_before_composer=self._mount_before_composer,
             on_tool_approved=self._event_controller.mark_tool_running,
+            refocus_composer=self._refocus_composer,
         )
 
     def compose(self) -> ComposeResult:
@@ -222,6 +224,14 @@ class HarnessTuiApp(App[None]):
     def on_catalog_refreshed(self, _event: CatalogRefreshed) -> None:
         """Sync status bar context window and reasoning effort after catalog refresh."""
         self._sync_model_status()
+
+    def on_app_focus(self, _event: events.AppFocus) -> None:
+        """Return the cursor to the composer when the terminal window regains focus."""
+        self._refocus_composer()
+
+    def on_mouse_down(self, _event: events.MouseDown) -> None:
+        """Keep the cursor in the composer after clicks outside an interactive overlay."""
+        self._refocus_composer()
 
     def on_prompt_input_scroll_requested(self, message: PromptInput.ScrollRequested) -> None:
         """Forward PageUp/PageDown from an unscrollable composer to the transcript."""
@@ -541,7 +551,6 @@ class HarnessTuiApp(App[None]):
         transcript = self.query_one("#transcript", TranscriptView)
         composer = self.query_one("#composer", PromptComposer)
         composer.set_busy(busy=True)
-        transcript.focus()
         try:
             session = await self._ensure_session()
             config = self._harness.config
@@ -609,6 +618,12 @@ class HarnessTuiApp(App[None]):
     def _clear_exit_hint(self) -> None:
         if self.is_running:
             self.query_one("#composer", PromptComposer).clear_hint()
+
+    def _refocus_composer(self) -> None:
+        if self._overlays.has_active:
+            return
+        with suppress(NoMatches):
+            self.query_one("#composer", PromptComposer).focus_input()
 
 
 def _merge_images(

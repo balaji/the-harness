@@ -23,7 +23,7 @@ class TestCliDispatch:
         assert tui_args.provider is None
         assert tui_args.model is None
         assert tui_args.base_url is None
-        assert tui_args.permission_mode == "ask"
+        assert tui_args.permission_mode == "auto_edit"
         assert tui_args.verbose is False
         assert tui_args.debug is False
         assert tui_args.log_file is None

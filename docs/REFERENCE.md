@@ -20,7 +20,7 @@ cat diff.txt | th -p "Review these changes" [options]
 | `--provider` | Config/env | Override the active provider profile name. |
 | `--model` | Config/env | Override the active model identifier. |
 | `--base-url` | Config/env | Override the OpenAI-compatible API base URL. |
-| `--permission-mode` | `ask` | Permission mode controlling tool approvals (`plan`, `ask`, `auto_edit`, `full_auto`). |
+| `--permission-mode` | `auto_edit` | Permission mode controlling tool approvals (`plan`, `ask`, `auto_edit`, `full_auto`). |
 | `--output-format` | `text` | Headless output format: `text`, `json`, or `stream-json`. |
 | `--max-turns` | `100` | Maximum number of agent turns before stopping (headless) or prompting to continue (TUI). |
 | `--max-budget-usd` | `None` | Maximum estimated USD spend in headless mode (warned and skipped for unpriced models). |
@@ -254,8 +254,8 @@ deny_paths = ["**/.env*", "**/secrets/**"]
 | Mode | Behavior |
 | :--- | :--- |
 | `plan` | Read-only workspace calls allowed; mutating, executing, external, and sensitive-file calls denied. |
-| `ask` | Default. Workspace read-only calls allowed; write, execute, external, and sensitive-file calls prompt inline. |
-| `auto_edit` | Workspace read-only and write calls allowed; execute, external, and sensitive-file calls prompt inline. |
+| `ask` | Workspace read-only calls allowed; write, execute, external, and sensitive-file calls prompt inline. |
+| `auto_edit` | Default. Workspace read-only and write calls allowed; execute, external, and sensitive-file calls prompt inline. |
 | `full_auto` | Auto-allows non-sensitive tool calls; sensitive files still require explicit per-call approval. |
 
 Inline approval prompts offer **Allow once**, **Allow for session**, and **Deny** (with optional feedback returned to the model). Headless mode fails closed whenever approval is required and exits with code `5`.

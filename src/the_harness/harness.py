@@ -20,6 +20,7 @@ from the_harness.prompt import (
 from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
+    DEFAULT_PERMISSION_MODE,
     AgentBackend,
     AgentEvent,
     AgentLoop,
@@ -28,7 +29,6 @@ from the_harness.runtime import (
     CompactionError,
     CompactionResult,
     Compactor,
-    PermissionMode,
     PermissionPolicy,
     ReasoningEffort,
     ToolCallResult,
@@ -124,7 +124,7 @@ class Harness:
         self.permission_policy = (
             permission_policy
             if permission_policy is not None
-            else PermissionPolicy(mode=PermissionMode.ask, rules=default_rules)
+            else PermissionPolicy(mode=DEFAULT_PERMISSION_MODE, rules=default_rules)
         )
         self._explicit_workspace_root = workspace_root
         self._lsp_tool = lsp_tool

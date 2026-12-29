@@ -31,6 +31,9 @@ class SessionSummary:
     updated_at: str
     turn_count: int
     usage: TokenUsage
+    backend_transport: str | None = None
+    backend_provider: str | None = None
+    backend_session_id: str | None = None
 
     @property
     def estimated_cost(self) -> float | None:
@@ -39,7 +42,7 @@ class SessionSummary:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the summary to a JSON-compatible dictionary."""
-        return {
+        data: dict[str, Any] = {
             "id": self.id,
             "workspace_root": str(self.workspace_root),
             "title": self.title,
@@ -48,10 +51,20 @@ class SessionSummary:
             "turn_count": self.turn_count,
             "usage": self.usage.to_dict(),
         }
+        if self.backend_transport is not None:
+            data["backend_transport"] = self.backend_transport
+        if self.backend_provider is not None:
+            data["backend_provider"] = self.backend_provider
+        if self.backend_session_id is not None:
+            data["backend_session_id"] = self.backend_session_id
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SessionSummary:
         """Deserialize a session summary from a dictionary."""
+        raw_transport = data.get("backend_transport")
+        raw_provider = data.get("backend_provider")
+        raw_backend_sid = data.get("backend_session_id")
         return cls(
             id=str(data["id"]),
             workspace_root=Path(str(data["workspace_root"])),
@@ -60,6 +73,9 @@ class SessionSummary:
             updated_at=str(data["updated_at"]),
             turn_count=int(data["turn_count"]),
             usage=TokenUsage.from_dict(data.get("usage") or {}),
+            backend_transport=str(raw_transport) if raw_transport is not None else None,
+            backend_provider=str(raw_provider) if raw_provider is not None else None,
+            backend_session_id=str(raw_backend_sid) if raw_backend_sid is not None else None,
         )
 
 
@@ -107,6 +123,9 @@ def derive_session_summary(
         updated_at=session.updated_at,
         turn_count=count_turns(source_messages, session.turn_usage),
         usage=session.usage,
+        backend_transport=session.backend_transport,
+        backend_provider=session.backend_provider,
+        backend_session_id=session.backend_session_id,
     )
 
 

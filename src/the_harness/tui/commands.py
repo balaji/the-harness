@@ -188,13 +188,15 @@ def _switch_to_target(
 ) -> SlashCommandResult:
     previous_effort = harness.reasoning_effort
     try:
-        new_config = harness.switch_model(target)
+        new_config = harness.switch_model(target, session=session)
     except ConfigError as exc:
         return SlashCommandResult(notice=f"[error] {exc}", notice_class="notice-error")
     context_window = resolve_context_window(new_config)
     spec = new_config.active_model_spec()
     lines = [f"Switched model to {new_config.provider}/{new_config.model}"]
-    if context_window is not None:
+    if new_config.is_cli_backend:
+        lines[0] += f" ({new_config.transport})"
+    elif context_window is not None:
         lines[0] += f" (ctx: {context_window:,})"
     elif spec.is_fallback:
         lines[0] += " (unlisted; fallback metadata)"
@@ -202,6 +204,8 @@ def _switch_to_target(
         "model": new_config.model,
         "provider": new_config.provider,
         "context_window": context_window,
+        "is_cli_backend": new_config.is_cli_backend,
+        "billing_label": new_config.billing_label,
     }
     if harness.reasoning_effort is not previous_effort:
         lines.append(

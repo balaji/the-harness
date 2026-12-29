@@ -27,6 +27,8 @@ class StatusSnapshot:
     context_window: int | None = None
     estimated_cost: float | None = None
     reasoning_effort: ReasoningEffort = ReasoningEffort.off
+    is_cli_backend: bool = False
+    billing_label: str | None = None
 
 
 def resolve_context_window(config: Config) -> int | None:
@@ -67,10 +69,14 @@ def format_status_bar(snapshot: StatusSnapshot) -> str:
     cwd = format_workspace_path(snapshot.workspace_root)
     branch = snapshot.git_branch or MISSING_VALUE
     context = format_context_usage(snapshot.context_tokens, snapshot.context_window)
-    cost = format_cost(snapshot.estimated_cost)
+    billing = (
+        f"plan:{snapshot.billing_label or 'subscription'}"
+        if snapshot.is_cli_backend
+        else f"cost:{format_cost(snapshot.estimated_cost)}"
+    )
     return (
         f"{snapshot.provider}/{snapshot.model} | {cwd} | git:{branch} | "
-        f"ctx:{context} | cost:{cost} | reasoning:{snapshot.reasoning_effort.value} | "
+        f"ctx:{context} | {billing} | reasoning:{snapshot.reasoning_effort.value} | "
         f"mode:{snapshot.permission_mode.value}"
     )
 

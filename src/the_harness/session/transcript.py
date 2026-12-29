@@ -57,11 +57,16 @@ class _ReplayState:
     active_messages: list[Message] = field(default_factory=list)
     raw_messages: list[Message] = field(default_factory=list)
     compaction_count: int = 0
+    backend_transport: str | None = None
+    backend_provider: str | None = None
+    backend_session_id: str | None = None
 
     def apply(self, record: Mapping[str, Any]) -> None:
         record_type = record.get("type")
         if record_type == "session_meta":
             self._apply_meta(record)
+        elif record_type == "backend_meta":
+            self._apply_backend_meta(record)
         elif record_type == "message":
             self._apply_message(record)
         elif record_type == "message_update":
@@ -84,6 +89,20 @@ class _ReplayState:
         raw_model_turns = record.get("model_turns") or {}
         self.model_usage = {k: TokenUsage.from_dict(v) for k, v in raw_model_usage.items()}
         self.model_turns = {k: int(v) for k, v in raw_model_turns.items()}
+        self._set_backend_meta(record)
+
+    def _apply_backend_meta(self, record: Mapping[str, Any]) -> None:
+        self._set_backend_meta(record)
+        if record.get("updated_at"):
+            self.updated_at = str(record["updated_at"])
+
+    def _set_backend_meta(self, record: Mapping[str, Any]) -> None:
+        raw_transport = record.get("backend_transport")
+        raw_provider = record.get("backend_provider")
+        raw_backend_sid = record.get("backend_session_id")
+        self.backend_transport = str(raw_transport) if raw_transport is not None else None
+        self.backend_provider = str(raw_provider) if raw_provider is not None else None
+        self.backend_session_id = str(raw_backend_sid) if raw_backend_sid is not None else None
 
     def _apply_message(self, record: Mapping[str, Any]) -> None:
         message = Message.from_dict(record["message"])
@@ -145,6 +164,9 @@ class _ReplayState:
             turn_usage=self.turn_usage,
             model_usage=self.model_usage,
             model_turns=self.model_turns,
+            backend_transport=self.backend_transport,
+            backend_provider=self.backend_provider,
+            backend_session_id=self.backend_session_id,
         )
         return ReplayedTranscript(
             session=session,

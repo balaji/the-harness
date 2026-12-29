@@ -20,9 +20,12 @@ from the_harness.prompt import (
 from the_harness.prompt.parser import slash_commands_in_prompt
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
+    AgentBackend,
     AgentEvent,
     AgentLoop,
+    BackendPreflightError,
     CheckpointStore,
+    CompactionError,
     CompactionResult,
     Compactor,
     PermissionMode,
@@ -36,9 +39,17 @@ from the_harness.runtime import (
     UndoResult,
     allowed_reasoning_efforts,
     clamp_reasoning_effort,
+    create_cli_backend,
     next_reasoning_effort,
+    preflight_cli_backend_sync,
 )
-from the_harness.session import Message, Session, SessionStore, session_from_raw_messages
+from the_harness.session import (
+    ImageBlock,
+    Message,
+    Session,
+    SessionStore,
+    session_from_raw_messages,
+)
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools import (
     FileSnapshot,
@@ -97,6 +108,7 @@ class Harness:
         web_search_provider: WebSearchProvider | None = None,
         client: AsyncOpenAI | None = None,
         client_factory: Callable[[Config], AsyncOpenAI] | None = None,
+        backend_factory: Callable[..., AgentBackend] | None = None,
         reasoning_effort: ReasoningEffort = ReasoningEffort.off,
         context_safety_reserve: int | None = None,
         session_store: SessionStore | None = None,
@@ -122,6 +134,9 @@ class Harness:
         self._web_search_initialized = web_search_provider is not None
         self._client = client
         self._client_factory = client_factory
+        self._backend_factory = backend_factory
+        self._cli_backend: AgentBackend | None = None
+        self._preflight_verified_provider: str | None = None
         self._reasoning_effort = reasoning_effort
         if isinstance(config, Config):
             self._clamp_reasoning_for_spec(config.active_model_spec())
@@ -161,16 +176,75 @@ class Harness:
         )
 
     def reset_turn_state(self) -> None:
-        """Clear file checkpoints and cached read snapshots (e.g. on ``/clear``)."""
+        """Clear file checkpoints, read snapshots, and idle CLI backend subprocesses."""
         self._checkpoint_store.clear()
         self._file_snapshots.clear()
+        self._close_cli_backend_sync()
 
     def close(self) -> None:
-        """Shut down harness-owned resources such as stdio LSP server subprocesses."""
+        """Shut down harness-owned resources such as LSP and CLI backend subprocesses."""
+        self._close_cli_backend_sync()
         if self._owns_lsp_tool and self._lsp_tool is not None:
             self._lsp_tool.close()
             self._lsp_tool = None
             self._lsp_initialized = False
+
+    async def aclose(self) -> None:
+        """Asynchronously shut down harness-owned CLI backend and LSP subprocesses."""
+        await self._aclose_cli_backend()
+        if self._owns_lsp_tool and self._lsp_tool is not None:
+            self._lsp_tool.close()
+            self._lsp_tool = None
+            self._lsp_initialized = False
+
+    def preflight_sync(self) -> None:
+        """Verify binary and auth requirements for the active backend synchronously."""
+        config = self._resolve_config()
+        if not isinstance(config, Config) or not config.is_cli_backend:
+            return
+        preflight_cli_backend_sync(config.active_provider())
+        self._preflight_verified_provider = config.provider
+
+    def bind_resumed_session(self, session: Session) -> bool:
+        """Bind a resumed session, rejecting incompatible backends with ``ConfigError``."""
+        config = self._resolve_config()
+        if not isinstance(config, Config):
+            self._close_cli_backend_sync()
+            return False
+        session_transport = session.backend_transport or "openai_compat"
+        session_provider = session.backend_provider
+        if session_transport != "openai_compat":
+            profile = config.providers.get(session_provider) if session_provider else None
+            if profile is None or profile.transport != session_transport:
+                raise ConfigError(
+                    f"Cannot resume session '{session.id}': backend "
+                    f"'{session_provider or session_transport}' ({session_transport}) is not "
+                    "configured in this workspace. Configure that provider or run /clear or "
+                    f"/fork to start a fresh session on '{config.provider}'."
+                )
+            self._close_cli_backend_sync()
+            if session_provider != config.provider:
+                self._preflight_verified_provider = None
+                self._config = replace(
+                    config,
+                    provider=session_provider,
+                    model=profile.default_model,
+                    base_url=profile.base_url,
+                    api_key_env=profile.api_key_env,
+                    requires_api_key=profile.requires_api_key,
+                )
+                self._known_models.add((self._config.provider, self._config.model))
+                self._clamp_reasoning_for_spec(self._config.active_model_spec())
+                return True
+            return False
+        if config.is_cli_backend:
+            raise ConfigError(
+                f"Cannot resume OpenAI-compatible session '{session.id}' while CLI backend "
+                f"'{config.provider}' ({config.transport}) is active. Switch to an "
+                "OpenAI-compatible provider or run /clear or /fork to start a fresh session."
+            )
+        self._close_cli_backend_sync()
+        return False
 
     @property
     def reasoning_effort(self) -> ReasoningEffort:
@@ -213,20 +287,41 @@ class Harness:
         self._config = replace(self._config, models={**self._config.models, **catalog_models})
         self._clamp_reasoning_for_spec(self._config.active_model_spec())
 
-    def switch_model(self, target: str) -> Config:
-        """Switch the active model (and client when connection settings change)."""
+    def switch_model(self, target: str, *, session: Session | None = None) -> Config:
+        """Switch the active model, enforcing backend-switch guards for active sessions."""
         old_config = self._resolve_config()
         new_config = switch_config_model(old_config, target, extra_models=self._known_models)
+        backend_changed = old_config.transport != new_config.transport or (
+            old_config.is_cli_backend and old_config.provider != new_config.provider
+        )
+        if backend_changed and session is not None and _session_has_history(session):
+            raise ConfigError(
+                f"Cannot switch backends mid-conversation "
+                f"({old_config.provider} [{old_config.transport}] -> "
+                f"{new_config.provider} [{new_config.transport}]). "
+                "Run /clear or /fork to start a fresh session on the new backend."
+            )
         connection_changed = (
             new_config.provider != old_config.provider
             or new_config.base_url != old_config.base_url
             or new_config.api_key_env != old_config.api_key_env
         )
-        if connection_changed:
+        if new_config.provider != old_config.provider:
+            self._preflight_verified_provider = None
+        if new_config.is_cli_backend:
+            self._close_cli_backend_sync()
+            if session is not None and not _session_has_history(session):
+                session.backend_transport = new_config.transport
+                session.backend_provider = new_config.provider
+        elif connection_changed:
+            self._close_cli_backend_sync()
+            if session is not None and not _session_has_history(session):
+                session.backend_transport = None
+                session.backend_provider = None
+                session.backend_session_id = None
             if self._client is not None:
                 builder = self._client_factory or build_async_client
-                new_client = builder(new_config)
-                self._client = new_client
+                self._client = builder(new_config)
             elif self._client_factory is None:
                 new_config.resolve_api_key()
         self._config = new_config
@@ -254,6 +349,15 @@ class Harness:
         include_user_global: bool = True,
     ) -> Session:
         """Create a session initialized with the assembled system prompt and skills."""
+        config = self._resolve_config()
+        if config.is_cli_backend:
+            session = Session(
+                workspace_root=self.workspace_root,
+                backend_transport=config.transport,
+                backend_provider=config.provider,
+            )
+            self._persist_session(session)
+            return session
         skills = self._load_skills()
         system_messages = self._build_system_messages(
             skills=skills,
@@ -313,12 +417,22 @@ class Harness:
         return [*system_messages, user_message]
 
     async def stream(self, session: Session) -> AsyncIterator[AgentEvent]:
-        """Yield typed runtime events while running ``AgentLoop`` over ``session``."""
+        """Yield typed runtime events while running ``AgentLoop`` or a CLI backend."""
+        config = self._resolve_config()
+        if config.is_cli_backend:
+            try:
+                backend = self._get_or_create_cli_backend(config)
+            except BackendPreflightError as exc:
+                yield TurnError(turn=1, message=str(exc), cause=exc.cause)
+                return
+            async with aclosing(self._stream_and_persist(backend, session)) as events:
+                async for event in events:
+                    yield event
+            return
         client = self._resolve_client()
         owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
         runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
-        config = self._resolve_config()
         model_spec = config.active_model_spec()
         ctx = ToolContext(
             workspace_root=self.workspace_root,
@@ -364,10 +478,15 @@ class Harness:
 
         Raises ``CompactionError`` (leaving ``session`` unchanged) when compaction fails.
         """
+        config = self._resolve_config()
+        if config.is_cli_backend:
+            raise CompactionError(
+                f"Conversation compaction is managed natively by the '{config.provider}' CLI backend."
+            )
         client = self._resolve_client()
         owns_client = self._client is None
         compactor = Compactor(
-            self._resolve_config(),
+            config,
             client,
             applier=self._record_compaction,
             safety_reserve_override=self._context_safety_reserve,
@@ -390,7 +509,15 @@ class Harness:
         on_event: Callable[[AgentEvent], None] | None = None,
         on_complete: Callable[[Session], None] | None = None,
     ) -> str | None:
-        """Initialize messages for ``prompt`` and run ``AgentLoop`` to completion."""
+        """Initialize messages for ``prompt`` and run the active backend to completion."""
+        config = self._resolve_config()
+        if config.is_cli_backend:
+            return await self._run_cli_prompt(
+                prompt,
+                config=config,
+                on_event=on_event,
+                on_complete=on_complete,
+            )
         client = self._resolve_client()
         owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
@@ -513,12 +640,82 @@ class Harness:
             compaction_applier=self._record_compaction if persist_compaction else None,
         )
 
+    async def _run_cli_prompt(
+        self,
+        prompt: str,
+        *,
+        config: Config,
+        on_event: Callable[[AgentEvent], None] | None = None,
+        on_complete: Callable[[Session], None] | None = None,
+    ) -> str | None:
+        resolution = await asyncio.to_thread(
+            resolve_prompt_mentions,
+            prompt,
+            self.workspace_root,
+            max_image_bytes=config.max_image_bytes,
+        )
+        session = Session(
+            workspace_root=self.workspace_root,
+            backend_transport=config.transport,
+            backend_provider=config.provider,
+        )
+        image_blocks = tuple(ImageBlock.from_payload(img) for img in resolution.images)
+        session.add_user_message(resolution.content, content_blocks=image_blocks)
+        final_content: str | None = None
+        try:
+            backend = self._get_or_create_cli_backend(config)
+            async with aclosing(self._stream_and_persist(backend, session)) as events:
+                async for event in events:
+                    if on_event is not None:
+                        on_event(event)
+                    if isinstance(event, TurnComplete):
+                        final_content = event.content
+        finally:
+            await self._aclose_cli_backend()
+        if on_complete is not None:
+            on_complete(session)
+        return final_content
+
+    def _get_or_create_cli_backend(self, config: Config) -> AgentBackend:
+        if self._cli_backend is not None and self._cli_backend.transport == config.transport:
+            return self._cli_backend
+        self._close_cli_backend_sync()
+        if self._backend_factory is not None:
+            self._cli_backend = self._backend_factory(
+                config,
+                workspace_root=self.workspace_root,
+                permission_policy=self.permission_policy,
+                max_turns=self.max_turns,
+            )
+            return self._cli_backend
+        skip_preflight = self._preflight_verified_provider == config.provider
+        self._cli_backend = create_cli_backend(
+            config,
+            workspace_root=self.workspace_root,
+            permission_policy=self.permission_policy,
+            max_turns=self.max_turns,
+            skip_preflight=skip_preflight,
+        )
+        return self._cli_backend
+
+    def _close_cli_backend_sync(self) -> None:
+        backend = self._cli_backend
+        self._cli_backend = None
+        if backend is not None:
+            backend.close()
+
+    async def _aclose_cli_backend(self) -> None:
+        backend = self._cli_backend
+        self._cli_backend = None
+        if backend is not None:
+            await backend.aclose()
+
     def _record_compaction(self, session: Session, messages: list[Message], summary: str) -> None:
         self._session_store.record_compaction(session, messages, summary=summary)
 
     async def _stream_and_persist(
         self,
-        loop: AgentLoop,
+        loop: AgentBackend,
         session: Session,
     ) -> AsyncIterator[AgentEvent]:
         self._persist_session(session)
@@ -669,6 +866,12 @@ def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMess
     if not section:
         return []
     return [{"role": "system", "content": section}]
+
+
+def _session_has_history(session: Session) -> bool:
+    if session.backend_session_id is not None:
+        return True
+    return any(msg.role in {"user", "assistant"} for msg in session.messages)
 
 
 async def _close_if_async(client: object) -> None:

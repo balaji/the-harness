@@ -24,6 +24,7 @@ class SyncState:
     usage: TokenUsage
     mtime_ns: int
     size: int
+    backend_meta: tuple[str | None, str | None, str | None] = (None, None, None)
 
 
 @dataclass
@@ -52,7 +53,24 @@ def make_meta_record(
         record["model_usage"] = {k: v.to_dict() for k, v in session.model_usage.items()}
     if not session.turn_usage and session.model_turns:
         record["model_turns"] = dict(session.model_turns)
+    if session.backend_transport is not None:
+        record["backend_transport"] = session.backend_transport
+    if session.backend_provider is not None:
+        record["backend_provider"] = session.backend_provider
+    if session.backend_session_id is not None:
+        record["backend_session_id"] = session.backend_session_id
     return record
+
+
+def make_backend_meta_record(session: Session, *, updated_at: str) -> dict[str, Any]:
+    """Build a ``backend_meta`` JSONL record persisting CLI backend session identity."""
+    return {
+        "type": "backend_meta",
+        "backend_transport": session.backend_transport,
+        "backend_provider": session.backend_provider,
+        "backend_session_id": session.backend_session_id,
+        "updated_at": updated_at,
+    }
 
 
 def make_message_record(message: Message, *, updated_at: str | None = None) -> dict[str, Any]:
@@ -122,6 +140,11 @@ def state_from_replay(replayed: ReplayedTranscript, mtime_ns: int, size: int) ->
         usage=replayed.session.usage,
         mtime_ns=mtime_ns,
         size=size,
+        backend_meta=(
+            replayed.session.backend_transport,
+            replayed.session.backend_provider,
+            replayed.session.backend_session_id,
+        ),
     )
 
 

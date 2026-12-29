@@ -1,9 +1,12 @@
 import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+TransportKind = Literal["openai_compat", "claude_cli", "agy_acp"]
+VALID_TRANSPORTS: frozenset[str] = frozenset({"openai_compat", "claude_cli", "agy_acp"})
 
 DEFAULT_CONTEXT_SAFETY_RESERVE = 4_096
 DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -49,15 +52,24 @@ class ModelSpec:
 
 @dataclass(frozen=True)
 class ProviderProfile:
-    """Connection settings for an OpenAI-compatible provider."""
+    """Connection settings for an OpenAI-compatible or local CLI agent provider."""
 
     name: str
-    base_url: str
-    default_model: str
+    base_url: str = ""
+    default_model: str = "default"
     api_key_env: str | None = None
     requires_api_key: bool = True
     catalog_provider: str | None = None
     models: tuple[str, ...] = ()
+    transport: TransportKind = "openai_compat"
+    command: tuple[str, ...] | None = None
+    args: tuple[str, ...] = ()
+    inherit_api_key_env: bool = False
+
+    @property
+    def is_cli_backend(self) -> bool:
+        """Return ``True`` when this provider uses a delegated CLI agent transport."""
+        return self.transport != "openai_compat"
 
 
 @dataclass(frozen=True)
@@ -245,6 +257,27 @@ class Config:
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
     lsp: LSPConfig = field(default_factory=LSPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
+
+    @property
+    def transport(self) -> TransportKind:
+        """Return the transport kind for the active provider profile."""
+        profile = self.providers.get(self.provider)
+        return profile.transport if profile is not None else "openai_compat"
+
+    @property
+    def is_cli_backend(self) -> bool:
+        """Return ``True`` when the active provider is a delegated CLI agent backend."""
+        return self.transport != "openai_compat"
+
+    @property
+    def billing_label(self) -> str | None:
+        """Return ``"subscription"``/``"api-key"`` for CLI backends, or ``None`` for API mode."""
+        if not self.is_cli_backend:
+            return None
+        profile = self.providers.get(self.provider)
+        if profile is not None and profile.inherit_api_key_env:
+            return "api-key"
+        return "subscription"
 
     def active_providers(self) -> dict[str, ProviderProfile]:
         """Return enabled providers (or all configured presets when unrestricted)."""

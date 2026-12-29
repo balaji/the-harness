@@ -125,6 +125,8 @@ Raw `api_key` fields are **rejected** in TOML configs; always configure `api_key
 | `openai` | `https://api.openai.com/v1` | `gpt-6-luna` | `OPENAI_API_KEY` | Yes |
 | `google` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-helium` | `GEMINI_API_KEY` | Yes |
 | `ollama` | `http://localhost:11434/v1` | `llama3.2` | `OLLAMA_API_KEY` | No |
+| `claude` | *(local CLI stdio)* | `default` | *(CLI login)* | No |
+| `agy` | *(local ACP stdio)* | `default` | *(CLI login)* | No |
 
 Built-in providers act as presets (so zero-config env usage and direct `/model <provider>:<id>` switches work without writing `config.toml`), while catalog shard fetching/loading and `/model` listing are scoped strictly to **enabled providers**: providers declared under `[providers.<name>]` in user/project `config.toml`, the active provider, or providers whose `api_key_env` is set in the environment. Built-in providers map to `models.dev` v2 catalog provider IDs (`openrouter` → `openrouter`, `openai` → `openai`, `google` → `google`, `ollama` → none/local fallback; custom `gemini` profiles also alias to `google`). Dynamic chat-model metadata from `https://models.dev/experimental/v2.0/providers/{provider}.json` is cached atomically per provider shard under `~/.cache/the-harness/models_dev_<provider>.json`, refreshed in a background daemon thread for stale/missing shards only (merging refreshed metadata into the active session), and never blocks startup or makes import-time network calls. When offline, stale cached metadata is reused; if a model is absent from the catalog (e.g., private, preview, or local Ollama models), resolution falls back to conservative unpriced defaults (`context_window = 0`, `None` pricing so cost displays as unknown rather than `$0.00`, `is_fallback = true`, reasoning effort still passed through).
 
@@ -132,7 +134,23 @@ Built-in providers act as presets (so zero-config env usage and direct `/model <
 
 Top-level TOML keys: `provider`, `model`, `base_url`, `request_timeout_seconds` (default `120`), `context_safety_reserve` (default `4096`), `max_image_bytes` (default `5242880`), `model_catalog_ttl_seconds` (default `86400`).
 
-`[models]` TOML tables are rejected with a `ConfigError`; model metadata comes solely from the cached `models.dev` catalog (or conservative fallback). To narrow `/model` listings for providers with large catalogs, configure an optional name-only `models = [...]` string list under `[providers.<name>]`. Custom providers can also set `catalog_provider` to map onto a `models.dev` provider key.
+`[models]` TOML tables are rejected with a `ConfigError`; model metadata comes solely from the cached `models.dev` catalog (or conservative fallback). To narrow `/model` listings for providers with large catalogs, configure an optional name-only `models = [...]` string list under `[providers.<name>]`. Custom providers can also set `catalog_provider` to map onto a `models.dev` provider key, or set `transport = "claude_cli"` / `"agy_acp"` (with optional `command`, `args`, and `inherit_api_key_env`) to run a local CLI agent backend.
+
+### CLI Agent Backends (`claude_cli`, `agy_acp`)
+
+Subscription-plan users can run already-authenticated local CLIs (`th --provider claude`, `th --provider agy`) over native zero-SDK stdio protocols without OAuth scraping or vendor SDKs:
+
+- **`claude_cli`:** Runs `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio --verbose --include-partial-messages` (bidirectional NDJSON with `control_request`/`control_response`).
+- **`agy_acp`:** Runs `agy acp` (newline-delimited JSON-RPC 2.0 Agent Client Protocol over stdio).
+- **Provider fields:**
+  - `transport`: `"openai_compat"` (default), `"claude_cli"`, or `"agy_acp"`. For CLI transports, `base_url` and `default_model` are optional and `requires_api_key` defaults to `false`.
+  - `command`: Optional binary path string or argv list overriding `claude` / `agy`.
+  - `args`: Optional list of extra CLI arguments appended to the backend command.
+  - `inherit_api_key_env`: Boolean (default `false`). By default, conflicting metered API-key env vars are stripped before spawning (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` for `claude_cli`; `GEMINI_API_KEY`, `GOOGLE_API_KEY` for `agy_acp`) so shell exports never silently flip subscription traffic onto metered billing. Set `inherit_api_key_env = true` to keep them.
+- **Preflight checks:** Verifies binary availability and auth status (`claude auth status`, `agy login --status`) before starting a session, failing with actionable hints (`claude auth login`, `agy login`).
+- **Permission bridging & trust boundary:** Maps `plan`, `ask`, `auto_edit`, and `full_auto` onto CLI flags/modes and routes host-consulted approval callbacks (`can_use_tool`, `session/request_permission`) through `PermissionPolicy` and inline `ApprovalPrompt` (failing closed with exit code `5` in headless mode when no approval handler is attached; declarative deny rules and sensitive-file checks still apply). *Trust boundary:* tools the underlying CLI auto-allows internally without consulting the host cannot be intercepted by `the-harness`.
+- **Lifecycle, resume & switching:** Keeps one persistent `start_new_session=True` subprocess per TUI session with cooperative cancel (`interrupt` / `session/cancel`) and bounded process-group `SIGTERM`/`SIGKILL` teardown. Native CLI `session_id`/`conversation_id` persists inside `Session` metadata (`th -c`, `th -r`, `/resume` reconnect natively via `--resume` or `session/load`). Switching between API-key and CLI-agent backends (or between different CLI backends) mid-conversation is blocked until you run `/clear` or `/fork`.
+- **Telemetry & capability boundaries:** The status bar displays `plan:subscription` (or `plan:api-key` when `inherit_api_key_env = true`) instead of USD cost, `/cost` shows CLI-reported token counts and billing mode, and `--max-budget-usd` emits a warning and skips enforcement. Context compaction (`/compact`), stale-read snapshots, passive LSP diagnostics, and per-turn `/undo` checkpoints are delegated or N/A (use `/diff` or `git` to review changes).
 
 ```toml
 provider = "openrouter"

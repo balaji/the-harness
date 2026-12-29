@@ -335,11 +335,19 @@ class HarnessTuiApp(App[None]):
         )
         if loaded is None or not self.is_running:
             return
+        try:
+            self._harness.bind_resumed_session(loaded)
+        except ConfigError as exc:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await mount_notice(transcript, f"[error] {exc}", "notice-error")
+            composer.focus_input()
+            return
         await self._event_controller.finalize_assistant()
         self._event_controller.reset()
         self._harness.reset_turn_state()
         self._session = loaded
         await self._hydrate_current_session()
+        self._sync_model_status()
         composer.focus_input()
 
     async def on_session_picker_cancelled(self, event: SessionPicker.Cancelled) -> None:
@@ -363,15 +371,22 @@ class HarnessTuiApp(App[None]):
             permission_mode=self._harness.permission_policy.mode,
             context_window=resolve_context_window(config),
             reasoning_effort=self._harness.reasoning_effort,
+            is_cli_backend=config.is_cli_backend,
+            billing_label=config.billing_label,
         )
 
     def _sync_model_status(self) -> None:
         if not self.is_mounted:
             return
+        config = self._harness.config
         with suppress(NoMatches):
             self.query_one("#status-bar", StatusBar).update_fields(
-                context_window=resolve_context_window(self._harness.config),
+                model=config.model,
+                provider=config.provider,
+                context_window=resolve_context_window(config),
                 reasoning_effort=self._harness.reasoning_effort,
+                is_cli_backend=config.is_cli_backend,
+                billing_label=config.billing_label,
             )
 
     def _create_session(self) -> Session:
@@ -553,7 +568,7 @@ class HarnessTuiApp(App[None]):
             )
             combined_images = _merge_images(images, resolution.images)
             spec = config.active_model_spec()
-            if combined_images and not spec.supports_vision:
+            if combined_images and not config.is_cli_backend and not spec.supports_vision:
                 warning = format_unsupported_vision_error(config)
                 await mount_notice(transcript, f"[warning] {warning}", "notice-warning", force=True)
                 composer.restore_draft(prompt, images)

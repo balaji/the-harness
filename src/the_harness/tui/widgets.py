@@ -77,18 +77,25 @@ class TranscriptView(VerticalScroll):
 class UserMessage(VerticalGroup):
     """Rendered user turn entry inside the conversation transcript."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, images: tuple[str, ...] = ()) -> None:
         super().__init__(classes="message-user")
         self._text = text
+        self._images = images
 
     def compose(self) -> ComposeResult:
-        """Render the plain-text user message body."""
-        yield Static(self._text, classes="message-body", markup=False)
+        """Render the plain-text user message body and any attached image summaries."""
+        parts = [part for part in (self._text, *self._images) if part]
+        yield Static("\n".join(parts), classes="message-body", markup=False)
 
     @property
     def text(self) -> str:
         """Return the raw user prompt text."""
         return self._text
+
+    @property
+    def images(self) -> tuple[str, ...]:
+        """Return summary strings for any attached images."""
+        return self._images
 
 
 class ReasoningBlock(Collapsible):

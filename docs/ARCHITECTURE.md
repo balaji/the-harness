@@ -67,10 +67,10 @@ flowchart TD
 
 | Package | Responsibility | Allowed `the_harness.*` Imports |
 | :--- | :--- | :--- |
-| `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `search.py`, `shell.py`, `text.py`). | None |
+| `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `images.py`, `search.py`, `shell.py`, `text.py`). | None |
 | `config/` | Layered TOML config, provider/model registries, `[lsp]` and `[web_search]` overrides, env-only key lookup, model switching. | None |
 | `lsp/` | Stdio JSON-RPC 2.0 transport, built-in/custom server specs, lazy multi-language `LSPManager`. | None |
-| `session/` | Canonical `Session`/`Message`/`TokenUsage` models, OpenAI projection, crash-safe JSONL store & index. | `utils/` |
+| `session/` | Canonical `Session`/`Message`/`ContentBlock` (`TextBlock`, `ImageBlock`)/`TokenUsage` models, OpenAI projection (keeping `tool` messages strictly textual with follow-up synthetic user image messages), crash-safe JSONL store & index. | `utils/` |
 | `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery, `@file` mention parsing/fuzzy indexing/context resolution. | `skills/`, `tools/`, `utils/` |

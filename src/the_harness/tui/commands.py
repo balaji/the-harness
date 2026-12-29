@@ -16,6 +16,7 @@ from the_harness.runtime import (
     allowed_reasoning_efforts,
     format_cost_report,
     parse_reasoning_effort,
+    session_has_images,
 )
 from the_harness.tui.status import resolve_context_window
 
@@ -71,7 +72,12 @@ def execute_slash_command(
 ) -> SlashCommandResult:
     """Execute ``/model``, ``/cost``, or ``/reasoning`` and return notice and status updates."""
     if command == "model":
-        return _handle_model_command(args, harness=harness, listed_models=listed_models)
+        return _handle_model_command(
+            args,
+            harness=harness,
+            session=session,
+            listed_models=listed_models,
+        )
     if command == "cost":
         return _handle_cost_command(args, harness=harness, session=session)
     if command == "reasoning":
@@ -85,6 +91,7 @@ def _handle_model_command(
     args: str,
     *,
     harness: Harness,
+    session: Session | None,
     listed_models: Sequence[ConfiguredModel] | None,
 ) -> SlashCommandResult:
     all_models = list_configured_models(harness.config, extra_models=harness.known_models)
@@ -101,11 +108,12 @@ def _handle_model_command(
             )
         return _model_picker_result(all_models, query=args)
     if args.isdigit() and listed_models:
-        return _switch_by_index(args, listed_models, harness=harness)
+        return _switch_by_index(args, listed_models, harness=harness, session=session)
     return _resolve_or_filter_model(
         args,
         all_models,
         harness=harness,
+        session=session,
         listed_models=listed_models,
     )
 
@@ -115,6 +123,7 @@ def _switch_by_index(
     listed_models: Sequence[ConfiguredModel],
     *,
     harness: Harness,
+    session: Session | None,
 ) -> SlashCommandResult:
     index = int(raw_index)
     if not (1 <= index <= len(listed_models)):
@@ -125,7 +134,11 @@ def _switch_by_index(
             ),
             notice_class="notice-error",
         )
-    return _switch_to_target(listed_models[index - 1].qualified_id, harness=harness)
+    return _switch_to_target(
+        listed_models[index - 1].qualified_id,
+        harness=harness,
+        session=session,
+    )
 
 
 def _resolve_or_filter_model(
@@ -133,6 +146,7 @@ def _resolve_or_filter_model(
     all_models: list[ConfiguredModel],
     *,
     harness: Harness,
+    session: Session | None,
     listed_models: Sequence[ConfiguredModel] | None,
 ) -> SlashCommandResult:
     try:
@@ -151,7 +165,7 @@ def _resolve_or_filter_model(
         ):
             return _model_picker_result(all_models, query=args)
         return SlashCommandResult(notice=f"[error] {exc}", notice_class="notice-error")
-    return _switch_to_target(f"{provider}:{model_id}", harness=harness)
+    return _switch_to_target(f"{provider}:{model_id}", harness=harness, session=session)
 
 
 def _model_picker_result(
@@ -166,7 +180,12 @@ def _model_picker_result(
     )
 
 
-def _switch_to_target(target: str, *, harness: Harness) -> SlashCommandResult:
+def _switch_to_target(
+    target: str,
+    *,
+    harness: Harness,
+    session: Session | None,
+) -> SlashCommandResult:
     previous_effort = harness.reasoning_effort
     try:
         new_config = harness.switch_model(target)
@@ -193,6 +212,11 @@ def _switch_to_target(target: str, *, harness: Harness) -> SlashCommandResult:
     warning = _unsupported_reasoning_note(new_config, harness.reasoning_effort)
     if warning is not None:
         lines.append(warning)
+    if not spec.supports_vision and session is not None and session_has_images(session):
+        lines.append(
+            "Note: Earlier images in this conversation will be replaced with text "
+            "placeholders while using this text-only model."
+        )
     return SlashCommandResult(
         notice="\n".join(lines),
         notice_class="notice-info",

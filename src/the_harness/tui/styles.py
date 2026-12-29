@@ -48,6 +48,16 @@ Screen {
     display: block;
 }
 
+#attachment-bar {
+    height: auto;
+    color: $accent;
+    padding: 0 1;
+}
+
+#attachment-bar.hidden {
+    display: none;
+}
+
 #prompt-input {
     height: auto;
     min-height: 3;

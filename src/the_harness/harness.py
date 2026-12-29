@@ -6,7 +6,7 @@ import logging
 from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from openai import AsyncOpenAI
 
@@ -292,11 +292,14 @@ class Harness:
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
         )
+        config = self._resolve_config()
         resolution = await asyncio.to_thread(
             resolve_prompt_mentions,
             content,
             self.workspace_root,
+            max_image_bytes=config.max_image_bytes,
         )
+        user_text = resolution.content
         if skills:
             slash_commands = slash_commands_in_prompt(content, skills)
             if slash_commands:
@@ -304,10 +307,10 @@ class Harness:
                     await skills[cmd].resolve(args, subagent_runner=subagent_runner)
                     for cmd, args in slash_commands.items()
                 ]
-                user_content = resolution.apply_to("\n".join(skill_details))
-                return [*system_messages, {"role": "user", "content": user_content}]
+                user_text = resolution.apply_to("\n".join(skill_details))
 
-        return [*system_messages, {"role": "user", "content": resolution.content}]
+        user_message = _build_user_message_param(user_text, resolution.images)
+        return [*system_messages, user_message]
 
     async def stream(self, session: Session) -> AsyncIterator[AgentEvent]:
         """Yield typed runtime events while running ``AgentLoop`` over ``session``."""
@@ -315,6 +318,8 @@ class Harness:
         owns_client = self._client is None
         allowed_read_paths: set[Path] = set()
         runner = self.make_subagent_runner(client=client, allowed_read_paths=allowed_read_paths)
+        config = self._resolve_config()
+        model_spec = config.active_model_spec()
         ctx = ToolContext(
             workspace_root=self.workspace_root,
             lsp_tool=self._get_lsp_tool(),
@@ -322,6 +327,8 @@ class Harness:
             subagent_runner=runner,
             file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
+            supports_vision=model_spec.supports_vision,
+            max_image_bytes=config.max_image_bytes,
         )
         loop = self._build_loop(ctx, client)
         try:
@@ -436,6 +443,8 @@ class Harness:
                 self.subagent_messages(body),
                 self.workspace_root,
             )
+            config = self._resolve_config()
+            model_spec = config.active_model_spec()
             sub_ctx = ToolContext(
                 workspace_root=self.workspace_root,
                 lsp_tool=lsp_tool,
@@ -443,6 +452,8 @@ class Harness:
                 subagent_runner=_runner,
                 file_snapshots=self._file_snapshots,
                 allowed_read_paths=shared_read_paths,
+                supports_vision=model_spec.supports_vision,
+                max_image_bytes=config.max_image_bytes,
             )
             sub_loop = self._build_loop(sub_ctx, client, persist_compaction=False)
             return await _drain_loop(sub_loop, sub_session, on_event=on_event)
@@ -458,6 +469,8 @@ class Harness:
         allowed_read_paths: set[Path],
         on_event: Callable[[AgentEvent], None] | None = None,
     ) -> str | None:
+        config = self._resolve_config()
+        model_spec = config.active_model_spec()
         ctx = ToolContext(
             workspace_root=self.workspace_root,
             lsp_tool=self._get_lsp_tool(),
@@ -465,6 +478,8 @@ class Harness:
             subagent_runner=runner,
             file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
+            supports_vision=model_spec.supports_vision,
+            max_image_bytes=config.max_image_bytes,
         )
         loop = self._build_loop(ctx, client)
         final_content: str | None = None
@@ -630,6 +645,23 @@ async def _drain_loop(
         if isinstance(event, TurnComplete):
             final_content = event.content
     return final_content
+
+
+def _build_user_message_param(
+    text: str,
+    images: tuple[Any, ...],
+) -> ChatCompletionMessageParam:
+    if not images:
+        return {"role": "user", "content": text}
+    parts: list[dict[str, Any]] = []
+    if text:
+        parts.append({"type": "text", "text": text})
+    for image in images:
+        image_url: dict[str, Any] = {"url": image.data_uri}
+        if image.detail != "auto":
+            image_url["detail"] = image.detail
+        parts.append({"type": "image_url", "image_url": image_url})
+    return cast("ChatCompletionMessageParam", {"role": "user", "content": parts})
 
 
 def _skills_system_messages(skills: dict[str, Skill]) -> list[ChatCompletionMessageParam]:

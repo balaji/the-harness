@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from the_harness.utils.files import FileSnapshot
+from the_harness.utils.images import DEFAULT_MAX_IMAGE_BYTES, ImagePayload
 
 if TYPE_CHECKING:
     from the_harness.tools._web_search_providers import WebSearchProvider
@@ -38,6 +39,9 @@ class ToolContext:
     on_tool_output: ToolOutputCallback | None = None
     file_snapshots: dict[Path, FileSnapshot] = field(default_factory=dict)
     allowed_read_paths: set[Path] = field(default_factory=set)
+    supports_vision: bool = True
+    max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
+    result_images: list[ImagePayload] = field(default_factory=list)
 
 
 class Tool(Protocol):

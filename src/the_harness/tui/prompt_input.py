@@ -154,12 +154,53 @@ class PromptInput(TextArea):
         self.move_cursor((target_row, len(self.document.get_line(target_row))))
         return True
 
-    def _submit_current_text(self) -> None:
-        text = self.text.strip()
-        if not text:
+    def paste_text_from_clipboard(self) -> None:
+        """Paste plain text from the local clipboard using TextArea's default handler."""
+        if self.read_only:
+            return
+        super().action_paste()
+
+    def insert_pasted_text(self, text: str) -> None:
+        """Insert pasted text at the current selection and refocus the editor."""
+        if self.read_only:
+            return
+        if result := self._replace_via_keyboard(text, *self.selection):
+            self.move_cursor(result.end_location)
+            self.focus()
+
+    def action_paste(self) -> None:
+        """Read clipboard asynchronously for images, falling back to text paste."""
+        if self.read_only:
             return
         composer = self._composer()
         if composer is not None:
+            composer.request_clipboard_paste(fallback_to_text=True)
+            return
+        super().action_paste()
+
+    async def _on_paste(self, event: events.Paste) -> None:
+        """Attach pasted image paths or clipboard images off-thread, else let TextArea insert text."""
+        if self.read_only:
+            return
+        composer = self._composer()
+        if composer is None:
+            return
+        if not event.text:
+            composer.request_clipboard_paste(fallback_to_text=False)
+            event.stop()
+            event.prevent_default()
+            return
+        if composer.request_pasted_path(event.text):
+            event.stop()
+            event.prevent_default()
+
+    def _submit_current_text(self) -> None:
+        text = self.text.strip()
+        composer = self._composer()
+        has_attachments = composer is not None and composer.has_attachments
+        if not text and not has_attachments:
+            return
+        if composer is not None and text:
             composer.record_history(text)
         self.clear()
         self.post_message(self.Submitted(text))

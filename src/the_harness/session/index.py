@@ -69,9 +69,11 @@ def extract_title(
 ) -> str:
     """Return a normalized preview of the first non-empty user message."""
     for message in messages:
-        if message.role != "user" or not message.content:
+        if message.role != "user":
             continue
-        collapsed = " ".join(message.content.split())
+        collapsed = " ".join(message.text_content.split())
+        if not collapsed and message.images:
+            collapsed = message.images[0].format_summary()
         if not collapsed:
             continue
         if len(collapsed) <= max_length:

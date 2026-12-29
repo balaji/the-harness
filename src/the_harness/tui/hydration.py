@@ -56,7 +56,8 @@ async def hydrate_transcript(
         elif is_compaction_ack(message) or is_compaction_continuation(message):
             continue
         elif message.role == "user":
-            await transcript.mount(UserMessage(message.content or ""))
+            image_summaries = tuple(img.format_summary() for img in message.images)
+            await transcript.mount(UserMessage(message.text_content, images=image_summaries))
         elif message.role == "assistant":
             turn_index += 1
             await _mount_assistant_turn(
@@ -73,7 +74,7 @@ def _index_tool_results(messages: Iterable[Message]) -> dict[str, str]:
     results: dict[str, str] = {}
     for message in messages:
         if message.role == "tool" and message.tool_call_id is not None:
-            results[message.tool_call_id] = message.content or ""
+            results[message.tool_call_id] = message.text_content
     return results
 
 

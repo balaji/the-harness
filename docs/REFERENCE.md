@@ -54,6 +54,7 @@ The TUI provides a scrollable conversation transcript, a live status bar (model,
 | `Enter` | Submit the prompt (or accept the highlighted autocomplete suggestion). |
 | `Tab` | Accept the highlighted autocomplete suggestion. |
 | `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert a newline in the composer. |
+| `Ctrl+V` | Paste a clipboard image (as an attachment chip) when present, otherwise paste text. |
 | `Up` / `Down` | Navigate persistent prompt history at the first / last line (or move cursor inside multi-line drafts). |
 | `Alt+F` / `Alt+B` | Move cursor forward / backward by word. |
 | `PageUp` / `PageDown` | Scroll the transcript when the composer is not scrollable. |
@@ -68,7 +69,7 @@ Prefix a prompt with `!` (e.g. `!git status`) to run a shell command asynchronou
 
 Type `@<query>` at the start of a line or after whitespace (ignoring email-like `user@domain` text) to open a fuzzy workspace-path picker that excludes `.gitignore`d files and skipped directories (`.git`, `node_modules`, `.venv`, `__pycache__`). Use `Up`/`Down`, `Tab`, `Enter`, `Escape`, or click an option to select; accepting replaces only the active `@query` token.
 
-Submitting a prompt containing `@path/to/file` or `@path/to/file:start-end` resolves each valid workspace file into a structured 1-based line-numbered context block appended to the user message in both the TUI and headless `-p`/eval flows. Unmatched `@tokens` (decorators, nonexistent paths) remain literal. Sensitive paths (`.env`, `*.pem`, `*.key`, `~/.ssh/*`), paths outside `workspace_root`, binary files, directories, and invalid ranges are blocked with explicit non-fatal notices, and per-file/total line/character caps truncate oversized attachments with a visible notice.
+Submitting a prompt containing `@path/to/file` or `@path/to/file:start-end` resolves each valid workspace file into a structured 1-based line-numbered context block appended to the user message in both the TUI and headless `-p`/eval flows. Supported image mentions (`@image.png`, `.jpg`/`.jpeg`, `.gif`, `.webp`) attach validated base64 `image_url` blocks (rejecting line ranges on images and enforcing `max_image_bytes` and per-message count caps). Pasting a local workspace image path, a terminal clipboard temp image path (from `$TMPDIR`), or a clipboard image in the TUI stages an attachment chip above the composer (`Esc` clears staged attachments when idle), while other external and sensitive paths remain blocked. Unmatched `@tokens` (decorators, nonexistent paths) remain literal. Sensitive paths (`.env`, `*.pem`, `*.key`, `~/.ssh/*`), paths outside `workspace_root`, non-image binary files, directories, and invalid ranges are blocked with explicit non-fatal notices, and per-file/total line/character caps truncate oversized text attachments with a visible notice. Sending images against a text-only model (`supports_vision=false`) emits a clear warning/error instead of sending unsupported image blocks.
 
 ## Built-in Slash Commands
 
@@ -93,7 +94,7 @@ All tools are registered in `src/the_harness/tools/__init__.py` (`build_default_
 
 | Tool | Risk Tier | Parameters | Key Behavior |
 | :--- | :--- | :--- | :--- |
-| `Read` | `read_only` | `file_path`, `offset`, `limit` | 1-based line numbers, pagination, binary detection, directory listing fallback, SHA-256 snapshot recording. |
+| `Read` | `read_only` | `file_path`, `offset`, `limit` | 1-based line numbers, pagination, binary detection, supported image attachment (`PNG`, `JPEG`, `GIF`, `WebP`) for vision-capable models (warning on text-only models, size-capped by `max_image_bytes`), directory listing fallback, SHA-256 snapshot recording. |
 | `Write` | `write` | `file_path`, `content` | Creates parent dirs, stale-read guard against snapshots, preserves permissions, atomic write, unified diff, LSP notify. |
 | `Edit` | `write` | `file_path`, `old_string`, `new_string`, `replace_all` | Unique search/replace (or `replace_all`), CRLF preservation, stale-read guard, unified diff, LSP notify. |
 | `Glob` | `read_only` | `pattern`, `path` | `rg --files` with Python fallback, respects `.gitignore`, skips noisy dirs, newest-mtime order. |
@@ -129,7 +130,7 @@ Built-in providers act as presets (so zero-config env usage and direct `/model <
 
 ### TOML Schema & Environment Variables
 
-Top-level TOML keys: `provider`, `model`, `base_url`, `request_timeout_seconds` (default `120`), `context_safety_reserve` (default `4096`), `model_catalog_ttl_seconds` (default `86400`).
+Top-level TOML keys: `provider`, `model`, `base_url`, `request_timeout_seconds` (default `120`), `context_safety_reserve` (default `4096`), `max_image_bytes` (default `5242880`), `model_catalog_ttl_seconds` (default `86400`).
 
 `[models]` TOML tables are rejected with a `ConfigError`; model metadata comes solely from the cached `models.dev` catalog (or conservative fallback). To narrow `/model` listings for providers with large catalogs, configure an optional name-only `models = [...]` string list under `[providers.<name>]`. Custom providers can also set `catalog_provider` to map onto a `models.dev` provider key.
 
@@ -154,7 +155,7 @@ requires_api_key = true
 catalog_provider = "openai"
 ```
 
-Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MAX_IMAGE_BYTES`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
 
 ### LSP Configuration
 

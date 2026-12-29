@@ -3,12 +3,14 @@ from pathlib import Path
 from the_harness.config.models import (
     DEFAULT_CATALOG_TTL_SECONDS,
     DEFAULT_CONTEXT_SAFETY_RESERVE,
+    DEFAULT_MAX_IMAGE_BYTES,
     ProviderProfile,
 )
 
 __all__ = [
     "DEFAULT_CATALOG_TTL_SECONDS",
     "DEFAULT_CONTEXT_SAFETY_RESERVE",
+    "DEFAULT_MAX_IMAGE_BYTES",
     "DEFAULT_PROVIDER",
     "DEFAULT_PROVIDERS",
     "DEFAULT_REQUEST_TIMEOUT_SECONDS",

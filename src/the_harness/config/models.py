@@ -6,6 +6,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 DEFAULT_CONTEXT_SAFETY_RESERVE = 4_096
+DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 DEFAULT_CATALOG_TTL_SECONDS = 86_400
 DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS = 15.0
 DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS = 1.5
@@ -238,6 +239,7 @@ class Config:
     providers: dict[str, ProviderProfile] = field(default_factory=dict)
     models: dict[str, ModelSpec] = field(default_factory=dict)
     context_safety_reserve: int = DEFAULT_CONTEXT_SAFETY_RESERVE
+    max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
     model_catalog_ttl_seconds: int = DEFAULT_CATALOG_TTL_SECONDS
     enabled_providers: frozenset[str] = field(default_factory=frozenset)
     permission_rules: PermissionRules = field(default_factory=PermissionRules)

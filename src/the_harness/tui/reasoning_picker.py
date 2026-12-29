@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 _HINT_TEXT = "↑/↓ navigate · Enter select · Esc cancel"
 _EFFORT_DESCRIPTIONS: dict[ReasoningEffort, str] = {
-    ReasoningEffort.off: "Omit reasoning parameter (provider default)",
+    ReasoningEffort.off: "Disable reasoning (or provider default if unsupported)",
     ReasoningEffort.minimal: "Minimal reasoning",
     ReasoningEffort.low: "Light reasoning",
     ReasoningEffort.medium: "Balanced reasoning",

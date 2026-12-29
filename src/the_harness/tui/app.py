@@ -9,6 +9,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.css.query import NoMatches
+from textual.message import Message
 
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
@@ -59,6 +60,10 @@ if TYPE_CHECKING:
     from the_harness.tui.reasoning_picker import ReasoningPicker
     from the_harness.tui.session_picker import SessionPicker
     from the_harness.tui.theme import TerminalThemeMode
+
+
+class CatalogRefreshed(Message):
+    """Posted when background catalog refresh updates active model metadata."""
 
 
 class HarnessTuiApp(App[None]):
@@ -145,6 +150,7 @@ class HarnessTuiApp(App[None]):
             workspace_root=self._harness.workspace_root,
         )
         self.query_one("#composer", PromptComposer).set_slash_commands(build_slash_commands(skills))
+        self._sync_model_status()
         self._refresh_git_branch()
 
     def on_unmount(self) -> None:
@@ -191,6 +197,16 @@ class HarnessTuiApp(App[None]):
             return
         effort = self._harness.cycle_reasoning_effort()
         self.query_one("#status-bar", StatusBar).update_fields(reasoning_effort=effort)
+
+    def notify_catalog_refreshed(self) -> None:
+        """Schedule a thread-safe status bar sync after catalog metadata updates."""
+        if self.is_running:
+            with suppress(RuntimeError):
+                self.post_message(CatalogRefreshed())
+
+    def on_catalog_refreshed(self, _event: CatalogRefreshed) -> None:
+        """Sync status bar context window and reasoning effort after catalog refresh."""
+        self._sync_model_status()
 
     def on_prompt_input_scroll_requested(self, message: PromptInput.ScrollRequested) -> None:
         """Forward PageUp/PageDown from an unscrollable composer to the transcript."""
@@ -329,6 +345,15 @@ class HarnessTuiApp(App[None]):
             context_window=resolve_context_window(config),
             reasoning_effort=self._harness.reasoning_effort,
         )
+
+    def _sync_model_status(self) -> None:
+        if not self.is_mounted:
+            return
+        with suppress(NoMatches):
+            self.query_one("#status-bar", StatusBar).update_fields(
+                context_window=resolve_context_window(self._harness.config),
+                reasoning_effort=self._harness.reasoning_effort,
+            )
 
     def _create_session(self) -> Session:
         return self._harness.create_session(include_user_global=self._include_user_global)

@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
     from openai.types.chat import ChatCompletionMessageParam
 
+    from the_harness.config import ModelSpec
     from the_harness.session import SessionStore, SessionSummary
     from the_harness.tools import ToolRegistry
     from the_harness.tools.lsp import LSPTool
@@ -171,11 +172,14 @@ def run_tui(  # noqa: PLR0913
                 resolved_session = _pick_session_to_resume(harness)
                 if resolved_session is None:
                     return
-        if config is None and isinstance(resolved_config, Config):
-            start_background_catalog_refresh(
-                resolved_config, on_refresh=harness.update_catalog_models
-            )
         tui_app = HarnessTuiApp(harness, session=resolved_session)
+        if config is None and isinstance(resolved_config, Config):
+
+            def _on_catalog_refresh(models: dict[str, ModelSpec]) -> None:
+                harness.update_catalog_models(models)
+                tui_app.notify_catalog_refreshed()
+
+            start_background_catalog_refresh(resolved_config, on_refresh=_on_catalog_refresh)
         with suppress_stderr_logging():
             tui_app.run()
     finally:

@@ -158,6 +158,12 @@ class TestSessionAndEvalWiring:
             return real_builder(*args, **kwargs)
 
         monkeypatch.setattr(harness_module, "build_system_prompt", counting_builder)
+        config = load_config(
+            env={"OPENROUTER_API_KEY": "test-key"},
+            user_config_path=Path("/nonexistent/user.toml"),
+            project_config_path=Path("/nonexistent/project.toml"),
+        )
+        monkeypatch.setattr(harness_module, "load_config", lambda: config)
 
         session = app.create_session(
             workspace_root=tmp_path,
@@ -169,11 +175,6 @@ class TestSessionAndEvalWiring:
         create_mock = AsyncMock(side_effect=[_stream_text("reply 1"), _stream_text("reply 2")])
         client = SimpleNamespace(
             chat=SimpleNamespace(completions=SimpleNamespace(create=create_mock))
-        )
-        config = load_config(
-            env={"OPENROUTER_API_KEY": "test-key"},
-            user_config_path=Path("/nonexistent/user.toml"),
-            project_config_path=Path("/nonexistent/project.toml"),
         )
         loop = AgentLoop(
             config, ToolRegistry(), ToolContext(workspace_root=tmp_path), client=client
@@ -207,7 +208,11 @@ class TestSessionAndEvalWiring:
         self, tmp_path: Path, mock_api_key: None
     ) -> None:
         (tmp_path / "AGENTS.md").write_text("PROJECT-SENTINEL-123", encoding="utf-8")
-        config = load_config(env={})
+        config = load_config(
+            env={},
+            user_config_path=Path("/nonexistent/user.toml"),
+            project_config_path=Path("/nonexistent/project.toml"),
+        )
 
         with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             create = AsyncMock(return_value=_stream_text("ok"))

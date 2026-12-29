@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
@@ -32,6 +33,14 @@ def _chunk(
     )
 
 
+def _load_isolated_config() -> Any:
+    return load_config(
+        env={},
+        user_config_path=Path("/nonexistent/user.toml"),
+        project_config_path=Path("/nonexistent/project.toml"),
+    )
+
+
 class TestLoop:
     def test_api_error_is_reported(
         self,
@@ -39,7 +48,7 @@ class TestLoop:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         request = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
-        config = load_config(env={})
+        config = _load_isolated_config()
         with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 side_effect=APIError(
@@ -71,7 +80,7 @@ class TestLoop:
             _stream([_chunk(tool_calls=[tool_call], finish_reason="tool_calls")]),
             _stream([_chunk(content="do"), _chunk(content="ne", finish_reason="stop")]),
         ]
-        config = load_config(env={})
+        config = _load_isolated_config()
         with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(side_effect=responses)
             result = app.the_loop(
@@ -95,7 +104,7 @@ class TestLoop:
             _chunk(content="two "),
             _chunk(content="three", finish_reason="stop"),
         ]
-        config = load_config(env={})
+        config = _load_isolated_config()
         with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
                 return_value=_stream(chunks)

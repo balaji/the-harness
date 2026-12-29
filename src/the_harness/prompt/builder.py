@@ -199,6 +199,10 @@ def _tool_guidance_lines(tool_set: set[str]) -> list[str]:
         lines.append(
             "- Use `WebSearch` to look up online documentation or recent information when configured."
         )
+    if any(name.startswith("mcp__") for name in tool_set):
+        lines.append(
+            "- External MCP tools are namespaced as `mcp__<server>__<tool>`; use them when they match the user's request and follow their declared schemas."
+        )
     return lines
 
 

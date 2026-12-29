@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import re
 import shlex
 import urllib.parse
@@ -67,6 +68,19 @@ def inspect_tool_paths(
 def is_external_network_tool(tool_name: str) -> bool:
     """Return ``True`` when ``tool_name`` performs external network requests."""
     return tool_name in _EXTERNAL_NETWORK_TOOLS
+
+
+def is_mcp_tool(tool_name: str) -> bool:
+    """Return ``True`` when ``tool_name`` is a namespaced external MCP tool."""
+    return tool_name.startswith("mcp__")
+
+
+def match_tool_rules(tool_name: str, patterns: tuple[str, ...]) -> str | None:
+    """Return the first glob pattern matching ``tool_name``, or ``None``."""
+    for pattern in patterns:
+        if pattern and fnmatch.fnmatchcase(tool_name, pattern):
+            return pattern
+    return None
 
 
 def compute_session_scope(

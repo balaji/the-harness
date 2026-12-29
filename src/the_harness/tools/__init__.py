@@ -11,6 +11,7 @@ from the_harness.tools.edit import EditTool
 from the_harness.tools.glob import GlobTool
 from the_harness.tools.grep import GrepTool
 from the_harness.tools.lsp import LSPDispatchTool
+from the_harness.tools.mcp import MCPTool, build_mcp_tools
 from the_harness.tools.protocol import (
     FileSnapshot,
     RiskTier,
@@ -54,6 +55,7 @@ TOOLS_CATALOG: list[ChatCompletionToolUnionParam] = build_default_registry().cat
 __all__ = [
     "TOOLS_CATALOG",
     "FileSnapshot",
+    "MCPTool",
     "RiskTier",
     "SearchResult",
     "SubagentRunner",
@@ -67,5 +69,6 @@ __all__ = [
     "WebSearchTool",
     "WebSearchUnavailableError",
     "build_default_registry",
+    "build_mcp_tools",
     "build_web_search_provider",
 ]

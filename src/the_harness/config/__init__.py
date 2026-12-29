@@ -19,6 +19,14 @@ from the_harness.config.defaults import (
     USER_CONFIG_PATH,
 )
 from the_harness.config.loader import load_config
+from the_harness.config.mcp_models import (
+    DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS,
+    DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS,
+    VALID_MCP_TRANSPORTS,
+    MCPConfig,
+    MCPServerConfig,
+    MCPTransportKind,
+)
 from the_harness.config.models import (
     DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS,
     DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS,
@@ -66,6 +74,8 @@ __all__ = [
     "DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS",
     "DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_MAX_IMAGE_BYTES",
+    "DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS",
+    "DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS",
     "DEFAULT_MODELS_DEV_PROVIDER_URL",
     "DEFAULT_PROVIDER",
     "DEFAULT_PROVIDERS",
@@ -74,12 +84,16 @@ __all__ = [
     "DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS",
     "PROJECT_CONFIG_RELATIVE_PATH",
     "USER_CONFIG_PATH",
+    "VALID_MCP_TRANSPORTS",
     "VALID_TRANSPORTS",
     "Config",
     "ConfigError",
     "ConfiguredModel",
     "LSPConfig",
     "LSPServerOverride",
+    "MCPConfig",
+    "MCPServerConfig",
+    "MCPTransportKind",
     "ModelCatalogCache",
     "ModelCatalogSource",
     "ModelSpec",

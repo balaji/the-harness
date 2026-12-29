@@ -12,6 +12,7 @@ from the_harness.runtime.guardrails import (
     compute_session_scope,
     inspect_tool_paths,
     is_external_network_tool,
+    is_mcp_tool,
 )
 from the_harness.runtime.permission_rules import match_allow_rule, match_deny_rule
 
@@ -152,7 +153,11 @@ class PermissionPolicy:
         """Evaluate whether ``tool`` with ``args`` should allow, ask, or deny."""
         inspection = inspect_tool_paths(tool.name, args, ctx)
         is_sensitive = bool(inspection.sensitive_paths)
-        is_external = bool(inspection.external_paths) or is_external_network_tool(tool.name)
+        is_external = (
+            bool(inspection.external_paths)
+            or is_external_network_tool(tool.name)
+            or is_mcp_tool(tool.name)
+        )
         is_spill_exempt = tool.risk_tier == "read_only" and inspection.all_allowed_read_paths
         effective_external = is_external and not is_spill_exempt
         scope = compute_session_scope(tool.name, args, inspection)
@@ -378,6 +383,8 @@ def format_user_denial(feedback: str | None) -> str:
 
 
 def _plan_block_detail(tool: Tool, *, effective_external: bool) -> str:
+    if is_mcp_tool(tool.name):
+        return "external MCP tool calls are blocked"
     if is_external_network_tool(tool.name):
         return "external network access is blocked"
     if effective_external:
@@ -397,6 +404,9 @@ def _ask_reason(
     network_reason = _network_ask_reason(tool.name, args)
     if network_reason is not None:
         return network_reason
+    mcp_reason = _mcp_ask_reason(tool.name)
+    if mcp_reason is not None:
+        return mcp_reason
     if effective_external:
         target = inspection.external_paths[0]
         return f"{tool.name} targets path outside workspace root ({target})"
@@ -405,6 +415,15 @@ def _ask_reason(
     if tool.risk_tier == "execute":
         return f"{tool.name} executes shell commands"
     return f"{tool.name} requires approval"
+
+
+def _mcp_ask_reason(tool_name: str) -> str | None:
+    if not is_mcp_tool(tool_name):
+        return None
+    parts = tool_name.split("__", 2)
+    if len(parts) == 3 and parts[1] and parts[2]:
+        return f"{tool_name} invokes external MCP server '{parts[1]}' tool '{parts[2]}'"
+    return f"{tool_name} invokes an external MCP server tool"
 
 
 def _network_ask_reason(tool_name: str, args: dict[str, Any]) -> str | None:

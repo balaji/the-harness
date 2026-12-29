@@ -21,11 +21,12 @@ flowchart TD
     tui["tui (Textual UI, Rich)"]
     runtime["runtime (AgentLoop, permissions, retries, budget)"]
     prompt["prompt (system prompt, AGENTS.md/CLAUDE.md)"]
-    tools["tools (Read, Write, Edit, Glob, Grep, Bash, Skill, LSP, WebFetch, WebSearch)"]
+    tools["tools (Read, Write, Edit, Glob, Grep, Bash, Skill, LSP, MCP, WebFetch, WebSearch)"]
     session["session (Session model, projection, JSONL store)"]
     skills["skills (SKILL.md loader, fork resolution)"]
     config["config (layered TOML, profiles, switching)"]
     lsp["lsp (stdio JSON-RPC 2.0 LSPManager)"]
+    mcp["mcp (stdio & Streamable HTTP MCPManager)"]
     utils["utils (domain-agnostic helpers)"]
 
     root --> tui
@@ -36,6 +37,7 @@ flowchart TD
     root --> skills
     root --> config
     root --> lsp
+    root --> mcp
     root --> utils
 
     tui --> runtime
@@ -56,6 +58,7 @@ flowchart TD
     prompt --> utils
 
     tools --> lsp
+    tools --> mcp
     tools --> skills
     tools --> utils
 
@@ -68,20 +71,21 @@ flowchart TD
 | Package | Responsibility | Allowed `the_harness.*` Imports |
 | :--- | :--- | :--- |
 | `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `images.py`, `search.py`, `shell.py`, `text.py`). | None |
-| `config/` | Layered TOML config, provider/model registries, `[lsp]` and `[web_search]` overrides, env-only key lookup, model switching. | None |
+| `config/` | Layered TOML config, provider/model registries, `[lsp]`, `[mcp]`, and `[web_search]` overrides, env-only key lookup, model switching. | None |
 | `lsp/` | Stdio JSON-RPC 2.0 transport, built-in/custom server specs, lazy multi-language `LSPManager`. | None |
+| `mcp/` | Stdlib MCP client supporting `stdio` (NDJSON JSON-RPC 2.0) and Streamable HTTP (`application/json` & SSE) transports via `MCPManager`. | None |
 | `session/` | Canonical `Session`/`Message`/`ContentBlock` (`TextBlock`, `ImageBlock`)/`TokenUsage` models, OpenAI projection (keeping `tool` messages strictly textual with follow-up synthetic user image messages), crash-safe JSONL store & index. | `utils/` |
 | `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
-| `tools/` | Built-in tools, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `skills/`, `utils/` |
+| `tools/` | Built-in tools, dynamic `MCPTool` adapter, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `mcp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery, `@file` mention parsing/fuzzy indexing/context resolution. | `skills/`, `tools/`, `utils/` |
 | `runtime/` | `AgentBackend` protocol, `AgentLoop`, `runtime/backends/` zero-SDK stdio CLI adapter (`agy_acp`), `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails, declarative permission-rule matching (`permission_rules.py`), conflict-aware tool batching (`tool_batching.py`). | `config/`, `session/`, `tools/`, `utils/` |
-| `tui/` | Textual app, transcript/composer/status widgets, inline approval prompts, diffs, slash commands, autocomplete (slash commands + `@file` picker). | `config/`, `harness`, `logging`, `prompt/`, `runtime/`, `session/`, `skills/`, `utils/` (never `openai`, `tools/`, `lsp/`) |
+| `tui/` | Textual app, transcript/composer/status widgets, inline approval prompts, diffs, slash commands, autocomplete (slash commands + `@file` picker). | `config/`, `harness`, `logging`, `prompt/`, `runtime/`, `session/`, `skills/`, `utils/` (never `openai`, `tools/`, `lsp/`, `mcp/`) |
 
 ### Root Composition Modules
 
 - `__init__.py` — `th` CLI entrypoint, `argparse` definition (`_build_parser`), logging setup, TTY check, dispatch to headless or TUI.
 - `app.py` — Wires `load_config()`, `PermissionPolicy`, `Harness`, and either `HeadlessEventTracker` (`the_loop`) or `HarnessTuiApp` (`run_tui`).
-- `harness.py` — High-level `Harness` orchestrator owning `AsyncOpenAI` lifecycle, `SessionStore` persistence, LSP wiring, subagent runner, model switching, and reasoning effort.
+- `harness.py` — High-level `Harness` orchestrator owning `AsyncOpenAI` lifecycle, `SessionStore` persistence, LSP and MCP wiring (per-instance `ToolRegistry` isolation), subagent runner, model switching, and reasoning effort.
 - `headless.py` — Headless `-p` prompt resolution (including stdin), output rendering (`text`, `json`, `stream-json`), and deterministic exit codes.
 - `logging.py` — `configure_logging()`, `suppress_stderr_logging()`, `SecretRedactionFilter`, quiet defaults for `the_harness` and third-party HTTP/SDK loggers.
 

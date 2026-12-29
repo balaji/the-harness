@@ -101,6 +101,8 @@ All tools are registered in `src/the_harness/tools/__init__.py` (`build_default_
 | `Bash` | `execute` | `command`, `timeout`, `cwd` | Async subprocess with `start_new_session=True`, process-group kill, live output streaming, default `60`s / max `600`s timeout, truncated output spilled to temp `the-harness-bash-*.log` (allow-listed for `Read`). |
 | `Skill` | `read_only` | `name`, `args` | Resolves a discovered `.claude/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md` skill with argument substitution and optional forked execution. |
 | `LSP` | `read_only` | `operation`, `filePath`, `line`, `character` | Queries local stdio JSON-RPC 2.0 LSP servers (`python`, `typescript`, `rust`, `go`, `clangd`, or custom `[lsp.servers.<name>]`) for `goToDefinition`, `findReferences`, `hover`, and `documentSymbol` (`line`/`character` are 1-based and required except for `documentSymbol`), plus passive severity-labeled `<new-diagnostics>` after edits. Gracefully disables when no server binary is installed. |
+| `WebFetch` | `read_only` | `url`, `timeout`, `max_chars` | Read-only HTTP/HTTPS fetcher converting HTML to clean Markdown (pretty-printing JSON, passing plain text through, refusing binary bodies). Enforces `http`/`https` scheme validation, embedded-credential rejection, SSRF/private-network IP blocking with DNS pinning across redirects (up to `5` hops), auth-header stripping on cross-origin redirects, gzip/deflate byte cap (`1_000_000` bytes), timeout (default `20`s / max `60`s), and character cap (default/max `20_000`). Gated as external network access by `PermissionPolicy`. |
+| `WebSearch` | `read_only` | `query`, `max_results` | Optional pluggable web search tool backed by `[web_search]` config (`tavily`, `brave`, `serper`, `searxng`, `custom`). Resolves API keys strictly from environment variables and returns an actionable disabled notice when unconfigured. Gated as external network access by `PermissionPolicy`. |
 
 ## Configuration & Providers
 
@@ -152,7 +154,7 @@ requires_api_key = true
 catalog_provider = "openai"
 ```
 
-Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
 
 ### LSP Configuration
 
@@ -178,6 +180,35 @@ language_id = "zig"
 - Supported `[lsp]` keys: `enabled`, `request_timeout_seconds` (> 0), `diagnostics_wait_seconds` (>= 0), and `servers`.
 - Supported `[lsp.servers.<name>]` keys: `enabled`, `command` (argv list), `extensions` (dot-prefixed list), `language_id`, `extension_to_language`, and `initialization_options`. Unknown keys or invalid values raise `ConfigError`.
 - `HARNESS_LSP_ENABLED` accepts `true`/`false`/`1`/`0`/`yes`/`no` and overrides TOML.
+
+### Web Search Configuration
+
+The optional `[web_search]` table configures a pluggable backend for `WebSearch` (disabled cleanly with an actionable notice when unset):
+
+```toml
+[web_search]
+provider = "tavily"
+# Optional overrides:
+# base_url = "https://api.tavily.com/search"
+# api_key_env = "TAVILY_API_KEY"
+# requires_api_key = true
+# timeout_seconds = 15.0
+# max_results = 5
+# auth_header = "Authorization"   # custom provider only
+# query_param = "q"               # custom provider only
+```
+
+- Supported providers:
+  - `tavily` (default endpoint `https://api.tavily.com/search`, env `TAVILY_API_KEY`, key required)
+  - `brave` (default endpoint `https://api.search.brave.com/res/v1/web/search`, env `BRAVE_API_KEY`, key required)
+  - `serper` (default endpoint `https://google.serper.dev/search`, env `SERPER_API_KEY`, key required)
+  - `searxng` (self-hosted; requires `base_url`, key optional)
+  - `custom` (generic GET JSON API; requires `base_url`, key optional)
+- Raw `api_key` fields inside `[web_search]` are rejected with `ConfigError`; always specify `api_key_env`.
+- Changing `provider` in a higher-precedence layer resets inherited provider-specific fields (`base_url`, `api_key_env`, `requires_api_key`, `auth_header`, `query_param`).
+- Default cloud endpoints (`tavily`/`brave`/`serper` using built-in `base_url`) enforce public-IP SSRF checks; self-hosted `searxng`/`custom` or explicit `base_url` overrides allow private/local endpoints.
+- Environment overrides: `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, and `HARNESS_WEB_SEARCH_MAX_RESULTS`.
+- Unknown keys, unsupported providers, invalid `base_url` schemes, non-positive timeouts, out-of-range `max_results` (must be `1..20`), or missing `base_url` for `searxng`/`custom` raise `ConfigError`.
 
 ### Permission Rules
 
@@ -213,6 +244,7 @@ Inline approval prompts offer **Allow once**, **Allow for session**, and **Deny*
 ### Workspace Boundary & Secret Guardrails
 
 - External paths outside `workspace_root` prompt for approval (except session `Bash` spill logs allow-listed for `Read`).
+- External network tools (`WebFetch`, `WebSearch`) are classified as external access by `PermissionPolicy`: denied in `plan` mode, prompt for approval in `ask`/`auto_edit` (fail-closed exit code `5` in headless mode without a handler), and auto-allowed in `full_auto`. Session grants for `WebFetch` are scoped per host (`WebFetch:host:<hostname>`, never granted for malformed/non-HTTP URLs); `WebFetch` also enforces scheme validation, embedded-credential rejection, DNS-pinned SSRF/private-network blocking across redirects, and cross-origin auth-header stripping.
 - Sensitive paths (`.env`, `.env.*` except `.env.example`/`.env.sample`/`.env.template`, `*.pem`, `*.key`, and `~/.ssh/*`) require explicit per-call approval, never receive session grants, and redact approval previews.
 - `SecretRedactionFilter` scrubs API keys, `Bearer` tokens, and common secret patterns from logs and normalized API errors.
 

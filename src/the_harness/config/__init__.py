@@ -21,6 +21,8 @@ from the_harness.config.loader import load_config
 from the_harness.config.models import (
     DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS,
     DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS,
+    DEFAULT_WEB_SEARCH_MAX_RESULTS,
+    DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS,
     Config,
     ConfigError,
     LSPConfig,
@@ -28,6 +30,7 @@ from the_harness.config.models import (
     ModelSpec,
     PermissionRules,
     ProviderProfile,
+    WebSearchConfig,
     fallback_model_spec,
 )
 from the_harness.config.models_dev_catalog import (
@@ -63,6 +66,8 @@ __all__ = [
     "DEFAULT_PROVIDER",
     "DEFAULT_PROVIDERS",
     "DEFAULT_REQUEST_TIMEOUT_SECONDS",
+    "DEFAULT_WEB_SEARCH_MAX_RESULTS",
+    "DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS",
     "PROJECT_CONFIG_RELATIVE_PATH",
     "USER_CONFIG_PATH",
     "Config",
@@ -76,6 +81,7 @@ __all__ = [
     "ModelsDevCatalogSource",
     "PermissionRules",
     "ProviderProfile",
+    "WebSearchConfig",
     "build_models_dev_sources",
     "catalog_source_name",
     "catalog_source_names_for_providers",

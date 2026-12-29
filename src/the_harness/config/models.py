@@ -9,6 +9,17 @@ DEFAULT_CONTEXT_SAFETY_RESERVE = 4_096
 DEFAULT_CATALOG_TTL_SECONDS = 86_400
 DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS = 15.0
 DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS = 1.5
+DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS = 15.0
+DEFAULT_WEB_SEARCH_MAX_RESULTS = 5
+MAX_WEB_SEARCH_RESULTS = 20
+
+_WEB_SEARCH_DEFAULTS: dict[str, tuple[str | None, str | None, bool]] = {
+    "tavily": ("https://api.tavily.com/search", "TAVILY_API_KEY", True),
+    "brave": ("https://api.search.brave.com/res/v1/web/search", "BRAVE_API_KEY", True),
+    "serper": ("https://google.serper.dev/search", "SERPER_API_KEY", True),
+    "searxng": (None, None, False),
+    "custom": (None, None, False),
+}
 
 
 class ConfigError(ValueError):
@@ -124,6 +135,97 @@ class LSPConfig:
 
 
 @dataclass(frozen=True)
+class WebSearchConfig:
+    """Layered configuration for pluggable web search providers."""
+
+    provider: str | None = None
+    base_url: str | None = None
+    api_key_env: str | None = None
+    requires_api_key: bool | None = None
+    timeout_seconds: float = DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS
+    max_results: int = DEFAULT_WEB_SEARCH_MAX_RESULTS
+    auth_header: str | None = None
+    query_param: str | None = None
+
+    def is_configured(self) -> bool:
+        """Return ``True`` when a web search provider has been selected."""
+        return self.provider is not None
+
+    def effective_base_url(self) -> str | None:
+        """Return the configured ``base_url`` or the provider's built-in default."""
+        if self.base_url:
+            return self.base_url
+        if self.provider is None:
+            return None
+        defaults = _WEB_SEARCH_DEFAULTS.get(self.provider)
+        return defaults[0] if defaults is not None else None
+
+    def effective_api_key_env(self) -> str | None:
+        """Return the configured ``api_key_env`` or the provider's default env var name."""
+        if self.api_key_env:
+            return self.api_key_env
+        if self.provider is None:
+            return None
+        defaults = _WEB_SEARCH_DEFAULTS.get(self.provider)
+        return defaults[1] if defaults is not None else None
+
+    def effective_requires_api_key(self) -> bool:
+        """Return whether the active provider requires an API key at call time."""
+        if self.requires_api_key is not None:
+            return self.requires_api_key
+        if self.provider is None:
+            return False
+        defaults = _WEB_SEARCH_DEFAULTS.get(self.provider)
+        if defaults is not None and defaults[2]:
+            return True
+        return bool(self.api_key_env)
+
+    def resolve_api_key(self, env: Mapping[str, str] | None = None) -> str | None:
+        """Resolve the web search API key strictly from environment variables."""
+        if not self.provider:
+            return None
+        source = os.environ if env is None else env
+        key_env = self.effective_api_key_env()
+        if key_env:
+            value = source.get(key_env, "").strip()
+            if value:
+                return value
+        if not self.effective_requires_api_key():
+            return None
+        if not key_env:
+            raise ConfigError(
+                f"Web search provider '{self.provider}' requires an API key, "
+                "but 'api_key_env' is not set"
+            )
+        raise ConfigError(
+            f"Missing API key for web search provider '{self.provider}': "
+            f"environment variable '{key_env}' is not set"
+        )
+
+    def to_provider_settings(self) -> dict[str, Any]:
+        """Return a plain dict suitable for ``build_web_search_provider``."""
+        default_url = (
+            _WEB_SEARCH_DEFAULTS[self.provider][0]
+            if self.provider in _WEB_SEARCH_DEFAULTS
+            else None
+        )
+        effective_url = self.effective_base_url()
+        return {
+            "provider": self.provider,
+            "base_url": effective_url,
+            "api_key_env": self.effective_api_key_env(),
+            "requires_api_key": self.effective_requires_api_key(),
+            "timeout_seconds": self.timeout_seconds,
+            "max_results": self.max_results,
+            "auth_header": self.auth_header,
+            "query_param": self.query_param,
+            "uses_default_base_url": bool(
+                default_url is not None and effective_url == default_url and self.base_url is None
+            ),
+        }
+
+
+@dataclass(frozen=True)
 class Config:
     """Resolved runtime configuration without embedded secret values."""
 
@@ -140,6 +242,7 @@ class Config:
     enabled_providers: frozenset[str] = field(default_factory=frozenset)
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
     lsp: LSPConfig = field(default_factory=LSPConfig)
+    web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
 
     def active_providers(self) -> dict[str, ProviderProfile]:
         """Return enabled providers (or all configured presets when unrestricted)."""

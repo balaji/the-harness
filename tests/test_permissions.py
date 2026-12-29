@@ -65,6 +65,8 @@ class _RecordingTool:
                 "command": {"type": "string"},
                 "cwd": {"type": "string"},
                 "name": {"type": "string"},
+                "url": {"type": "string"},
+                "query": {"type": "string"},
             },
         }
         self._result = result
@@ -314,6 +316,63 @@ class TestDecisionMatrix:
                 "Bash",
                 "execute",
                 lambda ws, ext: {"command": "ls", "cwd": str(ext)},
+                "allow",
+            ),
+            # External network tools (WebFetch / WebSearch)
+            (
+                PermissionMode.plan,
+                "WebFetch",
+                "read_only",
+                lambda ws, ext: {"url": "https://example.com"},
+                "deny",
+            ),
+            (
+                PermissionMode.ask,
+                "WebFetch",
+                "read_only",
+                lambda ws, ext: {"url": "https://example.com"},
+                "ask",
+            ),
+            (
+                PermissionMode.auto_edit,
+                "WebFetch",
+                "read_only",
+                lambda ws, ext: {"url": "https://example.com"},
+                "ask",
+            ),
+            (
+                PermissionMode.full_auto,
+                "WebFetch",
+                "read_only",
+                lambda ws, ext: {"url": "https://example.com"},
+                "allow",
+            ),
+            (
+                PermissionMode.plan,
+                "WebSearch",
+                "read_only",
+                lambda ws, ext: {"query": "python"},
+                "deny",
+            ),
+            (
+                PermissionMode.ask,
+                "WebSearch",
+                "read_only",
+                lambda ws, ext: {"query": "python"},
+                "ask",
+            ),
+            (
+                PermissionMode.auto_edit,
+                "WebSearch",
+                "read_only",
+                lambda ws, ext: {"query": "python"},
+                "ask",
+            ),
+            (
+                PermissionMode.full_auto,
+                "WebSearch",
+                "read_only",
+                lambda ws, ext: {"query": "python"},
                 "allow",
             ),
         ],
@@ -1022,4 +1081,102 @@ class TestDeclarativeRules:
 
         asyncio.run(_run())
         assert bash.calls == []
+        assert tracker.outcome() == ("permission_denied", EXIT_PERMISSION_DENIED)
+
+
+class TestExternalNetworkPermissions:
+    def test_web_fetch_domain_scoped_session_grant_and_invalid_url(self, tmp_path: Path) -> None:
+        tool = _RecordingTool("WebFetch", "read_only")
+        policy = PermissionPolicy(mode=PermissionMode.ask)
+        ctx = ToolContext(workspace_root=tmp_path)
+
+        ev = policy.evaluate(tool, {"url": "https://example.com/a"}, ctx)
+        assert ev.action == "ask"
+        assert ev.is_external is True
+        assert ev.allow_session_allowed is True
+        assert ev.session_scope == "WebFetch:host:example.com"
+        assert "example.com/a" in ev.reason
+
+        assert policy.record_session_grant(ev.session_scope) is True
+        same_host = policy.evaluate(tool, {"url": "https://example.com/b"}, ctx)
+        assert same_host.action == "allow"
+
+        other_host = policy.evaluate(tool, {"url": "https://other.example/x"}, ctx)
+        assert other_host.action == "ask"
+        assert other_host.session_scope == "WebFetch:host:other.example"
+
+        bad_url = policy.evaluate(tool, {"url": "file:///etc/passwd"}, ctx)
+        assert bad_url.action == "ask"
+        assert bad_url.allow_session_allowed is False
+        assert bad_url.session_scope is None
+
+        trailing_dot = policy.evaluate(tool, {"url": "https://example.com./c"}, ctx)
+        assert trailing_dot.session_scope == "WebFetch:host:example.com"
+        assert trailing_dot.action == "allow"
+
+        cred_url = policy.evaluate(tool, {"url": "https://user:pass@example.com/"}, ctx)
+        assert cred_url.action == "ask"
+        assert cred_url.allow_session_allowed is False
+        assert cred_url.session_scope is None
+
+    def test_web_search_session_scope_and_reason(self, tmp_path: Path) -> None:
+        tool = _RecordingTool("WebSearch", "read_only")
+        policy = PermissionPolicy(mode=PermissionMode.ask)
+        ctx = ToolContext(workspace_root=tmp_path)
+
+        ev = policy.evaluate(tool, {"query": "ruff rules"}, ctx)
+        assert ev.action == "ask"
+        assert ev.is_external is True
+        assert ev.session_scope == "WebSearch"
+        assert "external web search provider" in ev.reason
+
+        assert policy.record_session_grant(ev.session_scope) is True
+        assert policy.evaluate(tool, {"query": "pytest"}, ctx).action == "allow"
+
+    @pytest.mark.parametrize(
+        ("tool_name", "args"),
+        [
+            ("WebFetch", {"url": "https://example.com"}),
+            ("WebSearch", {"query": "python docs"}),
+        ],
+    )
+    def test_headless_fails_closed_for_network_tools(
+        self,
+        tmp_path: Path,
+        tool_name: str,
+        args: dict[str, str],
+    ) -> None:
+        tool = _RecordingTool(tool_name, "read_only")
+        registry = ToolRegistry([tool])
+        policy = PermissionPolicy(mode=PermissionMode.ask)
+        client = _FakeAsyncClient(
+            [
+                _tool_stream("c1", tool_name, args),
+                _text_stream("Denied."),
+            ]
+        )
+        config = Config(
+            provider="openai",
+            model="m",
+            base_url="https://example.com",
+            api_key_env=None,
+            requires_api_key=False,
+            request_timeout_seconds=30,
+        )
+        loop = AgentLoop(
+            config=config,
+            registry=registry,
+            ctx=ToolContext(workspace_root=tmp_path),
+            client=client,
+            permission_policy=policy,
+        )
+        tracker = HeadlessEventTracker()
+
+        async def _run() -> None:
+            session = Session(workspace_root=str(tmp_path))
+            async for event in loop.run(session):
+                tracker.handle(event)
+
+        asyncio.run(_run())
+        assert tool.calls == []
         assert tracker.outcome() == ("permission_denied", EXIT_PERMISSION_DENIED)

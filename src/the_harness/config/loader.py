@@ -23,6 +23,7 @@ from the_harness.config.models import (
     ModelSpec,
     PermissionRules,
     ProviderProfile,
+    WebSearchConfig,
 )
 from the_harness.config.toml_loader import (
     merge_providers,
@@ -32,6 +33,11 @@ from the_harness.config.toml_loader import (
     read_toml,
     reject_embedded_secrets,
     reject_models_table,
+)
+from the_harness.config.web_search_loader import (
+    apply_web_search_env_overrides,
+    merge_web_search_config,
+    validate_web_search_config,
 )
 
 if TYPE_CHECKING:
@@ -48,6 +54,7 @@ class _ConfigState:
     model_catalog_ttl_seconds: int
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
     lsp: LSPConfig = field(default_factory=LSPConfig)
+    web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
 
 
 def load_config(  # noqa: PLR0913
@@ -83,6 +90,7 @@ def load_config(  # noqa: PLR0913
         DEFAULT_CATALOG_TTL_SECONDS,
         PermissionRules(),
         LSPConfig(),
+        WebSearchConfig(),
     )
 
     for path in paths:
@@ -139,6 +147,7 @@ def _apply_toml_layer(
         ),
         permission_rules=state.permission_rules.merged_with(parse_permission_rules(data, path)),
         lsp=merge_lsp_config(state.lsp, data, path),
+        web_search=merge_web_search_config(state.web_search, data, path),
     )
 
 
@@ -161,6 +170,7 @@ def _apply_env_overrides(
         env, "HARNESS_MODEL_CATALOG_TTL_SECONDS", state.model_catalog_ttl_seconds
     )
     lsp = _apply_lsp_env_overrides(env, state.lsp)
+    web_search = apply_web_search_env_overrides(env, state.web_search)
     return _ConfigState(
         provider=provider,
         model=model,
@@ -170,6 +180,7 @@ def _apply_env_overrides(
         model_catalog_ttl_seconds=catalog_ttl,
         permission_rules=state.permission_rules,
         lsp=lsp,
+        web_search=web_search,
     )
 
 
@@ -236,6 +247,7 @@ def _apply_cli_overrides(
         model_catalog_ttl_seconds=catalog_ttl,
         permission_rules=state.permission_rules,
         lsp=state.lsp,
+        web_search=state.web_search,
     )
 
 
@@ -267,6 +279,7 @@ def _build_config(
     if state.provider not in providers:
         available = ", ".join(sorted(providers))
         raise ConfigError(f"Unknown provider '{state.provider}'. Available providers: {available}")
+    validate_web_search_config(state.web_search)
     profile = providers[state.provider]
     return Config(
         provider=state.provider,
@@ -282,4 +295,5 @@ def _build_config(
         enabled_providers=enabled_providers,
         permission_rules=state.permission_rules,
         lsp=state.lsp,
+        web_search=state.web_search,
     )

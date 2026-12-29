@@ -5,6 +5,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from the_harness.lsp import LSPManager, LSPServerSpec
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
 from the_harness.tools.lsp import LSPTool
@@ -25,13 +26,17 @@ class _EchoTool:
 
 
 class _FakeLSPClient:
-    extension_to_language: ClassVar[dict[str, str]] = {".py": "python"}
-
     def __init__(self) -> None:
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.notifications_sent: list[tuple[str, dict[str, Any]]] = []
 
-    def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    @property
+    def is_alive(self) -> bool:
+        return True
+
+    def request(
+        self, method: str, params: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
         self.requests.append((method, params))
         return {
             "uri": params["textDocument"]["uri"],
@@ -40,6 +45,15 @@ class _FakeLSPClient:
 
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self.notifications_sent.append((method, params))
+
+    def drain_notifications(self) -> list[dict[str, Any]]:
+        return []
+
+    def wait_for_notifications(self, timeout: float) -> bool:
+        return False
+
+    def close(self) -> None:
+        pass
 
 
 class TestToolRegistry:
@@ -242,7 +256,11 @@ class TestToolRegistry:
         target.write_text("x = 1\n", encoding="utf-8")
 
         client = _FakeLSPClient()
-        lsp_tool = LSPTool(client, workspace_root=workspace)  # type: ignore[arg-type]
+        spec = LSPServerSpec(
+            name="python", commands=(("fake",),), extension_to_language={".py": "python"}
+        )
+        manager = LSPManager(workspace, servers={"python": spec}, client_factory=lambda *_: client)
+        lsp_tool = LSPTool(manager, workspace_root=workspace)
         result = lsp_tool.goto_definition("mod.py", 1, 1)
         assert result == "mod.py:1:1"
         assert client.requests[0][1]["textDocument"]["uri"] == target.as_uri()

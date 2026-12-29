@@ -21,12 +21,11 @@ if TYPE_CHECKING:
 class TestImportSideEffects:
     def test_importing_app_and_config_has_no_side_effects(self) -> None:
         code = (
-            "import sys\n"
+            "import subprocess\n"
             "import dotenv\n"
-            "from the_harness.lsp.lsp_client import LSPClient\n"
             "def boom(*args, **kwargs): raise AssertionError('unexpected side effect')\n"
             "dotenv.load_dotenv = boom\n"
-            "LSPClient.from_environment = staticmethod(boom)\n"
+            "subprocess.Popen = boom\n"
             "import the_harness.config\n"
             "import the_harness.app as app\n"
             "assert not hasattr(app, 'API_KEY')\n"
@@ -548,3 +547,74 @@ class TestPermissionRules:
 
     def test_permission_rules_exported_from_config_package(self) -> None:
         assert PermissionRules is ModelPermissionRules
+
+
+class TestLSPConfig:
+    def test_layered_lsp_config_preserves_user_scalars_when_project_adds_server(
+        self, tmp_path: Path
+    ) -> None:
+        user_cfg = tmp_path / "user.toml"
+        user_cfg.write_text(
+            "[lsp]\nenabled = false\nrequest_timeout_seconds = 30\n"
+            "diagnostics_wait_seconds = 2.5\n"
+            '[lsp.servers.python]\ncommand = ["pyright-langserver", "--stdio"]\n',
+            encoding="utf-8",
+        )
+        proj_cfg = tmp_path / "project.toml"
+        proj_cfg.write_text(
+            '[lsp.servers.zig]\ncommand = ["zls"]\nextensions = [".zig"]\nlanguage_id = "zig"\n',
+            encoding="utf-8",
+        )
+        config = load_config(
+            cwd=tmp_path,
+            user_config_path=user_cfg,
+            project_config_path=proj_cfg,
+            env={},
+        )
+        assert config.lsp.enabled is False
+        assert config.lsp.request_timeout_seconds == 30.0
+        assert config.lsp.diagnostics_wait_seconds == 2.5
+        assert config.lsp.servers["python"].command == ("pyright-langserver", "--stdio")
+        assert config.lsp.servers["zig"].command == ("zls",)
+        assert config.lsp.servers["zig"].extensions == (".zig",)
+        assert config.lsp.servers["zig"].language_id == "zig"
+
+    def test_harness_lsp_enabled_env_override(self, tmp_path: Path) -> None:
+        user_cfg = tmp_path / "user.toml"
+        user_cfg.write_text("[lsp]\nenabled = true\n", encoding="utf-8")
+        config = load_config(
+            cwd=tmp_path,
+            user_config_path=user_cfg,
+            project_config_path=tmp_path / "missing.toml",
+            env={"HARNESS_LSP_ENABLED": "false"},
+        )
+        assert config.lsp.enabled is False
+
+        with pytest.raises(ConfigError, match="HARNESS_LSP_ENABLED"):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=user_cfg,
+                project_config_path=tmp_path / "missing.toml",
+                env={"HARNESS_LSP_ENABLED": "maybe"},
+            )
+
+    @pytest.mark.parametrize(
+        ("toml", "match"),
+        [
+            ("[lsp]\nbogus = true\n", "Unknown key"),
+            ("[lsp]\nrequest_timeout_seconds = 0\n", "positive"),
+            ("[lsp]\ndiagnostics_wait_seconds = -1\n", "non-negative"),
+            ('[lsp.servers.py]\nextensions = ["py"]\n', "must start with '.'"),
+            ("[lsp.servers.py]\ncommand = []\n", "non-empty list"),
+        ],
+    )
+    def test_invalid_lsp_config_rejected(self, tmp_path: Path, toml: str, match: str) -> None:
+        cfg = tmp_path / "bad.toml"
+        cfg.write_text(toml, encoding="utf-8")
+        with pytest.raises(ConfigError, match=match):
+            load_config(
+                cwd=tmp_path,
+                user_config_path=tmp_path / "missing.toml",
+                project_config_path=cfg,
+                env={},
+            )

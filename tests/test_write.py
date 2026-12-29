@@ -1,9 +1,10 @@
 import asyncio
 import stat
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 from unittest.mock import patch
 
+from the_harness.lsp import LSPManager, LSPServerSpec
 from the_harness.tools.lsp import LSPTool
 from the_harness.tools.protocol import ToolContext
 from the_harness.tools.read import ReadTool
@@ -11,13 +12,27 @@ from the_harness.tools.write import WriteTool
 
 
 class _FakeLSPClient:
-    extension_to_language: ClassVar[dict[str, str]] = {".py": "python"}
-
     def __init__(self) -> None:
         self.notifications_sent: list[tuple[str, dict[str, Any]]] = []
 
+    @property
+    def is_alive(self) -> bool:
+        return True
+
+    def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+        return None
+
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self.notifications_sent.append((method, params))
+
+    def drain_notifications(self) -> list[dict[str, Any]]:
+        return []
+
+    def wait_for_notifications(self, timeout: float) -> bool:
+        return False
+
+    def close(self) -> None:
+        pass
 
 
 class TestWriteTool:
@@ -132,7 +147,11 @@ class TestWriteTool:
 
     def test_lsp_notified_only_on_success(self, tmp_path: Path) -> None:
         client = _FakeLSPClient()
-        lsp_tool = LSPTool(client, workspace_root=tmp_path)  # type: ignore[arg-type]
+        spec = LSPServerSpec(
+            name="python", commands=(("fake",),), extension_to_language={".py": "python"}
+        )
+        manager = LSPManager(tmp_path, servers={"python": spec}, client_factory=lambda *_: client)
+        lsp_tool = LSPTool(manager, workspace_root=tmp_path)
         ctx = ToolContext(workspace_root=tmp_path, lsp_tool=lsp_tool)
 
         target = tmp_path / "mod.py"
@@ -156,6 +175,7 @@ class TestWriteTool:
         assert [method for method, _ in client.notifications_sent] == [
             "textDocument/didOpen",
             "textDocument/didChange",
+            "textDocument/didSave",
         ]
         assert client.notifications_sent[0][1]["textDocument"]["text"] == "a = 1\n"
         assert client.notifications_sent[1][1]["contentChanges"] == [{"text": "a = 2\n"}]

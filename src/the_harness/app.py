@@ -111,6 +111,8 @@ def the_loop(  # noqa: PLR0913
     except KeyboardInterrupt:
         tracker.mark_interrupted()
         result = tracker.content
+    finally:
+        harness.close()
 
     session = completed_session[0] if completed_session else None
     if output_format == "json":
@@ -160,19 +162,24 @@ def run_tui(  # noqa: PLR0913
         lsp_tool=lsp_tool_override,
         session_store=session_store,
     )
-    resolved_session = session
-    if resolved_session is None:
-        if bool(getattr(args, "continue_session", False)):
-            resolved_session = _load_latest_session(harness)
-        elif bool(getattr(args, "resume", False)):
-            resolved_session = _pick_session_to_resume(harness)
-            if resolved_session is None:
-                return
-    if config is None and isinstance(resolved_config, Config):
-        start_background_catalog_refresh(resolved_config, on_refresh=harness.update_catalog_models)
-    tui_app = HarnessTuiApp(harness, session=resolved_session)
-    with suppress_stderr_logging():
-        tui_app.run()
+    try:
+        resolved_session = session
+        if resolved_session is None:
+            if bool(getattr(args, "continue_session", False)):
+                resolved_session = _load_latest_session(harness)
+            elif bool(getattr(args, "resume", False)):
+                resolved_session = _pick_session_to_resume(harness)
+                if resolved_session is None:
+                    return
+        if config is None and isinstance(resolved_config, Config):
+            start_background_catalog_refresh(
+                resolved_config, on_refresh=harness.update_catalog_models
+            )
+        tui_app = HarnessTuiApp(harness, session=resolved_session)
+        with suppress_stderr_logging():
+            tui_app.run()
+    finally:
+        harness.close()
 
 
 def run_agent(  # noqa: PLR0913
@@ -201,7 +208,10 @@ def run_agent(  # noqa: PLR0913
         else session_from_raw_messages(messages, harness.workspace_root)
     )
     renderer = CliEventRenderer(stream_text=True)
-    result = harness.run_sync(session, on_event=renderer.handle)
+    try:
+        result = harness.run_sync(session, on_event=renderer.handle)
+    finally:
+        harness.close()
     renderer.finish(session)
     return result
 

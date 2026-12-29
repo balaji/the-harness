@@ -162,7 +162,7 @@ class AgentLoop:
         detector: DoomLoopDetector,
     ) -> AsyncIterator[AgentEvent]:
         yield TurnStart(turn=turn)
-        _attach_new_diagnostics(session, self._ctx.lsp_tool)
+        await _attach_new_diagnostics(session, self._ctx.lsp_tool)
         async with aclosing(
             self._auto_compactor.maybe_compact(turn, session, tools_catalog)
         ) as compaction_events:
@@ -452,13 +452,17 @@ def _is_stream_options_rejection(exc: APIError) -> bool:
     return "stream_options" in message or "include_usage" in message
 
 
-def _attach_new_diagnostics(session: Session, active_lsp: LSPTool | None) -> None:
+async def _attach_new_diagnostics(session: Session, active_lsp: LSPTool | None) -> None:
     if active_lsp is None:
         return
     latest_tool_message = next((m for m in reversed(session.messages) if m.role == "tool"), None)
     if latest_tool_message is None:
         return
-    diagnostics = active_lsp.poll_diagnostics()
+    try:
+        diagnostics = await asyncio.to_thread(active_lsp.poll_diagnostics)
+    except (OSError, RuntimeError) as exc:
+        logger.warning("Failed polling LSP diagnostics: %s", exc)
+        return
     if not diagnostics:
         return
     if isinstance(latest_tool_message.content, str):

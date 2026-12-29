@@ -75,21 +75,39 @@ async def _stream_tool_call(call_id: str, name: str, arguments: str):
 
 class TestHarness:
     def test_lsp_initialization_is_isolated_per_instance(self) -> None:
-        first = Harness(workspace_root=Path.cwd())
-        second = Harness(workspace_root=Path.cwd())
-        fake_lsp = object()
+        first = Harness(workspace_root=Path.cwd(), config=_config())
+        second = Harness(workspace_root=Path.cwd(), config=_config())
+        fake_first = SimpleNamespace(close=lambda: None)
+        fake_second = SimpleNamespace(close=lambda: None)
 
         with (
-            patch.object(
-                harness_module.LSPClient, "from_environment", return_value=SimpleNamespace()
-            ) as from_env,
+            patch.object(harness_module, "LSPManager", return_value=SimpleNamespace()) as mgr,
+            patch.object(harness_module, "LSPTool", side_effect=[fake_first, fake_second]),
+        ):
+            assert first._get_lsp_tool() is fake_first
+            assert first._get_lsp_tool() is fake_first
+            assert mgr.call_count == 1
+            assert second._get_lsp_tool() is fake_second
+            assert mgr.call_count == 2
+
+    def test_lsp_disabled_via_config_returns_none_and_close_resets(self) -> None:
+        base = _config()
+        disabled = replace(base, lsp=replace(base.lsp, enabled=False))
+        harness = Harness(workspace_root=Path.cwd(), config=disabled)
+        assert harness._get_lsp_tool() is None
+
+        closed: list[bool] = []
+        fake_lsp = SimpleNamespace(close=lambda: closed.append(True))
+        enabled_harness = Harness(workspace_root=Path.cwd(), config=base)
+        with (
+            patch.object(harness_module, "LSPManager", return_value=SimpleNamespace()),
             patch.object(harness_module, "LSPTool", return_value=fake_lsp),
         ):
-            assert first._get_lsp_tool() is fake_lsp
-            assert first._get_lsp_tool() is fake_lsp
-            assert from_env.call_count == 1
-            assert second._get_lsp_tool() is fake_lsp
-            assert from_env.call_count == 2
+            assert enabled_harness._get_lsp_tool() is fake_lsp
+        enabled_harness.close()
+        assert closed == [True]
+        assert enabled_harness._lsp_tool is None
+        assert not enabled_harness._lsp_initialized
 
     def test_run_prompt_emits_events_and_calls_on_complete(self, tmp_path: Path) -> None:
         client = SimpleNamespace(

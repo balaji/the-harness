@@ -25,7 +25,7 @@ flowchart TD
     session["session (Session model, projection, JSONL store)"]
     skills["skills (SKILL.md loader, fork resolution)"]
     config["config (layered TOML, profiles, switching)"]
-    lsp["lsp (LSPClient HTTP adapter)"]
+    lsp["lsp (stdio JSON-RPC 2.0 LSPManager)"]
     utils["utils (domain-agnostic helpers)"]
 
     root --> tui
@@ -68,8 +68,8 @@ flowchart TD
 | Package | Responsibility | Allowed `the_harness.*` Imports |
 | :--- | :--- | :--- |
 | `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `search.py`, `shell.py`, `text.py`). | None |
-| `config/` | Layered TOML config, provider/model registries, env-only key lookup, model switching. | None |
-| `lsp/` | HTTP LSP client adapter (`CODECRAFTERS_LSP_URL`). | None |
+| `config/` | Layered TOML config, provider/model registries, `[lsp]` overrides, env-only key lookup, model switching. | None |
+| `lsp/` | Stdio JSON-RPC 2.0 transport, built-in/custom server specs, lazy multi-language `LSPManager`. | None |
 | `session/` | Canonical `Session`/`Message`/`TokenUsage` models, OpenAI projection, crash-safe JSONL store & index. | `utils/` |
 | `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `skills/`, `utils/` |

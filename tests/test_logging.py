@@ -279,14 +279,12 @@ class TestOperationalLoggingAndCliInvariants:
         harness = harness_module.Harness()
         with (
             caplog.at_level(logging.INFO, logger=harness_module.__name__),
-            patch.object(
-                harness_module.LSPClient, "from_environment", return_value=SimpleNamespace()
-            ),
+            patch.object(harness_module, "LSPManager", return_value=SimpleNamespace()),
             patch.object(harness_module, "LSPTool", return_value=object()),
         ):
             assert harness._get_lsp_tool() is not None
         assert any(
-            r.levelno == logging.INFO and r.getMessage() == "LSP client connected"
+            r.levelno == logging.INFO and "LSP manager initialized" in r.getMessage()
             for r in caplog.records
         )
 
@@ -294,13 +292,12 @@ class TestOperationalLoggingAndCliInvariants:
         harness = harness_module.Harness()
         with (
             caplog.at_level(logging.INFO, logger=harness_module.__name__),
-            patch.object(
-                harness_module.LSPClient, "from_environment", side_effect=RuntimeError("boom")
-            ),
+            patch.object(harness_module, "LSPManager", side_effect=RuntimeError("boom")),
         ):
             assert harness._get_lsp_tool() is None
         assert any(
-            r.levelno == logging.WARNING and "Error initializing LSP client: boom" in r.getMessage()
+            r.levelno == logging.WARNING
+            and "Error initializing LSP manager: boom" in r.getMessage()
             for r in caplog.records
         )
 

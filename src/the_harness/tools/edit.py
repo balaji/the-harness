@@ -97,7 +97,7 @@ class EditTool:
         if new_snapshot is not None:
             ctx.file_snapshots[target] = new_snapshot
         if changed and ctx.lsp_tool is not None:
-            ctx.lsp_tool.notify_document_change(str(target))
+            await asyncio.to_thread(ctx.lsp_tool.notify_document_change, str(target))
         return result
 
     def _apply_edit(self, request: _EditRequest) -> tuple[str, bool, FileSnapshot | None]:

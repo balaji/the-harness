@@ -1,11 +1,12 @@
 import argparse
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 from the_harness import app
 from the_harness import harness as harness_module
 from the_harness.config import load_config
+from the_harness.lsp import LSPManager, LSPServerSpec
 from the_harness.tools.lsp import LSPTool
 
 if TYPE_CHECKING:
@@ -15,22 +16,34 @@ if TYPE_CHECKING:
 
 
 class FakeLSPClient:
-    """In-memory fake LSP client returning queued notification batches."""
+    """In-memory fake stdio LSP client returning queued notification batches."""
 
-    def __init__(self, responses: list[dict]):
-        self._responses = list(responses)
-        self.calls: list[tuple[int, int]] = []
-        self.notifications_sent: list[tuple[str, dict]] = []
-        self.extension_to_language = {".py": "python"}
+    def __init__(self, batches: list[list[dict[str, Any]]]):
+        self._batches = list(batches)
+        self.drain_calls = 0
+        self.notifications_sent: list[tuple[str, dict[str, Any]]] = []
 
-    def notifications(self, after: int = 0, timeout_ms: int = 0) -> dict:
-        self.calls.append((after, timeout_ms))
-        if self._responses:
-            return self._responses.pop(0)
-        return {"cursor": after, "notifications": []}
+    @property
+    def is_alive(self) -> bool:
+        return True
 
-    def notify(self, method: str, params: dict) -> None:
+    def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+        return None
+
+    def notify(self, method: str, params: dict[str, Any]) -> None:
         self.notifications_sent.append((method, params))
+
+    def drain_notifications(self) -> list[dict[str, Any]]:
+        self.drain_calls += 1
+        if self._batches:
+            return self._batches.pop(0)
+        return []
+
+    def wait_for_notifications(self, timeout: float) -> bool:
+        return bool(self._batches)
+
+    def close(self) -> None:
+        pass
 
 
 def _publish(uri: str, diagnostics: list[dict], version: int | None = None) -> dict:
@@ -51,30 +64,46 @@ def _diag(line: int, character: int, message: str, severity: int = 1) -> dict:
     }
 
 
+def _make_lsp_tool(tmp_path: Path, client: FakeLSPClient, *, wait: float = 0.0) -> LSPTool:
+    spec = LSPServerSpec(
+        name="python",
+        commands=(("fake",),),
+        extension_to_language={".py": "python"},
+    )
+    manager = LSPManager(
+        tmp_path,
+        servers={"python": spec},
+        diagnostics_wait_seconds=wait,
+        client_factory=lambda *_: client,
+    )
+    # Prime the fake client so drain_diagnostics sees it even before a request.
+    manager._clients["python"] = client
+    return LSPTool(manager, workspace_root=tmp_path)
+
+
 class TestPollDiagnostics:
-    def test_cursor_advances_and_ignores_other_methods(
+    def test_ignores_other_methods_and_formats_severity(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path)
         target = tmp_path / "checkout.py"
+        target.write_text("x = 1\n", encoding="utf-8")
         client = FakeLSPClient(
             [
-                {
-                    "cursor": 4,
-                    "notifications": [
-                        {"method": "window/logMessage", "params": {"message": "ignored"}},
-                        _publish(
-                            target.as_uri(),
-                            [_diag(4, 11, "Type Price is not assignable to return type int")],
-                            version=1,
-                        ),
-                    ],
-                },
-                {"cursor": 4, "notifications": []},
+                [
+                    {"method": "window/logMessage", "params": {"message": "ignored"}},
+                    _publish(
+                        target.resolve().as_uri(),
+                        [_diag(4, 11, "Type Price is not assignable to return type int")],
+                        version=1,
+                    ),
+                ],
+                [],
             ]
         )
-        tool = LSPTool(client)
-        tool.opened[target.as_uri()] = 1
+        tool = _make_lsp_tool(tmp_path, client)
+        tool.notify_document_change(str(target))
+        assert tool.opened[target.resolve().as_uri()] == 1
 
         first = tool.poll_diagnostics()
         second = tool.poll_diagnostics()
@@ -82,40 +111,47 @@ class TestPollDiagnostics:
         assert first == (
             "<new-diagnostics>The following new diagnostic issues were detected:\n\n"
             "checkout.py:\n"
-            "  [Line 5:12] Type Price is not assignable to return type int</new-diagnostics>"
+            "  [Line 5:12] [Error] Type Price is not assignable to return type int"
+            "</new-diagnostics>"
         )
         assert second == ""
-        assert client.calls == [(0, 0), (4, 0)]
+        assert client.drain_calls == 2
 
     def test_version_filtering_and_missing_version(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(tmp_path)
         opened_file = tmp_path / "a.py"
+        opened_file.write_text("v1\n", encoding="utf-8")
         no_version_file = tmp_path / "b.py"
         unopened_file = tmp_path / "c.py"
         client = FakeLSPClient(
             [
-                {
-                    "cursor": 3,
-                    "notifications": [
-                        _publish(opened_file.as_uri(), [_diag(0, 0, "stale error")], version=1),
-                        _publish(no_version_file.as_uri(), [_diag(1, 2, "unversioned error")]),
-                        _publish(
-                            unopened_file.as_uri(), [_diag(2, 3, "other file error")], version=5
-                        ),
-                    ],
-                }
+                [
+                    _publish(
+                        opened_file.resolve().as_uri(), [_diag(0, 0, "stale error")], version=1
+                    ),
+                    _publish(
+                        no_version_file.resolve().as_uri(), [_diag(1, 2, "unversioned error")]
+                    ),
+                    _publish(
+                        unopened_file.resolve().as_uri(),
+                        [_diag(2, 3, "other file error")],
+                        version=5,
+                    ),
+                ]
             ]
         )
-        tool = LSPTool(client)
-        tool.opened[opened_file.as_uri()] = 2
+        tool = _make_lsp_tool(tmp_path, client)
+        tool.notify_document_change(str(opened_file))
+        opened_file.write_text("v2\n", encoding="utf-8")
+        tool.notify_document_change(str(opened_file))
 
         result = tool.poll_diagnostics()
 
         assert "stale error" not in result
-        assert "b.py:\n  [Line 2:3] unversioned error" in result
-        assert "c.py:\n  [Line 3:4] other file error" in result
+        assert "b.py:\n  [Line 2:3] [Error] unversioned error" in result
+        assert "c.py:\n  [Line 3:4] [Error] other file error" in result
 
     def test_latest_report_for_same_uri_wins_including_clear(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -124,20 +160,17 @@ class TestPollDiagnostics:
         target = tmp_path / "app.py"
         client = FakeLSPClient(
             [
-                {
-                    "cursor": 2,
-                    "notifications": [
-                        _publish(target.as_uri(), [_diag(0, 0, "old error")]),
-                        _publish(target.as_uri(), []),
-                    ],
-                }
+                [
+                    _publish(target.resolve().as_uri(), [_diag(0, 0, "old error")]),
+                    _publish(target.resolve().as_uri(), []),
+                ]
             ]
         )
-        tool = LSPTool(client)
+        tool = _make_lsp_tool(tmp_path, client)
 
         assert tool.poll_diagnostics() == ""
 
-    def test_none_client_returns_empty(self) -> None:
+    def test_none_manager_returns_empty(self) -> None:
         tool = LSPTool(None)
         assert tool.poll_diagnostics() == ""
 
@@ -151,7 +184,7 @@ class TestPollDiagnostics:
         txt_file.write_text("hello\n", encoding="utf-8")
 
         client = FakeLSPClient([])
-        tool = LSPTool(client)
+        tool = _make_lsp_tool(tmp_path, client)
 
         tool.notify_document_change(str(py_file))
         tool.notify_document_change(str(txt_file))
@@ -161,6 +194,7 @@ class TestPollDiagnostics:
         assert [m for m, _ in client.notifications_sent] == [
             "textDocument/didOpen",
             "textDocument/didChange",
+            "textDocument/didSave",
         ]
         assert client.notifications_sent[0][1]["textDocument"]["version"] == 1
         assert client.notifications_sent[0][1]["textDocument"]["text"] == "x = 1\n"
@@ -178,19 +212,16 @@ class TestDiagnosticsInAgentLoop:
 
         fake_client = FakeLSPClient(
             [
-                {
-                    "cursor": 1,
-                    "notifications": [
-                        _publish(
-                            other_file.as_uri(),
-                            [_diag(4, 11, "Type Price is not assignable to return type int")],
-                            version=1,
-                        )
-                    ],
-                }
+                [
+                    _publish(
+                        other_file.resolve().as_uri(),
+                        [_diag(4, 11, "Type Price is not assignable to return type int")],
+                        version=1,
+                    )
+                ]
             ]
         )
-        fake_lsp = LSPTool(fake_client)
+        fake_lsp = _make_lsp_tool(tmp_path, fake_client)
         monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
         config = load_config(env={"OPENROUTER_API_KEY": "test-key"})
 
@@ -250,19 +281,16 @@ class TestDiagnosticsInAgentLoop:
             )
 
         assert result == "fixed"
-        # Turn 1 had no tool message, so diagnostics must not have been polled yet.
-        assert len(fake_client.calls) == 2
-        assert fake_client.calls == [(0, 0), (1, 0)]
+        assert fake_client.drain_calls == 2
 
-        # Turn 2 sees Write's original success message plus the diagnostics for pricing.py.
         turn2_tool_msg = captured_messages[1][-1]["content"]
         assert "Created checkout.py (5 characters, 1 line)" in turn2_tool_msg
         assert (
             "<new-diagnostics>The following new diagnostic issues were detected:\n\n"
             "pricing.py:\n"
-            "  [Line 5:12] Type Price is not assignable to return type int</new-diagnostics>"
+            "  [Line 5:12] [Error] Type Price is not assignable to return type int"
+            "</new-diagnostics>"
         ) in turn2_tool_msg
 
-        # Turn 3 has no new diagnostics, so Read's tool result is untouched.
         turn3_tool_msg = captured_messages[2][-1]["content"]
         assert turn3_tool_msg == "1\tx = 1"

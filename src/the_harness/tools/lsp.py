@@ -1,27 +1,45 @@
-import os
+from __future__ import annotations
+
+import asyncio
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
-from urllib.parse import unquote, urlparse
 
+from the_harness.lsp import LSPError, LSPManager, LSPUnavailableError
+from the_harness.tools._lsp_format import (
+    format_diagnostics,
+    format_document_symbols,
+    format_hover,
+    format_locations,
+)
+from the_harness.utils.files import display_path, resolve_tool_path
 from the_harness.utils.text import require_str
 
 if TYPE_CHECKING:
-    from the_harness.lsp.lsp_client import LSPClient
     from the_harness.tools.protocol import RiskTier, ToolContext
+
+logger = logging.getLogger(__name__)
+_POSITION_OPERATIONS: frozenset[str] = frozenset({"goToDefinition", "findReferences", "hover"})
+_UNAVAILABLE_MESSAGE = "LSP is disabled or unavailable in this session."
 
 
 class LSPDispatchTool:
-    """Tool adapter exposing LSP navigation operations through ``ToolRegistry``."""
+    """Tool adapter exposing LSP navigation and symbol operations via ``ToolRegistry``."""
 
     name: str = "LSP"
     description: str = (
-        "Returns the file, line, and character where a symbol is defined or referenced."
+        "Query a local language server for symbol definitions, references, hover info, "
+        "or document symbols. line and character are 1-based and required for "
+        "goToDefinition, findReferences, and hover (omit them for documentSymbol)."
     )
     risk_tier: RiskTier = "read_only"
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {
-            "operation": {"type": "string", "enum": ["goToDefinition", "findReferences"]},
+            "operation": {
+                "type": "string",
+                "enum": ["goToDefinition", "findReferences", "hover", "documentSymbol"],
+            },
             "filePath": {
                 "type": "string",
                 "description": (
@@ -31,246 +49,219 @@ class LSPDispatchTool:
             "line": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "1-based line number of the symbol.",
+                "description": "1-based line number of the symbol (required for position ops).",
             },
             "character": {
                 "type": "integer",
                 "minimum": 1,
                 "description": (
                     "1-based character offset in UTF-16 code units "
-                    "(same as character count for ASCII)."
+                    "(required for position ops; same as character count for ASCII)."
                 ),
             },
         },
-        "required": ["operation", "filePath", "line", "character"],
+        "required": ["operation", "filePath"],
     }
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        """Dispatch an LSP operation using ``ctx.lsp_tool``."""
-        if not ctx.lsp_tool:
-            return ""
+        """Dispatch an LSP operation using ``ctx.lsp_tool`` on a worker thread."""
+        if ctx.lsp_tool is None:
+            return _UNAVAILABLE_MESSAGE
         operation = require_str(args, "operation")
         file_path = require_str(args, "filePath")
-        line = int(args.get("line") or 0)
-        character = int(args.get("character") or 0)
-        match operation:
-            case "goToDefinition":
-                return ctx.lsp_tool.goto_definition(file_path, line, character)
-            case "findReferences":
-                return ctx.lsp_tool.find_references(file_path, line, character)
-            case _:
-                return ""
+        if operation == "documentSymbol":
+            return await asyncio.to_thread(ctx.lsp_tool.document_symbols, file_path)
+        if operation in _POSITION_OPERATIONS:
+            line, character = _parse_position(args)
+            if line is None or character is None:
+                return (
+                    f"Error: 'line' and 'character' (1-based integers) are required for "
+                    f"'{operation}'"
+                )
+            return await asyncio.to_thread(
+                _dispatch_position_op, ctx.lsp_tool, operation, file_path, line, character
+            )
+        return f"Error: unsupported LSP operation '{operation}'"
 
 
 class LSPTool:
-    """Wrapper around ``LSPClient`` tracking open documents and diagnostics."""
+    """High-level wrapper around ``LSPManager`` providing formatted tool operations."""
 
-    def __init__(self, client: LSPClient | None, workspace_root: Path | None = None) -> None:
-        self.client = client
+    def __init__(self, manager: LSPManager | None, workspace_root: Path | None = None) -> None:
+        self.manager = manager
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
-        self.opened: dict[str, int] = {}
-        self._diagnostics_cursor = 0
 
-    def find_references(self, file_name: str, line: int, character: int) -> str:
-        """Find references to the symbol at a 1-based position.
-
-        Args:
-            file_name: Path to the file, absolute or relative to cwd.
-            line: 1-based line number.
-            character: 1-based character offset.
-
-        Returns:
-            Formatted reference locations, or a message if none were found.
-        """
-        file_path = self._file_path(file_name)
-        self._notify(file_path)
-        response = self.client.request(
-            "textDocument/references",
-            {
-                "textDocument": {"uri": file_path.as_uri()},
-                "position": {"line": line - 1, "character": character - 1},
-                "context": {"includeDeclaration": True},
-            },
-        )
-        return self._format_definition(response)
+    @property
+    def opened(self) -> dict[str, int]:
+        """Return a snapshot of currently opened document URIs and versions."""
+        if self.manager is None:
+            return {}
+        return self.manager.opened
 
     def goto_definition(self, file_name: str, line: int, character: int) -> str:
-        """Find the definition of the symbol at a 1-based position.
-
-        Args:
-            file_name: Path to the file, absolute or relative to cwd.
-            line: 1-based line number.
-            character: 1-based character offset.
-
-        Returns:
-            Formatted definition locations, or a message if none were found.
-        """
-        file_path = self._file_path(file_name)
-        self._notify(file_path)
-        response = self.client.request(
+        """Find the definition location(s) of the symbol at a 1-based position."""
+        return self._run_position_request(
+            "goToDefinition",
             "textDocument/definition",
-            {
-                "textDocument": {"uri": file_path.as_uri()},
-                "position": {"line": line - 1, "character": character - 1},
-            },
+            file_name,
+            line,
+            character,
+            extra_params={},
+            formatter=lambda res: format_locations(
+                res, self.workspace_root, empty_message="No definition found"
+            ),
         )
-        return self._format_definition(response)
+
+    def find_references(self, file_name: str, line: int, character: int) -> str:
+        """Find reference locations for the symbol at a 1-based position."""
+        return self._run_position_request(
+            "findReferences",
+            "textDocument/references",
+            file_name,
+            line,
+            character,
+            extra_params={"context": {"includeDeclaration": True}},
+            formatter=lambda res: format_locations(
+                res, self.workspace_root, empty_message="No references found"
+            ),
+        )
+
+    def hover(self, file_name: str, line: int, character: int) -> str:
+        """Fetch hover documentation/type info at a 1-based position."""
+        return self._run_position_request(
+            "hover",
+            "textDocument/hover",
+            file_name,
+            line,
+            character,
+            extra_params={},
+            formatter=format_hover,
+        )
+
+    def document_symbols(self, file_name: str) -> str:
+        """List all symbols declared in ``file_name``."""
+        if self.manager is None:
+            return _UNAVAILABLE_MESSAGE
+        target, error = self._resolve_existing_file(file_name)
+        if error is not None:
+            return error
+        assert target is not None
+        display = display_path(target, self.workspace_root)
+        try:
+            response = self.manager.request(
+                target,
+                "textDocument/documentSymbol",
+                {"textDocument": {"uri": target.as_uri()}},
+            )
+        except LSPUnavailableError as exc:
+            return _format_unavailable(exc)
+        except (LSPError, OSError) as exc:
+            logger.warning("LSP documentSymbol failed for %s: %s", display, exc)
+            return f"Error: LSP documentSymbol failed for {display}: {exc}"
+        return format_document_symbols(response)
 
     def notify_document_change(self, file_name: str) -> None:
-        """Notify the LSP server that a document was created or changed.
-
-        If the file is not yet open in the LSP session and its extension is
-        configured in ``extension_to_language``, sends ``textDocument/didOpen``
-        with the current file contents. Otherwise, sends ``textDocument/didChange``
-        with an incremented document version.
-
-        Args:
-            file_name: Path to the file, absolute or relative to cwd.
-        """
-        if not self.client:
+        """Notify the owning LSP server that ``file_name`` was created or modified."""
+        if self.manager is None:
             return
-        file_path = self._file_path(file_name)
-        if file_path.suffix not in self.client.extension_to_language:
-            return
-        uri = file_path.as_uri()
-        if uri not in self.opened:
-            self._notify(file_path)
-            return
-        version = self.opened[uri] + 1
-
-        self.client.notify(
-            "textDocument/didChange",
-            {
-                "textDocument": {"uri": uri, "version": version},
-                "contentChanges": [{"text": _read_document_text(file_path)}],
-            },
-        )
-        self.opened[uri] = version
+        target = resolve_tool_path(file_name, self.workspace_root)
+        try:
+            self.manager.notify_document_change(target)
+        except (LSPError, OSError) as exc:
+            logger.warning("LSP document change notification failed for %s: %s", target, exc)
 
     def notify_document_close(self, file_name: str) -> None:
-        """Notify the LSP server that a previously opened document was deleted or closed."""
-        if not self.client:
+        """Notify the owning LSP server that ``file_name`` was deleted or closed."""
+        if self.manager is None:
             return
-        file_path = self._file_path(file_name)
-        uri = file_path.as_uri()
-        if uri not in self.opened:
-            return
-        self.client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
-        self.opened.pop(uri, None)
+        target = resolve_tool_path(file_name, self.workspace_root)
+        try:
+            self.manager.notify_document_close(target)
+        except (LSPError, OSError) as exc:
+            logger.warning("LSP document close notification failed for %s: %s", target, exc)
 
     def poll_diagnostics(self) -> str:
-        """Read newly queued current diagnostics notifications from the LSP server.
-
-        Only ``textDocument/publishDiagnostics`` notifications are processed.
-        Notifications with a ``version`` that disagrees with the last recorded
-        version for an opened document are discarded; notifications without a
-        ``version`` (or for unopened documents) are accepted.
-
-        Returns:
-            A formatted ``<new-diagnostics>...</new-diagnostics>`` block when
-            current diagnostic issues are present, or an empty string otherwise.
-        """
-        if not self.client:
+        """Collect newly published diagnostics across active servers."""
+        if self.manager is None:
             return ""
+        diagnostics_by_uri = self.manager.drain_diagnostics()
+        return format_diagnostics(diagnostics_by_uri, self.workspace_root)
 
-        response = self.client.notifications(after=self._diagnostics_cursor)
-        self._diagnostics_cursor = response.get("cursor", self._diagnostics_cursor)
+    def close(self) -> None:
+        """Shut down all LSP servers owned by this tool wrapper."""
+        if self.manager is not None:
+            self.manager.close()
 
-        latest_by_uri: dict[str, list[dict]] = {}
-        for notification in response.get("notifications", []):
-            if notification.get("method") != "textDocument/publishDiagnostics":
-                continue
+    def _run_position_request(  # noqa: PLR0913
+        self,
+        operation: str,
+        method: str,
+        file_name: str,
+        line: int,
+        character: int,
+        *,
+        extra_params: dict[str, Any],
+        formatter: Any,
+    ) -> str:
+        if self.manager is None:
+            return _UNAVAILABLE_MESSAGE
+        target, error = self._resolve_existing_file(file_name)
+        if error is not None:
+            return error
+        assert target is not None
+        display = display_path(target, self.workspace_root)
+        params: dict[str, Any] = {
+            "textDocument": {"uri": target.as_uri()},
+            "position": {"line": line - 1, "character": character - 1},
+            **extra_params,
+        }
+        try:
+            response = self.manager.request(target, method, params)
+        except LSPUnavailableError as exc:
+            return _format_unavailable(exc)
+        except (LSPError, OSError) as exc:
+            logger.warning("LSP %s failed for %s: %s", operation, display, exc)
+            return f"Error: LSP {operation} failed for {display}: {exc}"
+        return formatter(response)
 
-            params = notification.get("params") or {}
-            uri = params.get("uri")
-            if not uri:
-                continue
-
-            version = params.get("version")
-            expected_version = self.opened.get(uri)
-            if version is not None and expected_version is not None and version != expected_version:
-                continue
-
-            latest_by_uri[uri] = params.get("diagnostics") or []
-
-        return self._format_diagnostics(latest_by_uri)
-
-    def _file_path(self, file_name: str) -> Path:
-        return (self.workspace_root / Path(file_name).expanduser()).resolve()
-
-    def _notify(self, file_path: Path) -> None:
-        lang = self.client.extension_to_language[file_path.suffix]
-        if file_path.as_uri() in self.opened:
-            return
-
-        self.client.notify(
-            "textDocument/didOpen",
-            {
-                "textDocument": {
-                    "uri": file_path.as_uri(),
-                    "languageId": lang,
-                    "version": 1,
-                    "text": _read_document_text(file_path),
-                }
-            },
-        )
-        self.opened[file_path.as_uri()] = 1
-
-    def _format_definition(self, result: dict | list | None) -> str:
-        """Convert a textDocument/definition response into model-facing text.
-
-        Handles a single Location, a list of Locations, or a list of
-        LocationLinks. Positions are converted from 0-based to 1-based.
-
-        Args:
-            result: The parsed JSON result of the definition request.
-
-        Returns:
-            One line per location, e.g. "pricing.py:1:5 (line 1, character 5)",
-            or a message when no definition was found.
-        """
-        if not result:
-            return "No definition found"
-        locations = result if isinstance(result, list) else [result]
-        out = []
-        for loc in locations:
-            # Location has uri/range; LocationLink has targetUri/targetSelectionRange
-            target_uri = loc.get("uri") or loc["targetUri"]
-            rng = loc.get("range") or loc["targetSelectionRange"]
-            path = self._uri_to_path(target_uri)
-            out.append(f"{path}:{rng['start']['line'] + 1}:{rng['start']['character'] + 1}")
-        return "\n".join(out)
-
-    def _format_diagnostics(self, diagnostics_by_uri: dict[str, list[dict]]) -> str:
-        sections: list[str] = []
-        for uri, diagnostics in diagnostics_by_uri.items():
-            if not diagnostics:
-                continue
-            path = self._uri_to_path(uri)
-            lines = [f"{path}:"]
-            for diagnostic in diagnostics:
-                start = diagnostic["range"]["start"]
-                line = start["line"] + 1
-                character = start["character"] + 1
-                message = diagnostic["message"]
-                lines.append(f"  [Line {line}:{character}] {message}")
-            sections.append("\n".join(lines))
-
-        if not sections:
-            return ""
-
-        body = "\n\n".join(sections)
-        return (
-            "<new-diagnostics>The following new diagnostic issues were detected:\n\n"
-            f"{body}</new-diagnostics>"
-        )
-
-    def _uri_to_path(self, uri: str) -> str:
-        return os.path.relpath(unquote(urlparse(uri).path), start=self.workspace_root)
+    def _resolve_existing_file(self, file_name: str) -> tuple[Path | None, str | None]:
+        target = resolve_tool_path(file_name, self.workspace_root)
+        display = display_path(target, self.workspace_root)
+        if not target.exists():
+            return None, f"Error: file not found: {display}"
+        if target.is_dir():
+            return None, f"Error: path is a directory, not a file: {display}"
+        return target, None
 
 
-def _read_document_text(file_path: Path) -> str:
-    try:
-        return file_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
+def _dispatch_position_op(
+    lsp_tool: LSPTool,
+    operation: str,
+    file_path: str,
+    line: int,
+    character: int,
+) -> str:
+    if operation == "goToDefinition":
+        return lsp_tool.goto_definition(file_path, line, character)
+    if operation == "findReferences":
+        return lsp_tool.find_references(file_path, line, character)
+    return lsp_tool.hover(file_path, line, character)
+
+
+def _parse_position(args: dict[str, Any]) -> tuple[int | None, int | None]:
+    line = args.get("line")
+    character = args.get("character")
+    if (
+        isinstance(line, bool)
+        or not isinstance(line, int)
+        or line < 1
+        or isinstance(character, bool)
+        or not isinstance(character, int)
+        or character < 1
+    ):
+        return None, None
+    return line, character
+
+
+def _format_unavailable(exc: LSPUnavailableError) -> str:
+    return f"LSP unavailable: {exc}. Use Grep or Read instead."

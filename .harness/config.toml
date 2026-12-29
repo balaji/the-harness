@@ -12,3 +12,12 @@ base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 default_model = "gemini-helium"
 api_key_env = "GEMINI_API_KEY"
 requires_api_key = true
+
+[lsp]
+enabled = true
+request_timeout_seconds = 15.0
+diagnostics_wait_seconds = 1.5
+
+[lsp.servers.python]
+enabled = true
+command = ["ty", "server"]

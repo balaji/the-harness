@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from openai import AsyncOpenAI
 
 from the_harness.config import Config, ConfigError, ModelSpec, load_config, switch_config_model
-from the_harness.lsp.lsp_client import LSPClient
+from the_harness.lsp import LSPManager, build_server_specs
 from the_harness.prompt import (
     build_system_prompt,
     format_skills_section,
@@ -109,6 +109,7 @@ class Harness:
         self._explicit_workspace_root = workspace_root
         self._lsp_tool = lsp_tool
         self._lsp_initialized = lsp_tool is not None
+        self._owns_lsp_tool = lsp_tool is None
         self._client = client
         self._client_factory = client_factory
         self._reasoning_effort = reasoning_effort
@@ -151,6 +152,13 @@ class Harness:
         """Clear file checkpoints and cached read snapshots (e.g. on ``/clear``)."""
         self._checkpoint_store.clear()
         self._file_snapshots.clear()
+
+    def close(self) -> None:
+        """Shut down harness-owned resources such as stdio LSP server subprocesses."""
+        if self._owns_lsp_tool and self._lsp_tool is not None:
+            self._lsp_tool.close()
+            self._lsp_tool = None
+            self._lsp_initialized = False
 
     @property
     def reasoning_effort(self) -> ReasoningEffort:
@@ -514,12 +522,23 @@ class Harness:
             return self._lsp_tool
         self._lsp_initialized = True
         try:
-            lsp_client = LSPClient.from_environment()
-            if lsp_client is not None:
-                self._lsp_tool = LSPTool(lsp_client, workspace_root=self.workspace_root)
-                logger.info("LSP client connected")
+            config = self._resolve_config()
+            if not config.lsp.enabled:
+                return None
+            overrides = {
+                name: override.to_mapping() for name, override in config.lsp.servers.items()
+            }
+            specs = build_server_specs(overrides)
+            manager = LSPManager(
+                self.workspace_root,
+                servers=specs,
+                request_timeout=config.lsp.request_timeout_seconds,
+                diagnostics_wait_seconds=config.lsp.diagnostics_wait_seconds,
+            )
+            self._lsp_tool = LSPTool(manager, workspace_root=self.workspace_root)
+            logger.info("LSP manager initialized for %s", self.workspace_root)
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
-            logger.warning("Error initializing LSP client: %s", exc)
+            logger.warning("Error initializing LSP manager: %s", exc)
         return self._lsp_tool
 
     def _load_skills(self) -> dict[str, Skill]:

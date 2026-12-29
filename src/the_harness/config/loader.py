@@ -15,9 +15,11 @@ from the_harness.config.defaults import (
     PROJECT_CONFIG_RELATIVE_PATH,
     USER_CONFIG_PATH,
 )
+from the_harness.config.lsp_loader import merge_lsp_config
 from the_harness.config.models import (
     Config,
     ConfigError,
+    LSPConfig,
     ModelSpec,
     PermissionRules,
     ProviderProfile,
@@ -45,6 +47,7 @@ class _ConfigState:
     context_safety_reserve: int
     model_catalog_ttl_seconds: int
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
+    lsp: LSPConfig = field(default_factory=LSPConfig)
 
 
 def load_config(  # noqa: PLR0913
@@ -79,6 +82,7 @@ def load_config(  # noqa: PLR0913
         DEFAULT_CONTEXT_SAFETY_RESERVE,
         DEFAULT_CATALOG_TTL_SECONDS,
         PermissionRules(),
+        LSPConfig(),
     )
 
     for path in paths:
@@ -134,6 +138,7 @@ def _apply_toml_layer(
             data, "model_catalog_ttl_seconds", path, state.model_catalog_ttl_seconds
         ),
         permission_rules=state.permission_rules.merged_with(parse_permission_rules(data, path)),
+        lsp=merge_lsp_config(state.lsp, data, path),
     )
 
 
@@ -155,6 +160,7 @@ def _apply_env_overrides(
     catalog_ttl = _env_positive_int(
         env, "HARNESS_MODEL_CATALOG_TTL_SECONDS", state.model_catalog_ttl_seconds
     )
+    lsp = _apply_lsp_env_overrides(env, state.lsp)
     return _ConfigState(
         provider=provider,
         model=model,
@@ -163,7 +169,19 @@ def _apply_env_overrides(
         context_safety_reserve=context_safety_reserve,
         model_catalog_ttl_seconds=catalog_ttl,
         permission_rules=state.permission_rules,
+        lsp=lsp,
     )
+
+
+def _apply_lsp_env_overrides(env: Mapping[str, str], lsp: LSPConfig) -> LSPConfig:
+    raw = env.get("HARNESS_LSP_ENABLED", "").strip().lower()
+    if not raw:
+        return lsp
+    if raw in {"1", "true", "yes"}:
+        return replace(lsp, enabled=True)
+    if raw in {"0", "false", "no"}:
+        return replace(lsp, enabled=False)
+    raise ConfigError(f"HARNESS_LSP_ENABLED must be a boolean (true/false/1/0/yes/no), got {raw!r}")
 
 
 def _apply_openrouter_env_overrides(
@@ -217,6 +235,7 @@ def _apply_cli_overrides(
         context_safety_reserve=context_safety_reserve,
         model_catalog_ttl_seconds=catalog_ttl,
         permission_rules=state.permission_rules,
+        lsp=state.lsp,
     )
 
 
@@ -262,4 +281,5 @@ def _build_config(
         model_catalog_ttl_seconds=state.model_catalog_ttl_seconds,
         enabled_providers=enabled_providers,
         permission_rules=state.permission_rules,
+        lsp=state.lsp,
     )

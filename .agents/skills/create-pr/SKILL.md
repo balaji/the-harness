@@ -1,14 +1,22 @@
 ---
 name: create-pr
 description: >-
-  Create a pull request for the-harness with a concise description (under 500 words),
-  a project-specific Definition of Done checklist, and linked GitHub issue references.
-  Use when the user asks to create, open, or draft a pull request.
+  Create a pull request for the-harness via /create-pr [--skip-verify] with a concise
+  description (under 500 words), a project-specific Definition of Done checklist, and
+  linked GitHub issue references. Use when the user asks to create, open, or draft a
+  pull request, optionally skipping verification commands already run.
 ---
 
 # Create PR
 
 Create a well-structured pull request for `the-harness`.
+
+## Input
+
+Usage: `/create-pr [--skip-verify]`
+
+- `--skip-verify` (optional): Skip running the verification commands in Step 2 (`uv run ruff format --check`, `uv run pytest`, `uv run pytest evals -v`). Also apply this mode when the user explicitly asks to skip verification (e.g. "skip checks", "already ran tests").
+- Even with `--skip-verify`, still perform the lightweight diff-based review in Step 2.
 
 ## Steps
 
@@ -22,10 +30,11 @@ Create a well-structured pull request for `the-harness`.
      - Class-level and file-level variables grouped at the top after imports.
      - Methods ordered: magic, then public, then private.
      - Docstrings added for all public methods.
-   - Check formatting: `uv run ruff format --check`
-   - Run the unit test suite: `uv run pytest`
-   - Run the live LLM eval suite: `uv run pytest evals -v` (if provider API credentials are unavailable in the environment, note that explicitly in the PR).
    - Ensure unit tests (`tests/`) and, for new features, tools, or user-facing capabilities, live evals (`evals/`) are added/updated; update `docs/REFERENCE.md` for user-facing changes, `docs/ARCHITECTURE.md` for boundary/flow changes, and `docs/decisions/` when a core design contract changes.
+   - Run verification commands unless `--skip-verify` was passed (and do not re-run a check that already passed earlier in the current session against the unchanged working tree):
+     - Check formatting: `uv run ruff format --check`
+     - Run the unit test suite: `uv run pytest`
+     - Run the live LLM eval suite: `uv run pytest evals -v` (if provider API credentials are unavailable in the environment, note that explicitly in the PR).
 
 3. **Draft the PR body**
    Use the following structure:
@@ -45,6 +54,7 @@ Create a well-structured pull request for `the-harness`.
    ```
 
    Do not use a boilerplate checklist—derive the Definition of Done directly from the diff and the issue/task it resolves.
+   If verification commands were skipped, do not claim they ran—either cite results already verified earlier in the session (noting they were not re-run at PR creation time) or explicitly state that verification was skipped.
 
 4. **Prepare the branch and create the PR**
    - If the user explicitly asked only to *draft* the PR, or if `gh` is unavailable/unauthenticated, output the title and body for the user to review or use.

@@ -260,8 +260,8 @@ class TestAgentLoopEvents:
             TurnStart,
             TurnUsage,
             ToolCallStart,
-            ToolCallResult,
             ToolCallStart,
+            ToolCallResult,
             ToolCallResult,
             TurnStart,
             TextDelta,
@@ -277,15 +277,21 @@ class TestAgentLoopEvents:
         assert events[2] == ToolCallStart(
             turn=1, tool_call_id="call_1", name="Echo", arguments='{"text": "ping"}'
         )
-        assert events[3] == ToolCallResult(
-            turn=1, tool_call_id="call_1", name="Echo", result="echo:ping", is_error=False
-        )
-        assert events[4] == ToolCallStart(
+        assert events[3] == ToolCallStart(
             turn=1, tool_call_id="call_2", name="Echo", arguments='{"text": "pong"}'
         )
-        assert events[5] == ToolCallResult(
+        results_by_id = {e.tool_call_id: e for e in events if isinstance(e, ToolCallResult)}
+        assert results_by_id["call_1"] == ToolCallResult(
+            turn=1, tool_call_id="call_1", name="Echo", result="echo:ping", is_error=False
+        )
+        assert results_by_id["call_2"] == ToolCallResult(
             turn=1, tool_call_id="call_2", name="Echo", result="echo:pong", is_error=False
         )
+        tool_messages = [m for m in session.messages if m.role == "tool"]
+        assert [(m.tool_call_id, m.content) for m in tool_messages] == [
+            ("call_1", "echo:ping"),
+            ("call_2", "echo:pong"),
+        ]
         assert session.messages[1].tool_calls[0].provider_extras == {
             "extra_content": {"google": {"sig": "abc"}}
         }

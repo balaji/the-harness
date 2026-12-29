@@ -23,7 +23,6 @@ from the_harness.runtime.context_budget import (
 from the_harness.runtime.doom_loop import (
     DEFAULT_DOOM_LOOP_THRESHOLD,
     DOOM_LOOP_CAUSE,
-    SKIPPED_DOOM_LOOP_RESULT,
     DoomLoopDetector,
     DoomLoopMatch,
     format_doom_loop_message,
@@ -31,7 +30,6 @@ from the_harness.runtime.doom_loop import (
 from the_harness.runtime.errors import is_retryable_error, normalize_api_error
 from the_harness.runtime.events import (
     AgentEvent,
-    ToolCallResult,
     TurnComplete,
     TurnError,
     TurnStart,
@@ -42,7 +40,11 @@ from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
 from the_harness.runtime.reasoning import ReasoningEffort, build_reasoning_request_kwargs
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
-from the_harness.runtime.tool_execution import ToolExecutionContext, execute_tool_call
+from the_harness.runtime.tool_batching import (
+    DEFAULT_MAX_TOOL_CONCURRENCY,
+    run_tool_call_batches,
+)
+from the_harness.runtime.tool_execution import ToolExecutionContext
 from the_harness.session import Session, TokenUsage, ToolCallRecord
 
 if TYPE_CHECKING:
@@ -84,6 +86,7 @@ class AgentLoop:
         reasoning_effort: ReasoningEffort = ReasoningEffort.off,
         context_safety_reserve: int | None = None,
         doom_loop_threshold: int = DEFAULT_DOOM_LOOP_THRESHOLD,
+        max_tool_concurrency: int = DEFAULT_MAX_TOOL_CONCURRENCY,
         checkpoint_store: CheckpointStore | None = None,
         auto_compact_threshold: float | None = AUTO_COMPACT_THRESHOLD,
         compaction_applier: CompactionApplier | None = None,
@@ -94,6 +97,12 @@ class AgentLoop:
             or context_safety_reserve <= 0
         ):
             raise ValueError("context_safety_reserve must be a positive integer")
+        if (
+            isinstance(max_tool_concurrency, bool)
+            or not isinstance(max_tool_concurrency, int)
+            or max_tool_concurrency <= 0
+        ):
+            raise ValueError("max_tool_concurrency must be a positive integer")
         DoomLoopDetector(doom_loop_threshold)
         self._config = config
         self._registry = registry
@@ -110,6 +119,7 @@ class AgentLoop:
         self._reasoning_effort = reasoning_effort
         self._context_safety_reserve = context_safety_reserve
         self._doom_loop_threshold = doom_loop_threshold
+        self._max_tool_concurrency = max_tool_concurrency
         self._checkpoint_store = checkpoint_store
         self._include_usage = True
         self._auto_compactor = AutoCompactor(
@@ -357,29 +367,19 @@ class AgentLoop:
             session=session,
             checkpoint_store=self._checkpoint_store,
         )
-        try:
-            for index, tool_call in enumerate(tool_calls):
-                async with aclosing(execute_tool_call(turn, tool_call, exec_ctx)) as events:
-                    async for event in events:
-                        yield event
-                        if isinstance(event, ToolCallResult):
-                            args = tool_call.arguments if tool_call.type == "function" else ""
-                            match = detector.record(
-                                event.name,
-                                args,
-                                failed=event.is_error or event.status != "success",
-                            )
-                            if match is not None:
-                                _backfill_tool_results(
-                                    session,
-                                    tool_calls[index + 1 :],
-                                    SKIPPED_DOOM_LOOP_RESULT,
-                                )
-                                yield self._doom_loop_error(turn, match)
-                                return
-        except asyncio.CancelledError, GeneratorExit:
-            _backfill_tool_results(session, tool_calls, CANCELLED_TOOL_RESULT)
-            raise
+        async with aclosing(
+            run_tool_call_batches(
+                turn,
+                tool_calls,
+                exec_ctx,
+                detector,
+                max_concurrency=self._max_tool_concurrency,
+                cancelled_result=CANCELLED_TOOL_RESULT,
+                on_doom_loop=self._doom_loop_error,
+            )
+        ) as events:
+            async for event in events:
+                yield event
 
     def _doom_loop_error(self, turn: int, match: DoomLoopMatch) -> TurnError:
         logger.warning(
@@ -467,22 +467,6 @@ async def _attach_new_diagnostics(session: Session, active_lsp: LSPTool | None) 
         return
     if isinstance(latest_tool_message.content, str):
         latest_tool_message.content = f"{latest_tool_message.content}\n\n{diagnostics}"
-
-
-def _backfill_tool_results(
-    session: Session,
-    tool_calls: Sequence[ToolCallRecord],
-    content: str,
-) -> None:
-    recorded_ids: set[str] = set()
-    for msg in reversed(session.messages):
-        if msg.role == "tool" and msg.tool_call_id is not None:
-            recorded_ids.add(msg.tool_call_id)
-        elif msg.role == "assistant":
-            break
-    for tool_call in tool_calls:
-        if tool_call.id not in recorded_ids:
-            session.add_tool_message(tool_call.id, content)
 
 
 async def _close_stream(stream: Any) -> None:

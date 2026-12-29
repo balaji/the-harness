@@ -285,7 +285,7 @@ class TestAgentLoopDoomLoop:
         assert isinstance(events[-1], TurnComplete)
 
     def test_intra_turn_batch_backfills_skipped_tool_results(self) -> None:
-        tool = _ScriptedTool("Probe", "Error: boom")
+        tool = _ScriptedTool("Probe", "Error: boom", risk_tier="execute")
         batch = [
             _tool_batch_chunk(
                 [

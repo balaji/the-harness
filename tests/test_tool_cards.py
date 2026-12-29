@@ -17,12 +17,15 @@ from the_harness.harness import Harness
 from the_harness.runtime import (
     ApprovalDecision,
     ApprovalRequired,
+    DoomLoopDetector,
     PermissionMode,
     PermissionPolicy,
     ToolCallResult,
     ToolCallStart,
+    TurnError,
 )
-from the_harness.runtime.tool_execution import ToolExecutionContext, execute_tool_call
+from the_harness.runtime.tool_batching import run_tool_call_batches
+from the_harness.runtime.tool_execution import ToolExecutionContext
 from the_harness.session import Session, ToolCallRecord
 from the_harness.tools import BashTool, EditTool, ReadTool, ToolContext, ToolRegistry, WriteTool
 from the_harness.tui import HarnessTuiApp, ToolCard
@@ -123,7 +126,15 @@ def _run_execute(
     )
 
     async def _collect() -> list[Any]:
-        return [event async for event in execute_tool_call(1, tool_call, exec_ctx)]
+        stream = run_tool_call_batches(
+            1,
+            [tool_call],
+            exec_ctx,
+            DoomLoopDetector(),
+            cancelled_result="Cancelled",
+            on_doom_loop=lambda turn, match: TurnError(turn=turn, message=str(match)),
+        )
+        return [event async for event in stream]
 
     return asyncio.run(_collect())
 

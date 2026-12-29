@@ -4,6 +4,7 @@ import logging
 import shutil
 import stat
 import tempfile
+import threading
 import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -78,45 +79,52 @@ class CheckpointStore:
         self._stack: list[TurnCheckpoint] = []
         self._active_turn: dict[Path, FileCheckpointEntry] | None = None
         self._turn_depth = 0
+        self._lock = threading.RLock()
 
     @property
     def depth(self) -> int:
         """Return the number of checkpointed turns available for rollback."""
-        return len(self._stack)
+        with self._lock:
+            return len(self._stack)
 
     @property
     def has_checkpoints(self) -> bool:
         """Return whether at least one turn checkpoint is available to undo."""
-        return bool(self._stack)
+        with self._lock:
+            return bool(self._stack)
 
     @property
     def is_turn_active(self) -> bool:
         """Return whether a checkpoint turn scope is currently open."""
-        return self._active_turn is not None
+        with self._lock:
+            return self._active_turn is not None
 
     @contextmanager
     def turn(self) -> Iterator[None]:
         """Open a per-turn checkpoint scope, committing changed entries on exit."""
-        if self._turn_depth == 0:
-            self._active_turn = {}
-        self._turn_depth += 1
+        with self._lock:
+            if self._turn_depth == 0:
+                self._active_turn = {}
+            self._turn_depth += 1
         try:
             yield
         finally:
-            self._turn_depth -= 1
-            if self._turn_depth == 0:
-                self._commit_active_turn()
+            with self._lock:
+                self._turn_depth -= 1
+                if self._turn_depth == 0:
+                    self._commit_active_turn()
 
     def capture(self, target: Path) -> None:
         """Snapshot ``target`` if it has not yet been recorded in the active turn."""
-        if self._active_turn is None:
-            return
-        resolved = target.resolve()
-        if resolved in self._active_turn:
-            return
-        entry = self._snapshot_path(resolved)
-        if entry is not None:
-            self._active_turn[resolved] = entry
+        with self._lock:
+            if self._active_turn is None:
+                return
+            resolved = target.resolve()
+            if resolved in self._active_turn:
+                return
+            entry = self._snapshot_path(resolved)
+            if entry is not None:
+                self._active_turn[resolved] = entry
 
     def undo(
         self,
@@ -125,42 +133,44 @@ class CheckpointStore:
         lsp_tool: LspNotifier | None = None,
     ) -> UndoResult | None:
         """Roll back the most recent checkpointed turn, or return ``None`` if empty."""
-        if not self._stack:
-            return None
-        checkpoint = self._stack.pop()
-        restored: list[Path] = []
-        deleted: list[Path] = []
-        errors: list[str] = []
-        failed_entries: list[FileCheckpointEntry] = []
-        for entry in checkpoint.entries:
-            try:
-                if entry.existed:
-                    self._restore_entry(entry, file_snapshots=file_snapshots, lsp_tool=lsp_tool)
-                    restored.append(entry.path)
-                elif _delete_entry(entry, file_snapshots=file_snapshots, lsp_tool=lsp_tool):
-                    deleted.append(entry.path)
-            except OSError as exc:
-                logger.warning("Failed to undo checkpoint for %s: %s", entry.path, exc)
-                errors.append(f"{entry.path}: {exc}")
-                failed_entries.append(entry)
-        if failed_entries:
-            self._stack.append(TurnCheckpoint(entries=tuple(failed_entries)))
-        return UndoResult(
-            restored=tuple(restored),
-            deleted=tuple(deleted),
-            errors=tuple(errors),
-        )
+        with self._lock:
+            if not self._stack:
+                return None
+            checkpoint = self._stack.pop()
+            restored: list[Path] = []
+            deleted: list[Path] = []
+            errors: list[str] = []
+            failed_entries: list[FileCheckpointEntry] = []
+            for entry in checkpoint.entries:
+                try:
+                    if entry.existed:
+                        self._restore_entry(entry, file_snapshots=file_snapshots, lsp_tool=lsp_tool)
+                        restored.append(entry.path)
+                    elif _delete_entry(entry, file_snapshots=file_snapshots, lsp_tool=lsp_tool):
+                        deleted.append(entry.path)
+                except OSError as exc:
+                    logger.warning("Failed to undo checkpoint for %s: %s", entry.path, exc)
+                    errors.append(f"{entry.path}: {exc}")
+                    failed_entries.append(entry)
+            if failed_entries:
+                self._stack.append(TurnCheckpoint(entries=tuple(failed_entries)))
+            return UndoResult(
+                restored=tuple(restored),
+                deleted=tuple(deleted),
+                errors=tuple(errors),
+            )
 
     def clear(self) -> None:
         """Discard all recorded checkpoints and remove owned temporary backup storage."""
-        self._stack.clear()
-        self._active_turn = None
-        self._turn_depth = 0
-        if self._storage_finalizer is not None:
-            self._storage_finalizer()
-            self._storage_finalizer = None
-        if self._explicit_storage_dir is None:
-            self._storage_dir = None
+        with self._lock:
+            self._stack.clear()
+            self._active_turn = None
+            self._turn_depth = 0
+            if self._storage_finalizer is not None:
+                self._storage_finalizer()
+                self._storage_finalizer = None
+            if self._explicit_storage_dir is None:
+                self._storage_dir = None
 
     def _commit_active_turn(self) -> None:
         active = self._active_turn

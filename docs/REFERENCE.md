@@ -49,6 +49,8 @@ cat diff.txt | th -p "Review these changes" [options]
 
 The TUI provides a scrollable conversation transcript, a live status bar (model, provider, `cwd`, git branch, context usage, estimated cost, permission mode, reasoning effort), a rounded auto-expanding composer (1 line by default, up to 8 content lines with `↑`/`↓ N more lines` overflow indicators) with slash-command and `@file` autocomplete, collapsible reasoning blocks, one-line collapsed `ToolCard` widgets with two-level click/keyboard expansion (preview then full output/diff/content), slim right half-block vertical scrollbars, and terminal-adaptive light/dark text-only theming (transparent background; override with `THE_HARNESS_THEME=light|dark`).
 
+The composer always owns the text cursor: clicking the transcript, status bar, or a tool card, running a turn (the composer is locked read-only until it finishes), and returning from the background (`Cmd+Tab`/`Alt+Tab`) all keep or restore focus in the composer. Only interactive overlays (approval/continuation prompts, pickers, and dialogs) temporarily take keyboard focus until dismissed.
+
 | Key | Action |
 | :--- | :--- |
 | `Enter` | Submit the prompt (or accept the highlighted autocomplete suggestion). |

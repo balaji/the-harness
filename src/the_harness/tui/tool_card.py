@@ -129,6 +129,10 @@ class ToolCard(VerticalGroup):
         if self._state == "running":
             self._start_spinner()
 
+    def focus_on_click(self) -> bool:
+        """Toggle on click without pulling focus away from the composer."""
+        return False
+
     def on_unmount(self) -> None:
         """Stop any active spinner and live-output flush timers when the card is removed."""
         self._mounted = False

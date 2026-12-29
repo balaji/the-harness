@@ -46,11 +46,21 @@ class PromptInput(TextArea):
         """Update overflow line indicators when the prompt input is resized."""
         self._sync_scroll_indicators()
 
+    def action_undo(self) -> None:
+        """Undo edits only while editable so locked turns cannot restore cleared drafts."""
+        if self.read_only:
+            return
+        super().action_undo()
+
+    def action_redo(self) -> None:
+        """Redo edits only while editable so locked turns cannot mutate the draft."""
+        if self.read_only:
+            return
+        super().action_redo()
+
     async def _on_key(self, event: events.Key) -> None:
         if self.disabled or self.read_only:
-            if event.key == "enter" or event.key in NEWLINE_KEYS:
-                event.stop()
-                event.prevent_default()
+            self._handle_locked_key(event)
             return
         if (
             self._handle_word_navigation(event)
@@ -71,10 +81,21 @@ class PromptInput(TextArea):
         if event.key in ("pageup", "pagedown") and self.max_scroll_y == 0:
             event.stop()
             event.prevent_default()
-            direction: Literal["up", "down"] = "up" if event.key == "pageup" else "down"
-            self.post_message(self.ScrollRequested(direction))
+            self._request_transcript_scroll("up" if event.key == "pageup" else "down")
             return
         await super()._on_key(event)
+
+    def _handle_locked_key(self, event: events.Key) -> None:
+        if event.key == "enter" or event.key in NEWLINE_KEYS or event.key == "tab":
+            event.stop()
+            event.prevent_default()
+        elif event.key in ("pageup", "pagedown"):
+            event.stop()
+            event.prevent_default()
+            self._request_transcript_scroll("up" if event.key == "pageup" else "down")
+
+    def _request_transcript_scroll(self, direction: Literal["up", "down"]) -> None:
+        self.post_message(self.ScrollRequested(direction))
 
     def _sync_scroll_indicators(self) -> None:
         above = max(0, round(self.scroll_y))

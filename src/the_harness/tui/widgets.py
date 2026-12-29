@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from textual.containers import VerticalGroup, VerticalScroll
 from textual.widgets import Collapsible, Markdown, Static
+from textual.widgets.collapsible import CollapsibleTitle
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
@@ -26,6 +27,7 @@ class TranscriptView(VerticalScroll):
 
     def __init__(self, *, id: str | None = None) -> None:  # noqa: A002
         super().__init__(id=id)
+        self.can_focus = False
         self._auto_follow = True
         self._follow_generation = 0
 
@@ -98,6 +100,12 @@ class UserMessage(VerticalGroup):
         return self._images
 
 
+class _ReasoningTitle(CollapsibleTitle):
+    """Collapsible title that toggles on click without pulling focus from the composer."""
+
+    FOCUS_ON_CLICK: ClassVar[bool] = False
+
+
 class ReasoningBlock(Collapsible):
     """Collapsible block displaying streamed model reasoning tokens."""
 
@@ -109,6 +117,12 @@ class ReasoningBlock(Collapsible):
             title="Reasoning",
             collapsed=True,
             classes="reasoning-block",
+        )
+        self._title = _ReasoningTitle(
+            label="Reasoning",
+            collapsed_symbol=self._title.collapsed_symbol,
+            expanded_symbol=self._title.expanded_symbol,
+            collapsed=True,
         )
 
     @property

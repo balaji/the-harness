@@ -29,18 +29,22 @@ if TYPE_CHECKING:
 class OverlayController:
     """Manages interactive approval prompt and picker overlays."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         *,
         workspace_root: Path,
         get_transcript: Callable[[], TranscriptView],
         mount_before_composer: Callable[[Widget], Awaitable[None]],
         on_tool_approved: Callable[[str], None],
+        refocus_composer: Callable[[], None] = lambda: None,
+        on_overlay_change: Callable[[], None] = lambda: None,
     ) -> None:
         self._workspace_root = workspace_root
         self._get_transcript = get_transcript
         self._mount_before_composer = mount_before_composer
         self._on_tool_approved = on_tool_approved
+        self._refocus_composer = refocus_composer
+        self._on_overlay_change = on_overlay_change
         self._approval_lock = asyncio.Lock()
         self._active_approval: ApprovalPrompt | None = None
         self._active_continuation: ContinuationPrompt | None = None
@@ -94,6 +98,7 @@ class OverlayController:
             )
             prompt = ApprovalPrompt(request, preview=preview)
             self._active_approval = prompt
+            self._on_overlay_change()
             await transcript.mount(prompt)
             transcript.follow_if_enabled(force=True)
             try:
@@ -102,6 +107,8 @@ class OverlayController:
                 self._active_approval = None
                 if prompt.is_mounted:
                     await prompt.remove()
+                self._on_overlay_change()
+                self._refocus_composer()
             if decision.action in {"allow_once", "allow_session"}:
                 self._on_tool_approved(request.tool_call_id)
             return decision
@@ -116,6 +123,7 @@ class OverlayController:
         transcript = self._get_transcript()
         prompt = ContinuationPrompt(reason, max_turns=max_turns)
         self._active_continuation = prompt
+        self._on_overlay_change()
         await transcript.mount(prompt)
         transcript.follow_if_enabled(force=True)
         try:
@@ -124,6 +132,8 @@ class OverlayController:
             self._active_continuation = None
             if prompt.is_mounted:
                 await prompt.remove()
+            self._on_overlay_change()
+            self._refocus_composer()
 
     async def open_model_picker(
         self,
@@ -134,6 +144,7 @@ class OverlayController:
         await self._close_dismissible_overlays()
         picker = ModelPicker(models, initial_query=query, id="model-picker")
         self._active_model_picker = picker
+        self._on_overlay_change()
         await self._mount_before_composer(picker)
 
     async def close_model_picker(self) -> None:
@@ -143,6 +154,7 @@ class OverlayController:
             self._active_model_picker = None
             if picker.is_mounted:
                 await picker.remove()
+            self._on_overlay_change()
 
     async def open_reasoning_picker(
         self,
@@ -168,6 +180,7 @@ class OverlayController:
             )
         )
         self._active_reasoning_picker = picker
+        self._on_overlay_change()
         await self._mount_before_composer(picker)
 
     async def close_reasoning_picker(self) -> None:
@@ -177,6 +190,7 @@ class OverlayController:
             self._active_reasoning_picker = None
             if picker.is_mounted:
                 await picker.remove()
+            self._on_overlay_change()
 
     async def open_session_picker(
         self,
@@ -192,6 +206,7 @@ class OverlayController:
             id="session-picker",
         )
         self._active_session_picker = picker
+        self._on_overlay_change()
         await self._mount_before_composer(picker)
 
     async def close_session_picker(self) -> None:
@@ -201,12 +216,14 @@ class OverlayController:
             self._active_session_picker = None
             if picker.is_mounted:
                 await picker.remove()
+            self._on_overlay_change()
 
     async def open_cost_dialog(self, report: str) -> None:
         """Replace any open overlay with a dismissible cost summary dialog."""
         await self._close_dismissible_overlays()
         dialog = CostDialog(report, id="cost-dialog")
         self._active_info_dialog = dialog
+        self._on_overlay_change()
         await self._mount_before_composer(dialog)
 
     async def open_help_dialog(self, content: str | Text) -> None:
@@ -214,6 +231,7 @@ class OverlayController:
         await self._close_dismissible_overlays()
         dialog = HelpDialog(content, id="help-dialog")
         self._active_info_dialog = dialog
+        self._on_overlay_change()
         await self._mount_before_composer(dialog)
 
     async def close_info_dialog(self) -> None:
@@ -223,6 +241,7 @@ class OverlayController:
             self._active_info_dialog = None
             if dialog.is_mounted:
                 await dialog.remove()
+            self._on_overlay_change()
 
     async def _close_dismissible_overlays(self) -> None:
         await self.close_model_picker()

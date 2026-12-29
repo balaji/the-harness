@@ -5,11 +5,12 @@ import codecs
 import inspect
 import os
 import signal
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
     from pathlib import Path
 
 DEFAULT_SHELL_TIMEOUT = 60
@@ -31,19 +32,26 @@ class ShellExecutionResult:
     timed_out: bool = False
 
 
-async def run_shell_process(
+async def run_shell_process(  # noqa: PLR0913
     command: str,
     cwd: Path,
-    timeout_seconds: int = DEFAULT_SHELL_TIMEOUT,
+    timeout_seconds: float = DEFAULT_SHELL_TIMEOUT,
     on_output: ShellOutputCallback | None = None,
+    *,
+    stdin_data: str | bytes | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> ShellExecutionResult:
     """Run ``command`` asynchronously with output streaming and process-group cleanup."""
+    stdin_mode = asyncio.subprocess.PIPE if stdin_data is not None else None
+    proc_env = dict(env) if env is not None else None
     try:
         proc = await asyncio.create_subprocess_shell(
             command,
             cwd=str(cwd),
+            stdin=stdin_mode,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=proc_env,
             start_new_session=True,
         )
     except (OSError, ValueError) as exc:
@@ -51,10 +59,15 @@ async def run_shell_process(
 
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
-    stdout_task = asyncio.create_task(_read_stream(proc.stdout, "stdout", stdout_chunks, on_output))
-    stderr_task = asyncio.create_task(_read_stream(proc.stderr, "stderr", stderr_chunks, on_output))
+    io_tasks: list[asyncio.Task[None]] = [
+        asyncio.create_task(_read_stream(proc.stdout, "stdout", stdout_chunks, on_output)),
+        asyncio.create_task(_read_stream(proc.stderr, "stderr", stderr_chunks, on_output)),
+    ]
+    if stdin_data is not None:
+        payload = stdin_data.encode("utf-8") if isinstance(stdin_data, str) else stdin_data
+        io_tasks.append(asyncio.create_task(_write_stdin(proc.stdin, payload)))
 
-    error, timed_out = await _await_process(proc, stdout_task, stderr_task, timeout_seconds)
+    error, timed_out = await _await_process(proc, io_tasks, timeout_seconds)
     return ShellExecutionResult(
         stdout="".join(stdout_chunks),
         stderr="".join(stderr_chunks),
@@ -74,26 +87,39 @@ def combine_shell_streams(stdout: str, stderr: str) -> str:
 
 async def _await_process(
     proc: asyncio.subprocess.Process,
-    stdout_task: asyncio.Task[None],
-    stderr_task: asyncio.Task[None],
-    timeout_seconds: int,
+    io_tasks: list[asyncio.Task[None]],
+    timeout_seconds: float,
 ) -> tuple[str | None, bool]:
     try:
         async with asyncio.timeout(timeout_seconds):
-            await asyncio.gather(stdout_task, stderr_task, proc.wait())
+            await asyncio.gather(*io_tasks, proc.wait())
     except TimeoutError:
-        await _terminate_process_group(proc, stdout_task, stderr_task)
+        await _terminate_process_group(proc, *io_tasks)
         return (f"command timed out after {timeout_seconds}s", True)
     except asyncio.CancelledError:
-        await _terminate_process_group(proc, stdout_task, stderr_task)
+        await _terminate_process_group(proc, *io_tasks)
         raise
     except OSError as exc:
-        await _terminate_process_group(proc, stdout_task, stderr_task)
+        await _terminate_process_group(proc, *io_tasks)
         return (str(exc), False)
     except BaseException:
-        await _terminate_process_group(proc, stdout_task, stderr_task)
+        await _terminate_process_group(proc, *io_tasks)
         raise
     return (None, False)
+
+
+async def _write_stdin(writer: asyncio.StreamWriter | None, payload: bytes) -> None:
+    if writer is None:
+        return
+    try:
+        writer.write(payload)
+        await writer.drain()
+    except BrokenPipeError, ConnectionResetError, OSError:
+        pass
+    finally:
+        writer.close()
+        with suppress(BrokenPipeError, ConnectionResetError, OSError):
+            await writer.wait_closed()
 
 
 async def _read_stream(
@@ -133,7 +159,7 @@ async def _emit_output(
 
 async def _terminate_process_group(
     proc: asyncio.subprocess.Process,
-    *reader_tasks: asyncio.Task[None],
+    *io_tasks: asyncio.Task[None],
 ) -> None:
     if proc.pid is not None and proc.returncode is None:
         try:
@@ -143,13 +169,13 @@ async def _terminate_process_group(
         except OSError:
             proc.kill()
 
-    for task in reader_tasks:
+    for task in io_tasks:
         task.cancel()
 
     try:
         await asyncio.shield(
             asyncio.wait_for(
-                asyncio.gather(*reader_tasks, proc.wait(), return_exceptions=True),
+                asyncio.gather(*io_tasks, proc.wait(), return_exceptions=True),
                 timeout=KILL_WAIT_SECONDS,
             )
         )

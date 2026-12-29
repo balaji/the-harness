@@ -82,7 +82,10 @@ def _prepare_batch_item(
     if prep_error is not None:
         return _barrier_error_item(turn, tool_call, name=tool_call.name, result=prep_error)
     assert tool is not None and args is not None
-    access = _classify_call_access(tool, args, exec_ctx.ctx.workspace_root)
+    if exec_ctx.hook_runner is not None and exec_ctx.hook_runner.has_tool_hooks(tool.name):
+        access = CallAccess("barrier")
+    else:
+        access = _classify_call_access(tool, args, exec_ctx.ctx.workspace_root)
     return BatchItem(tool_call=tool_call, access=access, tool=tool, args=args)
 
 

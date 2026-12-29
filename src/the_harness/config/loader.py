@@ -16,6 +16,8 @@ from the_harness.config.defaults import (
     PROJECT_CONFIG_RELATIVE_PATH,
     USER_CONFIG_PATH,
 )
+from the_harness.config.hooks_loader import apply_hooks_env_overrides, merge_hooks_config
+from the_harness.config.hooks_models import HooksConfig, HookSource
 from the_harness.config.lsp_loader import merge_lsp_config
 from the_harness.config.mcp_loader import (
     apply_mcp_env_overrides,
@@ -64,6 +66,7 @@ class _ConfigState:
     lsp: LSPConfig = field(default_factory=LSPConfig)
     mcp: MCPConfig = field(default_factory=MCPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
+    hooks: HooksConfig = field(default_factory=HooksConfig)
 
 
 def load_config(  # noqa: PLR0913
@@ -82,11 +85,14 @@ def load_config(  # noqa: PLR0913
 
     source_env = os.environ if env is None else env
     base_cwd = Path.cwd() if cwd is None else cwd
-    paths = (
-        USER_CONFIG_PATH if user_config_path is None else user_config_path,
-        base_cwd / PROJECT_CONFIG_RELATIVE_PATH
-        if project_config_path is None
-        else project_config_path,
+    layer_paths: tuple[tuple[Path, HookSource], ...] = (
+        (USER_CONFIG_PATH if user_config_path is None else user_config_path, "user"),
+        (
+            base_cwd / PROJECT_CONFIG_RELATIVE_PATH
+            if project_config_path is None
+            else project_config_path,
+            "project",
+        ),
     )
     providers = dict(DEFAULT_PROVIDERS)
     declared_providers: set[str] = set()
@@ -102,10 +108,11 @@ def load_config(  # noqa: PLR0913
         LSPConfig(),
         MCPConfig(),
         WebSearchConfig(),
+        HooksConfig(),
     )
 
-    for path in paths:
-        state = _apply_toml_layer(path, providers, declared_providers, state)
+    for path, source in layer_paths:
+        state = _apply_toml_layer(path, providers, declared_providers, state, source=source)
     state = _apply_env_overrides(source_env, providers, state)
     state = _apply_cli_overrides(cli_overrides, state)
     enabled_providers = _resolve_enabled_providers(
@@ -138,6 +145,8 @@ def _apply_toml_layer(
     providers: dict[str, ProviderProfile],
     declared_providers: set[str],
     state: _ConfigState,
+    *,
+    source: HookSource = "user",
 ) -> _ConfigState:
     data = read_toml(path)
     if not data:
@@ -161,6 +170,7 @@ def _apply_toml_layer(
         lsp=merge_lsp_config(state.lsp, data, path),
         mcp=merge_mcp_config(state.mcp, data, path),
         web_search=merge_web_search_config(state.web_search, data, path),
+        hooks=merge_hooks_config(state.hooks, data, path, source=source),
     )
 
 
@@ -186,6 +196,7 @@ def _apply_env_overrides(
     lsp = _apply_lsp_env_overrides(env, state.lsp)
     mcp = apply_mcp_env_overrides(env, state.mcp)
     web_search = apply_web_search_env_overrides(env, state.web_search)
+    hooks = apply_hooks_env_overrides(env, state.hooks)
     return _ConfigState(
         provider=provider,
         model=model,
@@ -198,6 +209,7 @@ def _apply_env_overrides(
         lsp=lsp,
         mcp=mcp,
         web_search=web_search,
+        hooks=hooks,
     )
 
 
@@ -268,6 +280,7 @@ def _apply_cli_overrides(
         lsp=state.lsp,
         mcp=state.mcp,
         web_search=state.web_search,
+        hooks=state.hooks,
     )
 
 
@@ -319,4 +332,5 @@ def _build_config(
         lsp=state.lsp,
         mcp=state.mcp,
         web_search=state.web_search,
+        hooks=state.hooks,
     )

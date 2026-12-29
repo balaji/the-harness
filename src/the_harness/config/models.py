@@ -2,6 +2,7 @@ import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from the_harness.config.hooks_models import HooksConfig
 from the_harness.config.mcp_models import MCPConfig
 
 if TYPE_CHECKING:
@@ -269,6 +270,7 @@ class Config:
     lsp: LSPConfig = field(default_factory=LSPConfig)
     mcp: MCPConfig = field(default_factory=MCPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
+    hooks: HooksConfig = field(default_factory=HooksConfig)
 
     @property
     def transport(self) -> TransportKind:

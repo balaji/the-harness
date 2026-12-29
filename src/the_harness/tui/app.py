@@ -163,10 +163,20 @@ class HarnessTuiApp(App[None]):
         self._previous_approval_callback = policy.approval_callback
         policy.approval_callback = self._overlays.request_approval
         self.query_one("#composer", PromptComposer).focus_input()
+        was_resumed = self._session is not None
         if self._session is None:
             self._session = await asyncio.to_thread(self._create_session)
         else:
             await self._hydrate_current_session()
+        untrusted_warning = self._harness.untrusted_project_hooks_warning()
+        if untrusted_warning is not None:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await mount_notice(transcript, f"[warning] {untrusted_warning}", "notice-warning")
+        await self._harness.run_session_start_hooks(
+            self._session,
+            resumed=was_resumed,
+            source="resume" if was_resumed else "new",
+        )
         skills = await asyncio.to_thread(
             identified_claude_skills,
             workspace_root=self._harness.workspace_root,
@@ -379,6 +389,12 @@ class HarnessTuiApp(App[None]):
         self._session = loaded
         await self._hydrate_current_session()
         self._sync_model_status()
+        await self._harness.run_session_start_hooks(
+            self._session,
+            resumed=True,
+            source="resume",
+            force=True,
+        )
         composer.focus_input()
 
     async def on_session_picker_cancelled(self, event: SessionPicker.Cancelled) -> None:
@@ -495,6 +511,11 @@ class HarnessTuiApp(App[None]):
         self._session = await asyncio.to_thread(self._create_session)
         status_bar.update_fields(context_tokens=0, estimated_cost=None)
         self._refresh_git_branch()
+        await self._harness.run_session_start_hooks(
+            self._session,
+            resumed=False,
+            source="clear",
+        )
         composer.focus_input()
 
     @work(exclusive=True, group="turn")

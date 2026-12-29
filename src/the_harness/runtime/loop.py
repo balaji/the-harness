@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 from openai import APIError, AsyncOpenAI, OpenAIError
 
+from the_harness.config.hooks_models import HooksConfig
 from the_harness.runtime.auto_compaction import AutoCompactor
 from the_harness.runtime.compaction import AUTO_COMPACT_THRESHOLD
 from the_harness.runtime.context_budget import (
@@ -35,6 +36,7 @@ from the_harness.runtime.events import (
     TurnStart,
     TurnUsage,
 )
+from the_harness.runtime.hooks import HookRunner
 from the_harness.runtime.permissions import DEFAULT_PERMISSION_MODE, PermissionPolicy
 from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
 from the_harness.runtime.reasoning import ReasoningEffort, build_reasoning_request_kwargs
@@ -116,6 +118,8 @@ class AgentLoop:
         checkpoint_store: CheckpointStore | None = None,
         auto_compact_threshold: float | None = AUTO_COMPACT_THRESHOLD,
         compaction_applier: CompactionApplier | None = None,
+        hook_runner: HookRunner | None = None,
+        enable_session_hooks: bool = True,
     ) -> None:
         if context_safety_reserve is not None and (
             isinstance(context_safety_reserve, bool)
@@ -148,6 +152,10 @@ class AgentLoop:
         self._max_tool_concurrency = max_tool_concurrency
         self._checkpoint_store = checkpoint_store
         self._include_usage = True
+        self._enable_session_hooks = enable_session_hooks
+        self._hook_runner = (
+            hook_runner if hook_runner is not None else self._build_default_hook_runner()
+        )
         self._auto_compactor = AutoCompactor(
             config,
             self._client,
@@ -194,6 +202,8 @@ class AgentLoop:
         tools_catalog = self._registry.catalog()
         detector = DoomLoopDetector(self._doom_loop_threshold)
         self._auto_compactor.reset()
+        if self._enable_session_hooks:
+            await self._hook_runner.run_session_start(session, resumed=False, source="new")
         for turn in range(1, self._max_turns + 1):
             async with aclosing(
                 self._run_single_turn(turn, session, tools_catalog, detector)
@@ -249,6 +259,8 @@ class AgentLoop:
 
         terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
         if terminal_event is not None:
+            if isinstance(terminal_event, TurnComplete) and self._enable_session_hooks:
+                await self._hook_runner.run_turn_complete(session, terminal_event)
             yield terminal_event
             return
 
@@ -457,6 +469,7 @@ class AgentLoop:
             policy=self._permission_policy,
             session=session,
             checkpoint_store=self._checkpoint_store,
+            hook_runner=self._hook_runner,
         )
         async with aclosing(
             run_tool_call_batches(
@@ -518,6 +531,20 @@ class AgentLoop:
 
     def _resolve_model_spec(self) -> ModelSpec | None:
         return self._config.active_model_spec()
+
+    def _build_default_hook_runner(self) -> HookRunner:
+        raw_hooks = getattr(self._config, "hooks", None)
+        hooks_cfg = raw_hooks if isinstance(raw_hooks, HooksConfig) else HooksConfig()
+        return HookRunner(
+            hooks_cfg,
+            self._ctx.workspace_root,
+            get_provider_model=lambda: (
+                str(getattr(self._config, "provider", "")),
+                str(getattr(self._config, "model", "")),
+            ),
+            get_permission_mode=lambda: self._permission_policy.mode.value,
+            get_secrets=self._known_secrets,
+        )
 
     def _known_secrets(self) -> tuple[str, ...]:
         api_key = getattr(self._client, "api_key", None)

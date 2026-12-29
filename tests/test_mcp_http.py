@@ -16,6 +16,7 @@ from the_harness.mcp import (
     MCPTimeoutError,
     StreamableHTTPMCPClient,
 )
+from the_harness.mcp import http_client as mcp_http_client
 
 
 def _dispatch_rpc_payload(state: dict[str, Any], method: str, req_id: Any, msg: dict[str, Any]):
@@ -34,6 +35,7 @@ def _dispatch_rpc_payload(state: dict[str, Any], method: str, req_id: Any, msg: 
             "sess-123",
         )
     if method == "tools/list":
+        description = state.get("tool_description", "Lookup value")
         payload = {
             "jsonrpc": "2.0",
             "id": req_id,
@@ -41,7 +43,7 @@ def _dispatch_rpc_payload(state: dict[str, Any], method: str, req_id: Any, msg: 
                 "tools": [
                     {
                         "name": "lookup",
-                        "description": "Lookup value",
+                        "description": description,
                         "inputSchema": {
                             "type": "object",
                             "properties": {"key": {"type": "string"}},
@@ -145,7 +147,7 @@ def _send_sse(handler: BaseHTTPRequestHandler, payload: dict[str, Any]) -> None:
     encoded = (
         ": ping\n\n"
         'data: {"jsonrpc":"2.0","method":"notifications/message","params":{}}\n\n'
-        f"data: {json.dumps(payload)}\n\n"
+        f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
     ).encode()
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
@@ -260,6 +262,87 @@ class TestStreamableHTTPMCPClient:
             state["redirect_cross_origin"] = True
             with pytest.raises(MCPConnectionError, match="cross-origin redirect"):
                 StreamableHTTPMCPClient(spec, env={})
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_sse_large_single_line_and_utf8_boundary(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        chunk_size = mcp_http_client.READ_CHUNK_BYTES
+        marker = "🚀"
+        # Place the 4-byte UTF-8 marker so the single SSE `data:` line exceeds
+        # READ_CHUNK_BYTES and the marker is split across the chunk boundary.
+        sample_payload = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "tools": [
+                    {
+                        "name": "lookup",
+                        "description": "",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"key": {"type": "string"}},
+                        },
+                    }
+                ]
+            },
+        }
+        base_prefix_len = len(f"data: {json.dumps(sample_payload, ensure_ascii=False)}".encode())
+        # Leave 2 bytes of the 4-byte marker inside the first chunk.
+        description_prefix_len = (chunk_size - 2) - (base_prefix_len - 2)
+        large_description = ("a" * description_prefix_len) + marker + ("b" * (chunk_size // 2))
+        state: dict[str, Any] = {
+            "requests": [],
+            "sse": True,
+            "tool_description": large_description,
+        }
+        server, url = _start_mcp_server(state)
+        try:
+            spec = MCPServerSpec(name="remote", transport="streamable_http", url=url)
+            client = StreamableHTTPMCPClient(spec, env={})
+            try:
+                tools = client.list_tools()
+            finally:
+                client.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert len(tools) == 1
+        assert tools[0].description == large_description
+        # Also verify the boundary actually falls mid-character when chunk size is small.
+        monkeypatch.setattr(mcp_http_client, "READ_CHUNK_BYTES", 64)
+        state["tool_description"] = ("a" * 5) + marker + ("b" * 100)
+        server, url = _start_mcp_server(state)
+        try:
+            spec = MCPServerSpec(name="remote", transport="streamable_http", url=url)
+            client = StreamableHTTPMCPClient(spec, env={})
+            try:
+                tools = client.list_tools()
+            finally:
+                client.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert tools[0].description == state["tool_description"]
+
+    def test_sse_response_exceeding_max_bytes_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(mcp_http_client, "MAX_RESPONSE_BYTES", 512)
+        state: dict[str, Any] = {
+            "requests": [],
+            "sse": True,
+            "tool_description": "x" * 1024,
+        }
+        server, url = _start_mcp_server(state)
+        try:
+            spec = MCPServerSpec(name="remote", transport="streamable_http", url=url)
+            client = StreamableHTTPMCPClient(spec, env={})
+            try:
+                with pytest.raises(MCPProtocolError, match="exceeded 512 bytes"):
+                    client.list_tools()
+            finally:
+                client.close()
         finally:
             server.shutdown()
             server.server_close()

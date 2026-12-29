@@ -295,36 +295,41 @@ class StreamableHTTPMCPClient:
         deadline: float,
     ) -> dict[str, Any]:
         data_lines: list[str] = []
+        line_buf = bytearray()
         total_bytes = 0
         while True:
             if time.monotonic() > deadline:
                 raise MCPTimeoutError(
                     f"MCP SSE stream from '{self._name}' exceeded request timeout"
                 )
-            raw_line = resp.readline(READ_CHUNK_BYTES)
-            if not raw_line:
+            remaining = MAX_RESPONSE_BYTES - total_bytes + 1
+            raw_chunk = resp.readline(min(READ_CHUNK_BYTES, remaining))
+            if not raw_chunk:
+                if line_buf:
+                    _append_sse_line(bytes(line_buf), data_lines)
+                    line_buf.clear()
                 match = self._dispatch_sse_event(data_lines, request_id)
                 if match is not None:
                     return match
                 raise MCPProtocolError(
                     f"MCP server '{self._name}' SSE stream ended before response for id {request_id!r}"
                 )
-            total_bytes += len(raw_line)
+            total_bytes += len(raw_chunk)
             if total_bytes > MAX_RESPONSE_BYTES:
                 raise MCPProtocolError(
                     f"MCP server '{self._name}' SSE response exceeded {MAX_RESPONSE_BYTES} bytes"
                 )
-            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+            line_buf.extend(raw_chunk)
+            if not raw_chunk.endswith(b"\n"):
+                continue
+            raw_line = bytes(line_buf)
+            line_buf.clear()
+            line = _append_sse_line(raw_line, data_lines)
             if not line:
                 match = self._dispatch_sse_event(data_lines, request_id)
                 data_lines.clear()
                 if match is not None:
                     return match
-                continue
-            if line.startswith(":"):
-                continue
-            if line.startswith("data:"):
-                data_lines.append(line[5:].lstrip(" "))
 
     def _dispatch_sse_event(
         self, data_lines: list[str], request_id: int | None
@@ -394,6 +399,13 @@ def _remaining_timeout(deadline: float, server_name: str, original_timeout: floa
             f"MCP HTTP request to '{server_name}' timed out after {original_timeout:g}s"
         )
     return remaining
+
+
+def _append_sse_line(raw_line: bytes, data_lines: list[str]) -> str:
+    line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+    if line.startswith("data:"):
+        data_lines.append(line[5:].lstrip(" "))
+    return line
 
 
 def _read_bounded_body(resp: http.client.HTTPResponse, max_bytes: int, server_name: str) -> bytes:

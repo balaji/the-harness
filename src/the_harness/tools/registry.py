@@ -60,6 +60,11 @@ class ToolRegistry:
         """Return the registered tool with ``name``, or ``None`` if absent."""
         return self._tools.get(name)
 
+    def filter(self, allowed_names: Iterable[str]) -> ToolRegistry:
+        """Return a new registry exposing only registered tools in ``allowed_names``."""
+        allowed = set(allowed_names)
+        return ToolRegistry(tool for tool in self._tools.values() if tool.name in allowed)
+
     def catalog(self) -> list[ChatCompletionToolUnionParam]:
         """Export registered tools as OpenAI ``ChatCompletionToolUnionParam`` dicts."""
         return [

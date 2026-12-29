@@ -46,7 +46,7 @@ BUILTIN_SLASH_COMMANDS: tuple[SlashCommand, ...] = (
 
 
 def build_slash_commands(skills: Mapping[str, Skill]) -> tuple[SlashCommand, ...]:
-    """Combine built-in TUI commands with discovered workspace skills."""
+    """Combine built-in TUI commands with discovered workspace and global skills."""
     commands: list[SlashCommand] = list(BUILTIN_SLASH_COMMANDS)
     builtin_names = {cmd.name for cmd in BUILTIN_SLASH_COMMANDS}
     for name in sorted(skills):

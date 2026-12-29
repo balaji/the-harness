@@ -138,6 +138,8 @@ def make_app(
     shell_timeout_seconds: int = 60,
     git_branch_detector: Any = lambda _root: "main",
     clock: Any = time.monotonic,
+    user_config_dir: Path | None = None,
+    include_user_global: bool = False,
 ) -> HarnessTuiApp:
     """Construct a ``HarnessTuiApp`` wired to a fake client and temporary workspace."""
     harness = Harness(
@@ -149,7 +151,8 @@ def make_app(
     )
     return HarnessTuiApp(
         harness,
-        include_user_global=False,
+        user_config_dir=user_config_dir,
+        include_user_global=include_user_global,
         history_path=tmp_path / "history.jsonl" if history_path is None else history_path,
         shell_timeout_seconds=shell_timeout_seconds,
         git_branch_detector=git_branch_detector,

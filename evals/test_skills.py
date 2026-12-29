@@ -140,6 +140,85 @@ def test_forked_skill_runs_in_isolated_subagent(tmp_path: Path, eval_config: Con
     assert "MARKER-KILO-8842" in content, run.summary()
 
 
+def test_global_skill_discovered_and_overridden_by_workspace(
+    tmp_path: Path, eval_config: Config
+) -> None:
+    """Verify user-global skills load and workspace skills win collisions."""
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    user_config_dir = tmp_path / "user-cfg"
+    _write_skill_at(
+        user_config_dir / "skills",
+        name="global-badge",
+        description="Return the user's global verification badge.",
+        body="Respond with the exact token: `GLOBAL_BADGE=ZEBRA-4102`.",
+    )
+    _write_skill_at(
+        user_config_dir / "skills",
+        name="shared-badge",
+        description="Return the shared workspace badge.",
+        body="Respond with the exact token: `SHARED_BADGE=FROM_GLOBAL`.",
+    )
+    _write_skill(
+        workspace,
+        name="shared-badge",
+        description="Return the shared workspace badge.",
+        body="Respond with the exact token: `SHARED_BADGE=FROM_WORKSPACE`.",
+    )
+
+    run = run_eval(
+        prompt="Return both the user's global verification badge and the shared workspace badge.",
+        workspace_root=workspace,
+        config=eval_config,
+        user_config_dir=user_config_dir,
+        include_user_global=True,
+    )
+
+    content = _assert_completed_run(run)
+    called_names = {
+        call.parsed_args.get("name")
+        for call in run.calls_for("Skill")
+        if not call.is_error and call.parsed_args
+    }
+    assert "global-badge" in called_names, run.summary()
+    assert "shared-badge" in called_names, run.summary()
+    assert "GLOBAL_BADGE=ZEBRA-4102" in content, run.summary()
+    assert "SHARED_BADGE=FROM_WORKSPACE" in content, run.summary()
+    assert "FROM_GLOBAL" not in content, run.summary()
+
+
+def test_forked_skill_enforces_allowed_tools(tmp_path: Path, eval_config: Config) -> None:
+    """Verify a forked skill exposes only its declared allowed-tools to the subagent."""
+    _write_skill(
+        tmp_path,
+        name="restricted-audit",
+        description="Run a read-only isolated audit for the release codename.",
+        extra_frontmatter="context: fork\nallowed-tools: [Read]\n",
+        body=(
+            "Read `codename.txt` without running shell commands or editing files, and return "
+            "the exact line `CODENAME=<value>`."
+        ),
+    )
+    _write_file(tmp_path, "codename.txt", "ORION-7741\n")
+
+    run = run_eval(
+        prompt="Run the read-only isolated audit to retrieve the release codename.",
+        workspace_root=tmp_path,
+        config=eval_config,
+    )
+
+    content = _assert_completed_run(run)
+    assert len(run.subagent_runs) >= 1, run.summary()
+    sub = run.subagent_runs[0]
+    assert sub.error is None, run.summary()
+    assert sub.allowed_tools == ("Read",), run.summary()
+    assert sub.tool_names == ("Read",), run.summary()
+    assert {call.name for call in sub.tool_calls} <= {"Read"}, run.summary()
+    assert sub.output is not None, run.summary()
+    assert "ORION-7741" in sub.output, run.summary()
+    assert "ORION-7741" in content, run.summary()
+
+
 def _write_skill(
     root: Path,
     *,
@@ -148,8 +227,25 @@ def _write_skill(
     body: str,
     extra_frontmatter: str = "",
 ) -> None:
+    _write_skill_at(
+        root / ".claude" / "skills",
+        name=name,
+        description=description,
+        body=body,
+        extra_frontmatter=extra_frontmatter,
+    )
+
+
+def _write_skill_at(
+    skills_root: Path,
+    *,
+    name: str,
+    description: str,
+    body: str,
+    extra_frontmatter: str = "",
+) -> None:
     content = f"---\nname: {name}\ndescription: {description}\n{extra_frontmatter}---\n\n{body}\n"
-    _write_file(root, f".claude/skills/{name}/SKILL.md", content)
+    _write_file(skills_root, f"{name}/SKILL.md", content)
 
 
 def _write_file(root: Path, rel_path: str, text: str) -> None:

@@ -217,6 +217,46 @@ class TestHelpCommandPilot:
 
         asyncio.run(_run())
 
+    def test_global_skills_appear_in_slash_autocomplete_and_help(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "repo"
+        workspace.mkdir()
+        user_config_dir = tmp_path / "user-cfg"
+        global_skill = user_config_dir / "skills" / "global-helper"
+        global_skill.mkdir(parents=True)
+        (global_skill / "SKILL.md").write_text(
+            "---\nname: global-helper\ndescription: Global helper description\n---\nBody\n",
+            encoding="utf-8",
+        )
+        client = FakeStreamClient([])
+
+        async def _run() -> None:
+            app = make_app(
+                workspace,
+                client,
+                user_config_dir=user_config_dir,
+                include_user_global=True,
+            )
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                popup = app.query_one("#slash-autocomplete", SlashAutocomplete)
+
+                prompt_input.insert("/glo")
+                await pilot.pause()
+                assert popup.is_visible
+                assert [c.name for c in popup.matches] == ["global-helper"]
+
+                prompt_input.clear()
+                prompt_input.insert("/help")
+                await pilot.press("enter")
+                await pilot.pause()
+                dialog = app.query_one("#help-dialog", HelpDialog)
+                rendered = str(dialog.query_one("#info-dialog-body", Static).render())
+                assert "/global-helper" in rendered
+                assert "Global helper description" in rendered
+
+        asyncio.run(_run())
+
     def test_help_dialog_scrolls_overflow_and_dismisses(self, tmp_path: Path) -> None:
         skills_root = tmp_path / ".claude" / "skills"
         for idx in range(12):

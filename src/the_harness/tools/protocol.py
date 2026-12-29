@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from the_harness.skills.skill import AsyncSubagentRunner as SubagentRunner
 from the_harness.utils.files import FileSnapshot
 from the_harness.utils.images import DEFAULT_MAX_IMAGE_BYTES, ImagePayload
 
@@ -15,7 +16,6 @@ if TYPE_CHECKING:
 RiskTier = Literal["read_only", "write", "execute"]
 ToolOutputStream = Literal["stdout", "stderr"]
 ToolOutputCallback = Callable[[ToolOutputStream, str], Awaitable[None] | None]
-SubagentRunner = Callable[[str], Awaitable[str | None]]
 
 __all__ = [
     "FileSnapshot",
@@ -42,6 +42,8 @@ class ToolContext:
     supports_vision: bool = True
     max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
     result_images: list[ImagePayload] = field(default_factory=list)
+    user_config_dir: Path | None = None
+    include_user_global: bool = True
 
 
 class Tool(Protocol):

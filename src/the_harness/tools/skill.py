@@ -29,7 +29,11 @@ class SkillTool:
         """Resolve and execute the named skill relative to ``ctx.workspace_root``."""
         name = require_str(args, "name")
         raw_args = optional_str(args, "args")
-        skills = identified_claude_skills(workspace_root=ctx.workspace_root)
+        skills = identified_claude_skills(
+            workspace_root=ctx.workspace_root,
+            user_config_dir=ctx.user_config_dir,
+            include_user_global=ctx.include_user_global,
+        )
         if name in skills:
             arguments = raw_args or ""
             return await skills[name].resolve(arguments, subagent_runner=ctx.subagent_runner)

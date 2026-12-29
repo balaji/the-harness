@@ -35,6 +35,9 @@ class PermissionMode(StrEnum):
     full_auto = "full_auto"
 
 
+DEFAULT_PERMISSION_MODE: PermissionMode = PermissionMode.auto_edit
+
+
 PERMISSION_MODE_CYCLE: tuple[PermissionMode, ...] = (
     PermissionMode.plan,
     PermissionMode.ask,
@@ -111,7 +114,7 @@ class PermissionPolicy:
 
     def __init__(
         self,
-        mode: PermissionMode | str = PermissionMode.ask,
+        mode: PermissionMode | str = DEFAULT_PERMISSION_MODE,
         approval_callback: ApprovalCallback | None = None,
         rules: PermissionRules | None = None,
     ) -> None:

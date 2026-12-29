@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -11,6 +11,9 @@ from the_harness.config import (
     HooksConfig,
     load_config,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _load(
@@ -126,6 +129,33 @@ command = "echo nope"
         assert hooks.enabled is False
         assert hooks.active_hooks_for("SessionStart", workspace_root=tmp_path) == ()
 
+    def test_project_enabled_false_only_disables_project_hooks(self, tmp_path: Path) -> None:
+        user_toml = """
+[[hooks.PreToolUse]]
+command = "echo user"
+"""
+        project_toml = """
+[hooks]
+enabled = false
+
+[[hooks.PreToolUse]]
+command = "echo project"
+"""
+        hooks = _load(tmp_path, user_toml=user_toml, project_toml=project_toml)
+        assert hooks.enabled is True
+        assert [(h.command, h.enabled, h.source) for h in hooks.pre_tool_use] == [
+            ("echo user", True, "user"),
+            ("echo project", False, "project"),
+        ]
+        trusted = HooksConfig(
+            enabled=hooks.enabled,
+            allow_project_hooks=True,
+            pre_tool_use=hooks.pre_tool_use,
+        )
+        assert [
+            h.command for h in trusted.active_hooks_for("PreToolUse", workspace_root=tmp_path)
+        ] == ["echo user"]
+
 
 class TestHooksConfigValidation:
     @pytest.mark.parametrize(
@@ -162,6 +192,8 @@ class TestHooksConfigValidation:
             ("[hooks]\nallow_project_hooks = 'true'", "must be a boolean"),
             ("[hooks]\ntrusted_project_roots = 'foo'", "list of strings"),
             ("[hooks]\ntrusted_project_roots = ['   ']", "non-empty strings"),
+            ("[hooks]\ntrusted_project_roots = ['.']", "absolute"),
+            ("[hooks]\ntrusted_project_roots = ['relative/dir']", "absolute"),
         ],
     )
     def test_invalid_user_config_rejected(self, tmp_path: Path, toml_text: str, match: str) -> None:
@@ -246,5 +278,3 @@ class TestHooksEnvAndTrust:
             proj_hook,
         )
         assert trusted_cfg.skipped_project_hooks(tmp_path) == ()
-
-        assert Path(tmp_path).exists()

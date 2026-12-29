@@ -19,7 +19,7 @@ from the_harness.runtime.permissions import (
     format_fail_closed_denial,
     format_user_denial,
 )
-from the_harness.utils.files import resolve_tool_path
+from the_harness.utils.files import capture_file_snapshot, resolve_tool_path
 
 if TYPE_CHECKING:
     from the_harness.runtime.checkpoints import CheckpointStore
@@ -151,6 +151,30 @@ async def capture_pre_mutation(
         return
     target = resolve_tool_path(file_path, exec_ctx.ctx.workspace_root)
     await asyncio.to_thread(store.capture, target)
+
+
+async def refresh_file_snapshot(
+    tool_name: str,
+    args: dict[str, Any],
+    exec_ctx: ToolExecutionContext,
+) -> None:
+    """Refresh a tracked ``Write``/``Edit`` snapshot after a ``PostToolUse`` hook runs."""
+    if tool_name not in _MUTATING_TOOLS:
+        return
+    file_path = args.get("file_path")
+    if not isinstance(file_path, str) or not file_path:
+        return
+    target = resolve_tool_path(file_path, exec_ctx.ctx.workspace_root)
+    if target not in exec_ctx.ctx.file_snapshots:
+        return
+    try:
+        raw = await asyncio.to_thread(target.read_bytes)
+    except FileNotFoundError:
+        exec_ctx.ctx.file_snapshots.pop(target, None)
+        return
+    except OSError:
+        return
+    exec_ctx.ctx.file_snapshots[target] = capture_file_snapshot(target, raw)
 
 
 async def execute_prepared_to_queue(  # noqa: PLR0913

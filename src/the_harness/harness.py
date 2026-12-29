@@ -478,6 +478,7 @@ class Harness:
             except BackendPreflightError as exc:
                 yield TurnError(turn=1, message=str(exc), cause=exc.cause)
                 return
+            await self.run_session_start_hooks(session, resumed=False, source="new")
             async with aclosing(self._stream_and_persist(backend, session)) as events:
                 async for event in events:
                     yield event
@@ -725,10 +726,10 @@ class Harness:
         )
         image_blocks = tuple(ImageBlock.from_payload(img) for img in resolution.images)
         session.add_user_message(resolution.content, content_blocks=image_blocks)
-        await self.run_session_start_hooks(session, resumed=False, source="new")
         final_content: str | None = None
         try:
             backend = self._get_or_create_cli_backend(config)
+            await self.run_session_start_hooks(session, resumed=False, source="new")
             async with aclosing(self._stream_and_persist(backend, session)) as events:
                 async for event in events:
                     if on_event is not None:

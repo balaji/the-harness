@@ -15,6 +15,7 @@ from the_harness.runtime.tool_execution import (
     capture_pre_mutation,
     classify_execution_result,
     execute_prepared_to_queue,
+    refresh_file_snapshot,
     request_tool_approval,
 )
 from the_harness.session import ImageBlock
@@ -297,20 +298,22 @@ class _BatchRunner:
                     exec_ctx=self._exec_ctx,
                     queue=queue,
                 )
-                is_error, status = classify_execution_result(item.tool.name, result)
-                post_annotations: tuple[str, ...] = ()
-                if self._exec_ctx.hook_runner is not None:
-                    post_outcome = await self._exec_ctx.hook_runner.run_post_tool_use(
-                        turn=self._turn,
-                        session=self._exec_ctx.session,
-                        tool_call=item.tool_call,
-                        tool=item.tool,
-                        args=item.args,
-                        tool_output=result,
-                        status=status,
-                        is_error=is_error,
-                    )
-                    post_annotations = post_outcome.annotations
+            is_error, status = classify_execution_result(item.tool.name, result)
+            post_annotations: tuple[str, ...] = ()
+            if self._exec_ctx.hook_runner is not None:
+                post_outcome = await self._exec_ctx.hook_runner.run_post_tool_use(
+                    turn=self._turn,
+                    session=self._exec_ctx.session,
+                    tool_call=item.tool_call,
+                    tool=item.tool,
+                    args=item.args,
+                    tool_output=result,
+                    status=status,
+                    is_error=is_error,
+                )
+                post_annotations = post_outcome.annotations
+                if not is_error and post_outcome.results:
+                    await refresh_file_snapshot(item.tool.name, item.args, self._exec_ctx)
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001

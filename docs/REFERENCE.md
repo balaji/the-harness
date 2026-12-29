@@ -287,7 +287,7 @@ command = "notify-send 'turn finished'"
 ```
 
 - **Supported events:** `PreToolUse`, `PostToolUse`, `SessionStart`, and `TurnComplete`. Hooks merge additively across layers (user hooks run before project hooks in declared order).
-- **Settings:** `enabled` (boolean; project config cannot re-enable hooks disabled in user config), `default_timeout_seconds` (finite number `> 0` and `<= 600`, default `10.0`), and per-hook `command` (required non-empty string), `timeout_seconds`, and `enabled`.
+- **Settings:** `enabled` (boolean; in user config controls hooks globally, while in project config `enabled = false` disables only project-declared hooks and cannot disable user hooks or re-enable globally disabled hooks), `default_timeout_seconds` (finite number `> 0` and `<= 600`, default `10.0`), `trusted_project_roots` (user config only; entries must be absolute or `~`-prefixed paths), and per-hook `command` (required non-empty string), `timeout_seconds`, and `enabled`.
 - **Matchers (`PreToolUse` / `PostToolUse` only):** Optional `matcher` accepts a glob string (including `|`-separated alternatives like `"Write|Edit"`) or a non-empty list of glob strings (`fnmatchcase` against tool names). Omitting `matcher` matches all tools. Passing `matcher` on `SessionStart` or `TurnComplete` raises `ConfigError`.
 - **Execution contract:** Hooks run via `run_shell_process` in `workspace_root` with `start_new_session=True`, bounded timeouts, and process-group `SIGKILL` cleanup on timeout or cancellation. Hooked tools execute as sequential barriers while unhooked read-only calls still run concurrently.
 - **JSON stdin payload & env vars:** Every hook receives a JSON object on `stdin` containing `hook_event`, `session_id`, `workspace_root`, `cwd`, `provider`, `model`, `permission_mode`, and `timestamp` (UTC ISO-8601), plus event-specific fields:
@@ -298,10 +298,12 @@ command = "notify-send 'turn finished'"
   - Environment variables exported to every hook: `HARNESS_HOOK_EVENT`, `HARNESS_SESSION_ID`, `HARNESS_WORKSPACE_ROOT`, and `HARNESS_TOOL_NAME` (for tool hooks).
 - **Decisions & annotations:**
   - `PermissionPolicy` hard denials (`plan` mode, `deny_commands`, `deny_paths`) always run **before** `PreToolUse` hooks.
-  - `PreToolUse` fails closed: non-zero exit, timeout, spawn error, or exit `0` with JSON `{"decision": "block" | "deny", "reason": "..."}` blocks the tool call (skipping any `ApprovalRequired` prompt) and returns redacted, bounded feedback to the model as a denied `ToolCallResult`.
+  - `PreToolUse` fails closed: non-zero exit, timeout, spawn error, exit `0` with JSON `{"decision": "block" | "deny", "reason": "..."}`, or exit `0` with an unrecognized `"decision"` value (only `"allow"`, `"block"`, and `"deny"` are recognized) blocks the tool call (skipping any `ApprovalRequired` prompt) and returns redacted, bounded feedback to the model as a denied `ToolCallResult`.
   - Exit `0` with JSON containing a non-empty `"annotation"`, `"message"`, or `"additionalContext"` string attaches `[PreToolUse hook]: ...` or `[PostToolUse hook]: ...` notes to the tool result without changing its status.
+  - When a `PostToolUse` hook runs after a successful `Write` or `Edit`, tracked file snapshots are refreshed so formatting hooks (such as `ruff format`) do not trigger false stale-read errors on the next edit.
   - `PostToolUse`, `SessionStart`, and `TurnComplete` failures/timeouts are logged as warnings (redacted) and are strictly non-fatal.
   - Subagents inherit `PreToolUse`/`PostToolUse` hooks without firing user-level `SessionStart`/`TurnComplete`.
+  - Delegated CLI backends (such as `agy_acp`) run `SessionStart` (after preflight succeeds) and `TurnComplete` hooks, but do not run `PreToolUse` or `PostToolUse` hooks because tool calls execute inside the delegated CLI process.
 - **Project-level trust boundary:** Untrusted project hooks in `.harness/config.toml` are skipped with a warning log (and a TUI warning notice) unless opted in via `[hooks] trusted_project_roots` or `allow_project_hooks = true` in `~/.config/the-harness/config.toml`, or `HARNESS_ALLOW_PROJECT_HOOKS=1`. Declaring `allow_project_hooks` or `trusted_project_roots` inside `.harness/config.toml` raises `ConfigError`.
 - **Environment overrides:** `HARNESS_HOOKS_ENABLED` and `HARNESS_ALLOW_PROJECT_HOOKS` accept `true`/`false`/`1`/`0`/`yes`/`no` (raising `ConfigError` on invalid values).
 

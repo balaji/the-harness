@@ -24,6 +24,7 @@ SessionStartSource = Literal["new", "resume", "clear"]
 MAX_HOOK_TOOL_OUTPUT_CHARS = 65_536
 MAX_HOOK_FEEDBACK_CHARS = 4_096
 
+_ALLOW_DECISIONS = frozenset({"allow"})
 _BLOCK_DECISIONS = frozenset({"block", "deny"})
 _ANNOTATION_KEYS = ("annotation", "message", "additionalContext")
 logger = logging.getLogger(__name__)
@@ -344,7 +345,7 @@ class HookRunner:
                 logger.warning(
                     "%s hook failed (%s): %s",
                     hook.event,
-                    hook.command,
+                    redact_secrets(hook.command, secrets),
                     redact_secrets(proc.error or "timed out", secrets),
                 )
             elif proc.returncode != 0:
@@ -353,7 +354,7 @@ class HookRunner:
                     "%s hook exited with code %s (%s): %s",
                     hook.event,
                     proc.returncode,
-                    hook.command,
+                    redact_secrets(hook.command, secrets),
                     redact_secrets(detail, secrets),
                 )
             else:
@@ -387,7 +388,11 @@ class HookRunner:
         )
         if proc.timed_out or proc.error:
             reason = _sanitize(proc.error or f"timed out after {hook.timeout_seconds}s", secrets)
-            logger.warning("PreToolUse hook failed (%s): %s", hook.command, reason)
+            logger.warning(
+                "PreToolUse hook failed (%s): %s",
+                redact_secrets(hook.command, secrets),
+                reason,
+            )
             return HookRunResult(
                 hook=hook,
                 returncode=proc.returncode,
@@ -402,25 +407,45 @@ class HookRunner:
         parsed = _parse_json_object(proc.stdout)
         if proc.returncode == 0:
             decision = parsed.get("decision") if parsed is not None else None
-            if isinstance(decision, str) and decision.strip().lower() in _BLOCK_DECISIONS:
-                raw_reason = _first_str(parsed, ("reason", "message")) or (
-                    proc.stderr.strip() or "Blocked by PreToolUse hook"
-                )
-                reason = _sanitize(raw_reason, secrets)
-                return HookRunResult(
-                    hook=hook,
-                    returncode=0,
-                    stdout=proc.stdout,
-                    stderr=proc.stderr,
-                    blocked=True,
-                    feedback=f"Error: Tool call blocked by PreToolUse hook: {reason}",
-                )
+            if decision is not None:
+                normalized = decision.strip().lower() if isinstance(decision, str) else ""
+                if normalized in _BLOCK_DECISIONS:
+                    raw_reason = _first_str(parsed, ("reason", "message")) or (
+                        proc.stderr.strip() or "Blocked by PreToolUse hook"
+                    )
+                    reason = _sanitize(raw_reason, secrets)
+                    return HookRunResult(
+                        hook=hook,
+                        returncode=0,
+                        stdout=proc.stdout,
+                        stderr=proc.stderr,
+                        blocked=True,
+                        feedback=f"Error: Tool call blocked by PreToolUse hook: {reason}",
+                    )
+                if normalized not in _ALLOW_DECISIONS:
+                    reason = _sanitize(
+                        f"unrecognized PreToolUse decision {decision!r}",
+                        secrets,
+                    )
+                    logger.warning(
+                        "PreToolUse hook returned unrecognized decision (%s): %s",
+                        redact_secrets(hook.command, secrets),
+                        reason,
+                    )
+                    return HookRunResult(
+                        hook=hook,
+                        returncode=0,
+                        stdout=proc.stdout,
+                        stderr=proc.stderr,
+                        blocked=True,
+                        feedback=f"Error: Tool call blocked by PreToolUse hook: {reason}",
+                    )
             return HookRunResult(
                 hook=hook,
                 returncode=0,
                 stdout=proc.stdout,
                 stderr=proc.stderr,
-                annotation=_extract_annotation(proc.stdout, secrets),
+                annotation=_annotation_from_parsed(parsed, secrets),
             )
 
         raw_reason = _extract_text_detail(proc.stdout, proc.stderr, proc.returncode, parsed=parsed)
@@ -428,7 +453,7 @@ class HookRunner:
         logger.info(
             "PreToolUse hook blocked tool call (exit %s, %s): %s",
             proc.returncode,
-            hook.command,
+            redact_secrets(hook.command, secrets),
             reason,
         )
         return HookRunResult(
@@ -462,10 +487,16 @@ def _first_str(mapping: dict[str, Any] | None, keys: Sequence[str]) -> str | Non
     return None
 
 
-def _extract_annotation(stdout: str, secrets: tuple[str, ...]) -> str | None:
-    parsed = _parse_json_object(stdout)
+def _annotation_from_parsed(
+    parsed: dict[str, Any] | None,
+    secrets: tuple[str, ...],
+) -> str | None:
     note = _first_str(parsed, _ANNOTATION_KEYS)
     return _sanitize(note, secrets) if note else None
+
+
+def _extract_annotation(stdout: str, secrets: tuple[str, ...]) -> str | None:
+    return _annotation_from_parsed(_parse_json_object(stdout), secrets)
 
 
 def _extract_text_detail(

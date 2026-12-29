@@ -35,3 +35,11 @@ startup_timeout_seconds = 15.0
 transport = "streamable_http"
 url = "https://api.githubcopilot.com/mcp/"
 bearer_token_env = "GITHUB_PAT_TOKEN"
+
+[hooks]
+enabled = true
+default_timeout_seconds = 10.0
+
+[[hooks.PostToolUse]]
+command = "uv run ruff format >&2; echo '{}'"
+matcher = ["Write", "Edit"]

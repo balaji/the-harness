@@ -202,7 +202,7 @@ class AgentLoop:
         tools_catalog = self._registry.catalog()
         detector = DoomLoopDetector(self._doom_loop_threshold)
         self._auto_compactor.reset()
-        if self._enable_session_hooks and self._hook_runner is not None:
+        if self._enable_session_hooks:
             await self._hook_runner.run_session_start(session, resumed=False, source="new")
         for turn in range(1, self._max_turns + 1):
             async with aclosing(
@@ -259,11 +259,7 @@ class AgentLoop:
 
         terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
         if terminal_event is not None:
-            if (
-                isinstance(terminal_event, TurnComplete)
-                and self._enable_session_hooks
-                and self._hook_runner is not None
-            ):
+            if isinstance(terminal_event, TurnComplete) and self._enable_session_hooks:
                 await self._hook_runner.run_turn_complete(session, terminal_event)
             yield terminal_event
             return

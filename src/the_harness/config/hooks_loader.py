@@ -3,7 +3,8 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 from the_harness.config.hooks_models import (
     HOOK_EVENT_NAMES,
@@ -15,9 +16,6 @@ from the_harness.config.hooks_models import (
     HookSource,
 )
 from the_harness.config.models import ConfigError
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _TRUST_KEYS = frozenset({"allow_project_hooks", "trusted_project_roots"})
 _SETTINGS_KEYS = frozenset({"enabled", "default_timeout_seconds", *_TRUST_KEYS})
@@ -46,7 +44,8 @@ def merge_hooks_config(
         _reject_project_trust_keys(raw, path)
 
     layer_enabled = _optional_bool(raw, "enabled", path, "[hooks]", default=True)
-    enabled = layer_enabled if source == "user" else (base.enabled and layer_enabled)
+    enabled = layer_enabled if source == "user" else base.enabled
+    entries_enabled = True if source == "user" else layer_enabled
     default_timeout = _parse_timeout(
         raw,
         "default_timeout_seconds",
@@ -67,15 +66,17 @@ def merge_hooks_config(
         else base.trusted_project_roots
     )
 
-    pre = base.pre_tool_use + _parse_event_hooks(raw, "PreToolUse", path, default_timeout, source)
+    pre = base.pre_tool_use + _parse_event_hooks(
+        raw, "PreToolUse", path, default_timeout, source, layer_enabled=entries_enabled
+    )
     post = base.post_tool_use + _parse_event_hooks(
-        raw, "PostToolUse", path, default_timeout, source
+        raw, "PostToolUse", path, default_timeout, source, layer_enabled=entries_enabled
     )
     start = base.session_start + _parse_event_hooks(
-        raw, "SessionStart", path, default_timeout, source
+        raw, "SessionStart", path, default_timeout, source, layer_enabled=entries_enabled
     )
     complete = base.turn_complete + _parse_event_hooks(
-        raw, "TurnComplete", path, default_timeout, source
+        raw, "TurnComplete", path, default_timeout, source, layer_enabled=entries_enabled
     )
     return HooksConfig(
         enabled=enabled,
@@ -123,12 +124,14 @@ def _reject_project_trust_keys(raw: Mapping[str, Any], path: Path) -> None:
         )
 
 
-def _parse_event_hooks(
+def _parse_event_hooks(  # noqa: PLR0913
     raw: Mapping[str, Any],
     event: HookEventName,
     path: Path,
     default_timeout: float,
     source: HookSource,
+    *,
+    layer_enabled: bool = True,
 ) -> tuple[HookDefinition, ...]:
     if event not in raw or raw[event] is None:
         return ()
@@ -148,6 +151,7 @@ def _parse_event_hooks(
                 section=section,
                 default_timeout=default_timeout,
                 source=source,
+                layer_enabled=layer_enabled,
             )
         )
     return tuple(parsed)
@@ -161,6 +165,7 @@ def _parse_hook_entry(  # noqa: PLR0913
     section: str,
     default_timeout: float,
     source: HookSource,
+    layer_enabled: bool = True,
 ) -> HookDefinition:
     is_tool_event = event in TOOL_HOOK_EVENTS
     if not is_tool_event and "matcher" in entry:
@@ -178,7 +183,7 @@ def _parse_hook_entry(  # noqa: PLR0913
     command = _parse_command(entry, path, section)
     matchers = _parse_matcher(entry, path, section) if is_tool_event else ()
     timeout = _parse_timeout(entry, "timeout_seconds", path, section, default=default_timeout)
-    enabled = _optional_bool(entry, "enabled", path, section, default=True)
+    enabled = _optional_bool(entry, "enabled", path, section, default=True) and layer_enabled
     return HookDefinition(
         event=event,
         command=command,
@@ -249,7 +254,13 @@ def _parse_trusted_roots(
             raise ConfigError(
                 f"'trusted_project_roots' in '[hooks]' of '{path}' must contain only non-empty strings"
             )
-        cleaned.append(item.strip())
+        stripped = item.strip()
+        if not Path(stripped).expanduser().is_absolute():
+            raise ConfigError(
+                f"'trusted_project_roots' in '[hooks]' of '{path}' must contain only "
+                f"absolute (or '~'-prefixed) paths, got {stripped!r}"
+            )
+        cleaned.append(stripped)
     return tuple(dict.fromkeys(cleaned))
 
 

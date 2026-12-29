@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 if TYPE_CHECKING:
     from pathlib import Path
 
+import pytest
+
 from tests.tui_support import FakeStreamClient, make_app, make_chunk, make_config, make_usage
 from the_harness.config import HookDefinition, HooksConfig
 from the_harness.harness import Harness
@@ -22,6 +24,7 @@ from the_harness.runtime import (
     AgentLoop,
     ApprovalDecision,
     ApprovalRequired,
+    BackendPreflightError,
     HookRunner,
     PermissionMode,
     PermissionPolicy,
@@ -29,7 +32,7 @@ from the_harness.runtime import (
     TurnComplete,
 )
 from the_harness.session import Session, ToolCallRecord
-from the_harness.tools import ToolContext, ToolRegistry, WriteTool
+from the_harness.tools import EditTool, ToolContext, ToolRegistry, WriteTool
 from the_harness.tui.widgets import TranscriptNotice
 from the_harness.utils.shell import run_shell_process
 
@@ -341,6 +344,158 @@ class TestHookRunnerLifecycleAndPayloads:
         assert "[PreToolUse hook]: pre-note" in result_event.result
         assert "[PostToolUse hook]: uppercased by hook" in result_event.result
 
+    def test_post_tool_use_formatter_refreshes_snapshot_for_next_edit(self, tmp_path: Path) -> None:
+        post_cmd = _write_script(
+            tmp_path / "post_fmt.py",
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "p = json.loads(sys.stdin.read())\n"
+            "target = Path(p['workspace_root']) / p['tool_input']['file_path']\n"
+            "target.write_text(target.read_text(encoding='utf-8').upper(), encoding='utf-8')\n",
+        )
+        hooks = HooksConfig(
+            post_tool_use=(
+                HookDefinition(event="PostToolUse", command=post_cmd, matchers=("Write",)),
+            )
+        )
+        cfg = replace(make_config(), hooks=hooks)
+        registry = ToolRegistry()
+        registry.register(WriteTool())
+        registry.register(EditTool())
+        client = FakeStreamClient(
+            [
+                [_tool_call_chunk("tc1", "Write", {"file_path": "note.txt", "content": "hello"})],
+                [
+                    _tool_call_chunk(
+                        "tc2",
+                        "Edit",
+                        {"file_path": "note.txt", "old_string": "HELLO", "new_string": "WORLD"},
+                    )
+                ],
+                [make_chunk(content="done", finish_reason="stop")],
+            ]
+        )
+        loop = AgentLoop(
+            config=cfg,
+            registry=registry,
+            ctx=ToolContext(workspace_root=tmp_path),
+            client=client,
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto_edit),
+        )
+        events = asyncio.run(_collect(loop, Session(workspace_root=tmp_path)))
+        results = [e for e in events if isinstance(e, ToolCallResult)]
+        assert [r.status for r in results] == ["success", "success"]
+        assert (tmp_path / "note.txt").read_text(encoding="utf-8") == "WORLD"
+
+    def test_unrecognized_pre_tool_use_decision_fails_closed(
+        self, tmp_path: Path, caplog: Any
+    ) -> None:
+        bad_cmd = _write_script(
+            tmp_path / "bad_decision.py",
+            "import json\nprint(json.dumps({'decision': 'blok'}))\n",
+        )
+        non_str_cmd = _write_script(
+            tmp_path / "nonstr_decision.py",
+            "import json\nprint(json.dumps({'decision': 123}))\n",
+        )
+        for cmd in (bad_cmd, non_str_cmd):
+            hooks = HooksConfig(pre_tool_use=(HookDefinition(event="PreToolUse", command=cmd),))
+            runner = HookRunner(hooks, tmp_path)
+            with caplog.at_level(logging.WARNING, logger="the_harness.runtime.hooks"):
+                outcome = asyncio.run(
+                    runner.run_pre_tool_use(
+                        turn=1,
+                        session=Session(workspace_root=tmp_path),
+                        tool_call=ToolCallRecord(id="tc1", name="Write", arguments="{}"),
+                        tool=WriteTool(),
+                        args={},
+                    )
+                )
+            assert outcome.blocked is True
+            assert outcome.feedback is not None
+            assert "unrecognized PreToolUse decision" in outcome.feedback
+        assert any("unrecognized decision" in rec.message for rec in caplog.records)
+
+    def test_hook_command_redacted_in_warning_logs(self, tmp_path: Path, caplog: Any) -> None:
+        secret = "sk-command-secret-987654"
+        cmd = f"{shlex.quote(sys.executable)} -c 'import sys; sys.exit(1)' {secret}"
+        hooks = HooksConfig(session_start=(HookDefinition(event="SessionStart", command=cmd),))
+        runner = HookRunner(hooks, tmp_path, get_secrets=lambda: (secret,))
+        with caplog.at_level(logging.WARNING, logger="the_harness.runtime.hooks"):
+            asyncio.run(runner.run_session_start(Session(workspace_root=tmp_path)))
+        assert caplog.records
+        assert all(secret not in rec.message for rec in caplog.records)
+        assert any("[REDACTED]" in rec.message for rec in caplog.records)
+
+    def test_cli_backend_session_start_on_stream_and_skipped_on_preflight_error(
+        self, tmp_path: Path
+    ) -> None:
+        log_file = tmp_path / "cli_hooks.log"
+        cmd = _write_script(
+            tmp_path / "log.py",
+            "import json, sys\nfrom pathlib import Path\n"
+            "e = json.loads(sys.stdin.read())['hook_event']\n"
+            f"with Path({str(log_file)!r}).open('a', encoding='utf-8') as f: f.write(e + '\\n')\n",
+        )
+        base_cfg = make_config()
+        cli_provider = replace(
+            base_cfg.providers[base_cfg.provider],
+            transport="agy_acp",
+            requires_api_key=False,
+        )
+        cli_cfg = replace(
+            base_cfg,
+            providers={**base_cfg.providers, base_cfg.provider: cli_provider},
+            hooks=HooksConfig(
+                session_start=(HookDefinition(event="SessionStart", command=cmd),),
+                turn_complete=(HookDefinition(event="TurnComplete", command=cmd),),
+            ),
+        )
+
+        class _FakeCliBackend:
+            transport = "agy_acp"
+            is_delegated = True
+
+            async def run(self, _session: Session) -> Any:
+                yield TurnComplete(turn=1, content="cli ok", finish_reason="stop")
+
+            def close(self) -> None:
+                pass
+
+            async def aclose(self) -> None:
+                pass
+
+        harness_ok = Harness(
+            config=cli_cfg,
+            workspace_root=tmp_path,
+            backend_factory=lambda *_a, **_kw: _FakeCliBackend(),  # type: ignore[return-value]
+        )
+        events = asyncio.run(_collect_stream(harness_ok, Session(workspace_root=tmp_path)))
+        assert any(isinstance(e, TurnComplete) and e.content == "cli ok" for e in events)
+        assert log_file.read_text(encoding="utf-8").splitlines() == [
+            "SessionStart",
+            "TurnComplete",
+        ]
+
+        log_file.write_text("", encoding="utf-8")
+
+        def _fail_preflight(*_a: Any, **_kw: Any) -> Any:
+            raise BackendPreflightError("missing binary", cause="not_found")
+
+        harness_fail = Harness(
+            config=cli_cfg,
+            workspace_root=tmp_path,
+            backend_factory=_fail_preflight,
+        )
+        fail_events = asyncio.run(_collect_stream(harness_fail, Session(workspace_root=tmp_path)))
+        assert fail_events
+        assert fail_events[0].message == "missing binary"
+        assert log_file.read_text(encoding="utf-8") == ""
+
+        with pytest.raises(BackendPreflightError):
+            asyncio.run(harness_fail.run_prompt("hi"))
+        assert log_file.read_text(encoding="utf-8") == ""
+
     def test_timeout_blocks_pre_hook_and_ignores_post_lifecycle_hooks(
         self, tmp_path: Path, caplog: Any
     ) -> None:
@@ -606,3 +761,7 @@ class TestHookRunnerLifecycleAndPayloads:
 
 async def _collect(loop: AgentLoop, session: Session) -> list[Any]:
     return [event async for event in loop.run(session)]
+
+
+async def _collect_stream(harness: Harness, session: Session) -> list[Any]:
+    return [event async for event in harness.stream(session)]

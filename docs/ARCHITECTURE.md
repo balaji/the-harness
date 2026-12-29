@@ -137,7 +137,7 @@ flowchart TD
 
 ### Add a built-in TUI slash command
 1. Register its `SlashCommand` entry in `BUILTIN_SLASH_COMMANDS` (`src/the_harness/tui/autocomplete.py`).
-2. Add it to `_EXACT_COMMANDS` or `_ARG_COMMANDS` and implement handling in `src/the_harness/tui/commands.py` (or `tui/app.py` if it manipulates TUI widgets/session state directly).
+2. Add it to `_EXACT_COMMANDS` or `_ARG_COMMANDS` and implement handling in `src/the_harness/tui/commands.py`. For a command that renders widgets or mutates session state, put the worker logic in the module that owns that surface (e.g. `tui/compaction.py`, `tui/shell.py`, `tui/resume.py`, `tui/undo.py`) and call it from a thin `@work` wrapper in `tui/app.py`.
 3. Add unit tests under `tests/` and document it in `docs/REFERENCE.md`.
 
 ### Add a configuration field or provider option

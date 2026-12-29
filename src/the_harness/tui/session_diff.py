@@ -18,6 +18,7 @@ from the_harness.tui.diff import (
 )
 from the_harness.tui.styles import SESSION_DIFF_CSS
 from the_harness.tui.tool_format import parse_tool_arguments
+from the_harness.tui.widgets import TranscriptNotice
 from the_harness.utils.files import display_path, resolve_tool_path
 from the_harness.utils.git import collect_git_diff, list_tracked_paths
 
@@ -26,6 +27,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from textual.app import ComposeResult
+
+    from the_harness.tui.composer import PromptComposer
+    from the_harness.tui.widgets import TranscriptView
 
 MAX_SESSION_DIFF_LINES = 500
 MAX_UNTRACKED_DIFF_BYTES = 256 * 1024
@@ -228,6 +232,22 @@ def format_session_diff_notice(report: SessionDiffReport) -> tuple[str, str] | N
     if not report.has_changes:
         return (CLEAN_WORKSPACE_NOTICE, "notice-info")
     return None
+
+
+async def present_session_diff(
+    report: SessionDiffReport,
+    *,
+    transcript: TranscriptView,
+    composer: PromptComposer,
+) -> None:
+    """Mount the ``/diff`` notice and diff view into the transcript, then refocus the composer."""
+    notice = format_session_diff_notice(report)
+    if notice is not None:
+        await transcript.mount(TranscriptNotice(notice[0], classes=notice[1]))
+    if report.has_changes:
+        await transcript.mount(SessionDiffView(report))
+    transcript.follow_if_enabled(force=True)
+    composer.focus_input()
 
 
 def render_session_diff(

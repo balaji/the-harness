@@ -173,7 +173,7 @@ requires_api_key = true
 catalog_provider = "openai"
 ```
 
-Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MAX_IMAGE_BYTES`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MAX_IMAGE_BYTES`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_MCP_ENABLED`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
 
 ### LSP Configuration
 
@@ -199,6 +199,35 @@ language_id = "zig"
 - Supported `[lsp]` keys: `enabled`, `request_timeout_seconds` (> 0), `diagnostics_wait_seconds` (>= 0), and `servers`.
 - Supported `[lsp.servers.<name>]` keys: `enabled`, `command` (argv list), `extensions` (dot-prefixed list), `language_id`, `extension_to_language`, and `initialization_options`. Unknown keys or invalid values raise `ConfigError`.
 - `HARNESS_LSP_ENABLED` accepts `true`/`false`/`1`/`0`/`yes`/`no` and overrides TOML.
+
+### MCP Configuration
+
+The optional `[mcp]` table connects `the-harness` to external MCP (Model Context Protocol) servers over `stdio` (NDJSON JSON-RPC 2.0) or Streamable HTTP (`application/json` and `text/event-stream` SSE). Discovered tools are registered dynamically into the session's `ToolRegistry` as `mcp__<server>__<tool>` (sanitized and capped at `64` characters with SHA-256 suffix disambiguation on truncation or collision):
+
+```toml
+[mcp]
+enabled = true
+request_timeout_seconds = 30.0
+startup_timeout_seconds = 15.0
+
+[mcp.servers.filesystem]
+command = ["npx", "-y", "@modelcontextprotocol/server-filesystem"]
+args = ["."]
+env_vars = ["NODE_ENV"]
+
+[mcp.servers.docs]
+transport = "streamable_http" # alias: "http"
+url = "https://mcp.example.com/mcp"
+bearer_token_env = "DOCS_MCP_TOKEN"
+headers_env = { "X-Team" = "DOCS_TEAM_ID" }
+```
+
+- Server names must match `[A-Za-z0-9][A-Za-z0-9_-]*` without `__`.
+- Raw secret keys (`api_key`, `token`, `secret`, `password`, `bearer_token`, `auth_token`, `authorization`), raw `env`/`headers` tables, and embedded URL credentials are **rejected** with `ConfigError`; always reference host environment variables via `env_vars`, `headers_env`, or `bearer_token_env`.
+- `stdio` servers receive only safe OS baseline environment variables plus explicitly declared `env_vars` (unrelated LLM API keys are not inherited).
+- `HARNESS_MCP_ENABLED` accepts `true`/`false`/`1`/`0`/`yes`/`no` and overrides TOML.
+- Startup failures, missing binaries, disconnects, and request timeouts degrade gracefully per server without crashing the harness; `Harness.close()` / `Harness.aclose()` unregisters dynamic tools and terminates subprocesses / sends HTTP `DELETE` session cleanup.
+- MCP tools default to `risk_tier = "execute"` and external-access classification under `PermissionPolicy`: denied in `plan` mode, prompt for approval in `ask`/`auto_edit` (fail-closed exit code `5` in headless mode without a handler), and auto-allowed in `full_auto` unless blocked by `deny_tools`. Session grants scope per tool (`mcp__<server>__<tool>`).
 
 ### Web Search Configuration
 
@@ -239,11 +268,14 @@ allow_commands = ["git status", "git diff", "pytest", "ruff"]
 deny_commands = ["git push --force", "rm -rf"]
 allow_paths = ["src/**", "tests/**"]
 deny_paths = ["**/.env*", "**/secrets/**"]
+allow_tools = ["mcp__docs__*"]
+deny_tools = ["mcp__docs__delete_*"]
 ```
 
 - Rules are merged **additively** across user and project configs (project rules augment global rules).
 - `allow_commands`/`deny_commands` are tokenized command prefixes: a rule matches when the (shell-parsed) command tokens start with the rule's tokens. Allow matching requires a single unchained command (no `&&`, `;`, `|`, subshells, etc.), while deny matching also applies to each chained segment, so `git status && rm -rf /` is denied when `rm -rf` is denied but never allowed by `git status`.
 - `allow_paths`/`deny_paths` use glob matching (`**`, workspace-relative paths like `src/**`, `~/` home paths, and absolute paths). `deny_paths` applies to path-accepting tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `LSP`) and the `Bash` `cwd`; `allow_paths` applies only to path-accepting tools (use `allow_commands` for `Bash`).
+- `allow_tools`/`deny_tools` use case-sensitive glob matching (`fnmatchcase`) against tool names (e.g., `mcp__<server>__*`). `deny_tools` wins across all permission modes (including `full_auto`) and overrides `allow_tools`; `allow_tools` never weakens `plan` mode or sensitive-path guardrails.
 - **Deny always wins**: any matching deny rule hard-denies the call across all permission modes (including `full_auto`) with `stop_reason` `permission_denied` (exit code 5), overriding allow rules. Existing sensitive-path and `plan` guardrails are never weakened by allow rules; a matching allow rule auto-approves the call without an `ApprovalRequired` prompt (unless deny or guardrails apply).
 - Unknown keys in `[permissions]`, invalid rule types, malformed command quotes, or empty patterns raise `ConfigError` at load time.
 

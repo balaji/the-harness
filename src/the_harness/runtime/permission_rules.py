@@ -9,6 +9,7 @@ from the_harness.runtime.guardrails import (
     match_allow_command,
     match_deny_commands,
     match_path_rules,
+    match_tool_rules,
 )
 
 if TYPE_CHECKING:
@@ -27,6 +28,9 @@ def match_deny_rule(
     workspace_root: Path | None = None,
 ) -> str | None:
     """Return the first configured deny rule matching this invocation."""
+    tool_match = match_tool_rules(tool_name, rules.deny_tools)
+    if tool_match is not None:
+        return tool_match
     if tool_name == "Bash":
         command = args.get("command")
         if isinstance(command, str) and command.strip():
@@ -49,6 +53,9 @@ def match_allow_rule(
     workspace_root: Path | None = None,
 ) -> str | None:
     """Return a matched allow rule name, or ``None`` when nothing matches."""
+    tool_match = match_tool_rules(tool_name, rules.allow_tools)
+    if tool_match is not None:
+        return tool_match
     if tool_name == "Bash":
         command = args.get("command")
         if isinstance(command, str) and command.strip():

@@ -17,10 +17,16 @@ from the_harness.config.defaults import (
     USER_CONFIG_PATH,
 )
 from the_harness.config.lsp_loader import merge_lsp_config
+from the_harness.config.mcp_loader import (
+    apply_mcp_env_overrides,
+    merge_mcp_config,
+    validate_mcp_config,
+)
 from the_harness.config.models import (
     Config,
     ConfigError,
     LSPConfig,
+    MCPConfig,
     ModelSpec,
     PermissionRules,
     ProviderProfile,
@@ -56,6 +62,7 @@ class _ConfigState:
     max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
     lsp: LSPConfig = field(default_factory=LSPConfig)
+    mcp: MCPConfig = field(default_factory=MCPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
 
 
@@ -93,6 +100,7 @@ def load_config(  # noqa: PLR0913
         DEFAULT_MAX_IMAGE_BYTES,
         PermissionRules(),
         LSPConfig(),
+        MCPConfig(),
         WebSearchConfig(),
     )
 
@@ -151,6 +159,7 @@ def _apply_toml_layer(
         max_image_bytes=optional_positive_int(data, "max_image_bytes", path, state.max_image_bytes),
         permission_rules=state.permission_rules.merged_with(parse_permission_rules(data, path)),
         lsp=merge_lsp_config(state.lsp, data, path),
+        mcp=merge_mcp_config(state.mcp, data, path),
         web_search=merge_web_search_config(state.web_search, data, path),
     )
 
@@ -175,6 +184,7 @@ def _apply_env_overrides(
     )
     max_image_bytes = _env_positive_int(env, "HARNESS_MAX_IMAGE_BYTES", state.max_image_bytes)
     lsp = _apply_lsp_env_overrides(env, state.lsp)
+    mcp = apply_mcp_env_overrides(env, state.mcp)
     web_search = apply_web_search_env_overrides(env, state.web_search)
     return _ConfigState(
         provider=provider,
@@ -186,6 +196,7 @@ def _apply_env_overrides(
         max_image_bytes=max_image_bytes,
         permission_rules=state.permission_rules,
         lsp=lsp,
+        mcp=mcp,
         web_search=web_search,
     )
 
@@ -255,6 +266,7 @@ def _apply_cli_overrides(
         max_image_bytes=max_image_bytes,
         permission_rules=state.permission_rules,
         lsp=state.lsp,
+        mcp=state.mcp,
         web_search=state.web_search,
     )
 
@@ -288,6 +300,7 @@ def _build_config(
         available = ", ".join(sorted(providers))
         raise ConfigError(f"Unknown provider '{state.provider}'. Available providers: {available}")
     validate_web_search_config(state.web_search)
+    validate_mcp_config(state.mcp)
     profile = providers[state.provider]
     return Config(
         provider=state.provider,
@@ -304,5 +317,6 @@ def _build_config(
         enabled_providers=enabled_providers,
         permission_rules=state.permission_rules,
         lsp=state.lsp,
+        mcp=state.mcp,
         web_search=state.web_search,
     )

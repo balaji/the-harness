@@ -148,7 +148,7 @@
 | `P0` | **Layered Configuration System** | `Implemented` | Precedence implemented in [`src/the_harness/config/loader.py`](../src/the_harness/config/loader.py): **CLI flags > env vars > project config (`.harness/config.toml`) > global config (`~/.config/the-harness/config.toml`) > defaults**. Rejects embedded `api_key` fields in TOML; resolves API keys strictly from environment / `.env`. |
 | `P1` | **Skills & Custom Slash Commands (Upgraded)** | `Partial` | `.claude/skills` and `.agents/skills` loader ([`src/the_harness/skills/loader.py`](../src/the_harness/skills/loader.py), with `.agents/skills` taking precedence on collisions) has live TUI slash-command autocomplete ([`src/the_harness/tui/autocomplete.py`](../src/the_harness/tui/autocomplete.py)). Still missing user-global skills (`~/.config/the-harness/skills/`), plus `allowed-tools` and `model` frontmatter overrides. |
 | `P1` | **General-Purpose `Subagent` Tool** | `Partial` | Async forked execution works via `Harness.make_subagent_runner()` and `Skill.resolve()` ([`src/the_harness/skills/skill.py`](../src/the_harness/skills/skill.py)). Still needs generalization into a standalone `Subagent` / `Task` tool with explicit task prompt, isolated message history, optional read-only tool allowlist, and model profile override. |
-| `P1` | **MCP (Model Context Protocol) Client** | `Missing` | Connect to `stdio` and Streamable HTTP MCP servers declared in layered config. Dynamically register discovered tools into the OpenAI tool catalog with clear namespacing (`mcp__<server>__<tool>`), enforce Pillar 5 permissions, and handle server disconnects gracefully. |
+| `P1` | **MCP (Model Context Protocol) Client** | `Implemented` | Connect to `stdio` and Streamable HTTP MCP servers declared in layered config (`[mcp.servers.<name>]`). Dynamically register discovered tools into the OpenAI tool catalog with clear namespacing (`mcp__<server>__<tool>`), enforce Pillar 5 permissions (including `allow_tools`/`deny_tools`), and handle server disconnects and teardown gracefully. |
 | `P2` | **Lifecycle Hooks** | `Missing` | Configurable shell hooks for `PreToolUse`, `PostToolUse`, `SessionStart`, and `TurnComplete` (e.g., auto-run `ruff format` after edits, custom safety gates, desktop notification when a long task completes). |
 
 ---
@@ -232,7 +232,7 @@ Legend: `✓` Native / mature · `◐` Partial / basic / plugin-dependent · `�
 | OS command sandbox (`sandbox-exec`/`bwrap`) | `✓` | `✓` | `✗` | `✗` | `◐` | `✓` | `✗` | `✓` (`P1`) |
 | Skills / custom slash commands | `✓` | `◐` | `✓` | `✓` | `◐` | `✓` | `◐` | `✓` (`P1`) |
 | General `Subagent` tool | `✓` | `◐` | `✓` | `◐` | `✓` | `✓` | `◐` | `✓` (`P1`) |
-| MCP client (`stdio` / HTTP) | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` | `✗` | `✓` (`P1`) |
+| MCP client (`stdio` / HTTP) | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` | `✓` | `✓` (`P1`) |
 | Standard stdio LSP diagnostics | `◐` | `✗` | `✓` | `✗` | `◐` | `✓` | `✓` | `✓` (`P1`) |
 | Lifecycle hooks | `✓` | `◐` | `◐` | `◐` | `✗` | `✓` | `✗` | `✓` (`P2`) |
 | Image / multimodal input | `✓` | `✓` | `✓` | `✓` | `◐` | `✓` | `✓` | `✓` (`P2`) |
@@ -265,7 +265,7 @@ Legend: `✓` Native / mature · `◐` Partial / basic / plugin-dependent · `�
 **Exit Criterion:** Full parity with leading terminal coding harnesses for extensibility, isolation, and throughput.
 - [ ] General-purpose `Subagent` tool (generalized from forked skills) and upgraded skill discovery (global skills, `allowed-tools`, `model`; `.agents/skills` `Implemented`).
 - [ ] Parallel execution for read-only tool calls and prompt caching hints (doom-loop detection `Implemented`).
-- [ ] MCP client (`stdio` + Streamable HTTP) with dynamic namespaced tool registration.
+- [x] MCP client (`stdio` + Streamable HTTP) with dynamic namespaced tool registration.
 - [x] Standard stdio JSON-RPC LSP integration (`python`, `typescript`, `rust`, `go`, `clangd`, custom `[lsp.servers.<name>]`).
 - [ ] OS-level command sandboxing (`sandbox-exec` / `bubblewrap`).
 - [x] Extensible CLI agent backend (`AgentBackend`) with unified `--provider` transport profiles (`agy_acp` via `agy acp`), bridged interactive permissions, billing-safe env-var stripping, persistent subprocess lifecycle with native session ID resume, subscription telemetry, and fake-subprocess replay tests (`claude_cli` deferred).

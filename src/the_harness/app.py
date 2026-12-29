@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from the_harness.config import Config, ConfigError, load_config, start_background_catalog_refresh
 from the_harness.harness import Harness
 from the_harness.headless import (
+    EXIT_ERROR,
     EXIT_INVALID_ARGS,
     EXIT_OK,
     CliEventRenderer,
@@ -28,6 +29,7 @@ from the_harness.logging import (
 from the_harness.runtime import (
     DEFAULT_MAX_TURNS,
     DEFAULT_PERMISSION_MODE,
+    BackendPreflightError,
     PermissionMode,
     PermissionPolicy,
     is_model_priced,
@@ -46,6 +48,34 @@ if TYPE_CHECKING:
     from the_harness.tools.lsp import LSPTool
 
 logger = logging.getLogger(__name__)
+
+
+def _init_headless_harness(  # noqa: PLR0913
+    args: Any,
+    *,
+    config: Config | None,
+    resolved_config: Config,
+    workspace_root: Path | None,
+    registry: ToolRegistry | None,
+    resolved_turns: int,
+    resolved_budget: float | None,
+    permission_policy: PermissionPolicy | None,
+    lsp_tool_override: LSPTool | None,
+) -> Harness:
+    _warn_if_unpriced_budget(resolved_config, resolved_budget)
+    active_policy = _resolve_permission_policy(args, permission_policy, resolved_config)
+    harness = Harness(
+        config=resolved_config,
+        workspace_root=workspace_root,
+        registry=registry,
+        max_turns=resolved_turns,
+        max_budget_usd=resolved_budget,
+        permission_policy=active_policy,
+        lsp_tool=lsp_tool_override,
+    )
+    if config is None and isinstance(resolved_config, Config):
+        start_background_catalog_refresh(resolved_config, on_refresh=harness.update_catalog_models)
+    return harness
 
 
 def the_loop(  # noqa: PLR0913
@@ -87,19 +117,20 @@ def the_loop(  # noqa: PLR0913
             raise SystemExit(EXIT_INVALID_ARGS) from exc
         return None
 
-    _warn_if_unpriced_budget(resolved_config, resolved_budget)
-    active_policy = _resolve_permission_policy(args, permission_policy, resolved_config)
-    harness = Harness(
-        config=resolved_config,
+    harness = _init_headless_harness(
+        args,
+        config=config,
+        resolved_config=resolved_config,
         workspace_root=workspace_root,
         registry=registry,
-        max_turns=resolved_turns,
-        max_budget_usd=resolved_budget,
-        permission_policy=active_policy,
-        lsp_tool=lsp_tool_override,
+        resolved_turns=resolved_turns,
+        resolved_budget=resolved_budget,
+        permission_policy=permission_policy,
+        lsp_tool_override=lsp_tool_override,
     )
-    if config is None and isinstance(resolved_config, Config):
-        start_background_catalog_refresh(resolved_config, on_refresh=harness.update_catalog_models)
+    if not _preflight_or_exit(harness, exit_on_nonzero=exit_on_nonzero):
+        harness.close()
+        return None
     tracker = HeadlessEventTracker()
     on_event, on_complete = make_event_handlers(output_format, tracker, verbose=verbose or debug)
     completed_session: list[Session] = []
@@ -173,6 +204,9 @@ def run_tui(  # noqa: PLR0913
                 resolved_session = _pick_session_to_resume(harness)
                 if resolved_session is None:
                     return
+        if resolved_session is not None:
+            _bind_resumed_or_exit(harness, resolved_session)
+        _preflight_or_exit(harness, exit_on_nonzero=True)
         tui_app = HarnessTuiApp(harness, session=resolved_session)
         if config is None and isinstance(resolved_config, Config):
 
@@ -245,8 +279,33 @@ def subagent_messages(
     return Harness(workspace_root=workspace_root).subagent_messages(body)
 
 
+def _bind_resumed_or_exit(harness: Harness, session: Session) -> None:
+    try:
+        harness.bind_resumed_session(session)
+    except ConfigError as exc:
+        write_stderr_line(str(exc))
+        raise SystemExit(EXIT_INVALID_ARGS) from exc
+
+
+def _preflight_or_exit(harness: Harness, *, exit_on_nonzero: bool) -> bool:
+    try:
+        harness.preflight_sync()
+    except BackendPreflightError as exc:
+        write_stderr_line(str(exc))
+        if exit_on_nonzero:
+            raise SystemExit(EXIT_ERROR) from exc
+        return False
+    return True
+
+
 def _warn_if_unpriced_budget(config: Config, max_budget_usd: float | None) -> None:
     if max_budget_usd is None:
+        return
+    if config.is_cli_backend:
+        write_stderr_line(
+            f"Warning: --max-budget-usd is not supported for CLI agent backend "
+            f"'{config.provider}' ({config.transport}); skipping budget enforcement."
+        )
         return
     model_spec = config.active_model_spec()
     if not is_model_priced(model_spec):

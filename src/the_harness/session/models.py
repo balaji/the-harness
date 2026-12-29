@@ -197,6 +197,9 @@ class Session:
     turn_usage: list[TokenUsage] = field(default_factory=list)
     model_usage: dict[str, TokenUsage] = field(default_factory=dict)
     model_turns: dict[str, int] = field(default_factory=dict)
+    backend_transport: str | None = None
+    backend_provider: str | None = None
+    backend_session_id: str | None = None
 
     def add_system_message(
         self,
@@ -293,7 +296,7 @@ class Session:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the session to a JSON-compatible dictionary."""
-        return {
+        data: dict[str, Any] = {
             "id": self.id,
             "workspace_root": str(self.workspace_root),
             "created_at": self.created_at,
@@ -304,12 +307,22 @@ class Session:
             "model_usage": {k: v.to_dict() for k, v in self.model_usage.items()},
             "model_turns": dict(self.model_turns),
         }
+        if self.backend_transport is not None:
+            data["backend_transport"] = self.backend_transport
+        if self.backend_provider is not None:
+            data["backend_provider"] = self.backend_provider
+        if self.backend_session_id is not None:
+            data["backend_session_id"] = self.backend_session_id
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Session:
         """Deserialize a session from a dictionary."""
         raw_model_usage = data.get("model_usage") or {}
         raw_model_turns = data.get("model_turns") or {}
+        raw_transport = data.get("backend_transport")
+        raw_provider = data.get("backend_provider")
+        raw_backend_sid = data.get("backend_session_id")
         return cls(
             id=str(data["id"]),
             workspace_root=Path(str(data["workspace_root"])),
@@ -320,4 +333,7 @@ class Session:
             turn_usage=[TokenUsage.from_dict(entry) for entry in data.get("turn_usage", ())],
             model_usage={k: TokenUsage.from_dict(v) for k, v in raw_model_usage.items()},
             model_turns={k: int(v) for k, v in raw_model_turns.items()},
+            backend_transport=str(raw_transport) if raw_transport is not None else None,
+            backend_provider=str(raw_provider) if raw_provider is not None else None,
+            backend_session_id=str(raw_backend_sid) if raw_backend_sid is not None else None,
         )

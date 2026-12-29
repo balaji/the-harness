@@ -1,9 +1,15 @@
 import shlex
 import tomllib
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from the_harness.config.models import ConfigError, PermissionRules, ProviderProfile
+from the_harness.config.models import (
+    VALID_TRANSPORTS,
+    ConfigError,
+    PermissionRules,
+    ProviderProfile,
+    TransportKind,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -151,24 +157,34 @@ def _rule_list(raw: Mapping[str, Any], key: str, path: Path) -> tuple[str, ...]:
 def _build_provider(
     name: str, raw: Mapping[str, Any], existing: ProviderProfile | None, path: Path
 ) -> ProviderProfile:
-    base_url = optional_str(raw, "base_url", path) or (existing.base_url if existing else None)
+    transport = _parse_transport(name, raw, existing, path)
+    is_cli = transport != "openai_compat"
+    base_url = optional_str(raw, "base_url", path) or (existing.base_url if existing else "")
     default_model = optional_str(raw, "default_model", path) or (
-        existing.default_model if existing else None
+        existing.default_model if existing else ("default" if is_cli else "")
     )
-    if not base_url:
-        raise ConfigError(f"Provider '{name}' in '{path}' is missing required 'base_url'")
-    if not default_model:
-        raise ConfigError(f"Provider '{name}' in '{path}' is missing required 'default_model'")
+    if not is_cli:
+        if not base_url:
+            raise ConfigError(f"Provider '{name}' in '{path}' is missing required 'base_url'")
+        if not default_model:
+            raise ConfigError(f"Provider '{name}' in '{path}' is missing required 'default_model'")
     api_key_env = (
         optional_str(raw, "api_key_env", path)
         if "api_key_env" in raw
         else (existing.api_key_env if existing else None)
     )
-    requires_api_key = _optional_bool(
-        raw, "requires_api_key", path, default=existing.requires_api_key if existing else True
-    )
+    default_requires_key = existing.requires_api_key if existing else (not is_cli)
+    requires_api_key = _optional_bool(raw, "requires_api_key", path, default=default_requires_key)
     catalog_provider = _parse_catalog_provider(name, raw, existing, path)
     models = _parse_provider_models(name, raw, existing, path)
+    command = _parse_command(name, raw, existing, path)
+    args = _parse_args(name, raw, existing, path)
+    inherit_api_key_env = _optional_bool(
+        raw,
+        "inherit_api_key_env",
+        path,
+        default=existing.inherit_api_key_env if existing else False,
+    )
     return ProviderProfile(
         name=name,
         base_url=base_url,
@@ -177,7 +193,63 @@ def _build_provider(
         requires_api_key=requires_api_key,
         catalog_provider=catalog_provider,
         models=models,
+        transport=transport,
+        command=command,
+        args=args,
+        inherit_api_key_env=inherit_api_key_env,
     )
+
+
+def _parse_transport(
+    name: str, raw: Mapping[str, Any], existing: ProviderProfile | None, path: Path
+) -> TransportKind:
+    if "transport" not in raw or raw["transport"] is None:
+        return existing.transport if existing else "openai_compat"
+    value = raw["transport"]
+    if not isinstance(value, str) or value.strip() not in VALID_TRANSPORTS:
+        valid = ", ".join(sorted(VALID_TRANSPORTS))
+        raise ConfigError(
+            f"Provider '{name}' in '{path}': 'transport' must be one of {valid}, got {value!r}"
+        )
+    return cast("TransportKind", value.strip())
+
+
+def _parse_command(
+    name: str, raw: Mapping[str, Any], existing: ProviderProfile | None, path: Path
+) -> tuple[str, ...] | None:
+    if "command" not in raw or raw["command"] is None:
+        return existing.command if existing else None
+    value = raw["command"]
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            raise ConfigError(
+                f"Provider '{name}' in '{path}': 'command' must be a non-empty string or list"
+            )
+        return (cleaned,)
+    if not isinstance(value, list) or not value:
+        raise ConfigError(
+            f"Provider '{name}' in '{path}': 'command' must be a non-empty string or list"
+        )
+    cleaned_items: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError(
+                f"Provider '{name}' in '{path}': 'command' entries must be non-empty strings"
+            )
+        cleaned_items.append(item.strip())
+    return tuple(cleaned_items)
+
+
+def _parse_args(
+    name: str, raw: Mapping[str, Any], existing: ProviderProfile | None, path: Path
+) -> tuple[str, ...]:
+    if "args" not in raw or raw["args"] is None:
+        return existing.args if existing else ()
+    value = raw["args"]
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError(f"Provider '{name}' in '{path}': 'args' must be a list of strings")
+    return tuple(value)
 
 
 def _parse_catalog_provider(

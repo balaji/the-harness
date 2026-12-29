@@ -14,6 +14,7 @@ from the_harness.session.delta import (
     build_initial_records,
     build_usage_records,
     compute_message_delta,
+    make_backend_meta_record,
     make_compaction_record,
     state_from_replay,
 )
@@ -179,6 +180,13 @@ class SessionStore:
         delta.records.extend(
             build_usage_records(session, persisted.turn_usage_count, persisted.usage)
         )
+        current_backend_meta = (
+            session.backend_transport,
+            session.backend_provider,
+            session.backend_session_id,
+        )
+        if current_backend_meta != persisted.backend_meta:
+            delta.records.append(make_backend_meta_record(session, updated_at=session.updated_at))
         if (
             not delta.records
             and repair_offset is None
@@ -227,6 +235,11 @@ class SessionStore:
             usage=session.usage,
             mtime_ns=st.st_mtime_ns,
             size=st.st_size,
+            backend_meta=(
+                session.backend_transport,
+                session.backend_provider,
+                session.backend_session_id,
+            ),
         )
 
     def _load_or_rebuild_index(self, canonical_root: Path) -> dict[str, SessionSummary]:

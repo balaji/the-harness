@@ -70,6 +70,8 @@ def resolve_catalog_provider(profile: ProviderProfile) -> str | None:
     """Return the ``models.dev`` provider ID for ``profile``, or ``None`` if local/unmapped."""
     if profile.catalog_provider:
         return profile.catalog_provider
+    if profile.transport != "openai_compat":
+        return None
     if profile.name in DEFAULT_CATALOG_PROVIDER_MAP:
         return DEFAULT_CATALOG_PROVIDER_MAP[profile.name]
     if profile.name in _LOCAL_PROVIDERS_WITHOUT_CATALOG:

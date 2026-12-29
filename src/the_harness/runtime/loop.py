@@ -51,7 +51,7 @@ from the_harness.utils.images import ImageValidationError
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
-    from the_harness.config import Config, ModelSpec
+    from the_harness.config import Config, ModelSpec, TransportKind
     from the_harness.runtime.checkpoints import CheckpointStore
     from the_harness.runtime.compaction import CompactionApplier
     from the_harness.tools import ToolContext, ToolRegistry
@@ -157,6 +157,25 @@ class AgentLoop:
             retry_policy=self._retry_policy,
             secrets=self._known_secrets(),
         )
+
+    @property
+    def transport(self) -> TransportKind:
+        """Return ``"openai_compat"`` for the native OpenAI-compatible loop."""
+        return "openai_compat"
+
+    @property
+    def is_delegated(self) -> bool:
+        """Return ``False`` because turns execute inside this process."""
+        return False
+
+    async def preflight(self) -> None:
+        """No-op preflight hook for ``AgentBackend`` conformance."""
+
+    async def aclose(self) -> None:
+        """No-op async cleanup hook for ``AgentBackend`` conformance."""
+
+    def close(self) -> None:
+        """No-op sync cleanup hook for ``AgentBackend`` conformance."""
 
     @property
     def permission_policy(self) -> PermissionPolicy:

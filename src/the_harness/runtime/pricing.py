@@ -82,6 +82,24 @@ def format_cost_report(session: Session | None, config: Config) -> str:
     model_turns = session.model_turns if session is not None else {}
 
     active_label = f"{config.provider}/{config.model}"
+    if config.is_cli_backend:
+        billing = (
+            "CLI-managed API key (inherit_api_key_env=true)"
+            if config.billing_label == "api-key"
+            else "subscription (CLI-managed; USD cost N/A)"
+        )
+        return "\n".join(
+            [
+                "Session usage summary:",
+                f"  backend: {active_label} ({config.transport})",
+                f"  turns: {turns}",
+                (
+                    f"  tokens: input={usage.input_tokens:,} "
+                    f"output={usage.output_tokens:,} cached={usage.cached_tokens:,}"
+                ),
+                f"  billing: {billing}",
+            ]
+        )
     active_spec = _resolve_spec_for_key(config, f"{config.provider}:{config.model}")
     if turns == 0:
         cost_text = (

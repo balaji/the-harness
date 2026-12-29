@@ -58,4 +58,14 @@ DEFAULT_PROVIDERS: dict[str, ProviderProfile] = {
         requires_api_key=False,
         catalog_provider=None,
     ),
+    "agy": ProviderProfile(
+        name="agy",
+        base_url="",
+        default_model="default",
+        api_key_env=None,
+        requires_api_key=False,
+        catalog_provider=None,
+        transport="agy_acp",
+        command=("agy",),
+    ),
 }

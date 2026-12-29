@@ -66,6 +66,11 @@ async def run_undo_command(  # noqa: PLR0913
             harness.workspace_root,
             harness.checkpoint_depth,
         )
+        if result is None and harness.config.is_cli_backend:
+            message = (
+                "Nothing to undo (file checkpoints are not recorded for delegated CLI backends; "
+                "use /diff or git to review changes)."
+            )
         await mount_notice(transcript, message, css_class)
         refresh_git_branch()
     finally:

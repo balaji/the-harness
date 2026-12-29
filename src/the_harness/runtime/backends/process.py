@@ -25,7 +25,6 @@ MAX_STDERR_LINES = 100
 
 _STRIPPED_ENV_VARS: dict[TransportKind, tuple[str, ...]] = {
     "openai_compat": (),
-    "claude_cli": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
     "agy_acp": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
 

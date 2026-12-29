@@ -29,32 +29,6 @@ def _load_cli_config(provider: str, workspace_root: Path):
 
 
 @pytest.mark.eval
-def test_claude_cli_roundtrip_and_resume(tmp_path: Path) -> None:
-    config = _load_cli_config("claude", tmp_path)
-
-    async def _run() -> None:
-        harness = Harness(
-            config=config,
-            workspace_root=tmp_path,
-            permission_policy=PermissionPolicy(mode=PermissionMode.ask),
-        )
-        try:
-            session = harness.create_session()
-            session.add_user_message("Reply with the exact token HARNESS_OK and nothing else.")
-            events = [e async for e in harness.stream(session)]
-            errors = [e for e in events if isinstance(e, TurnError)]
-            assert not errors, f"Unexpected errors: {errors}"
-            done = next(e for e in events if isinstance(e, TurnComplete))
-            assert done.content
-            assert "HARNESS_OK" in done.content
-            assert session.backend_session_id
-        finally:
-            await harness.aclose()
-
-    asyncio.run(_run())
-
-
-@pytest.mark.eval
 def test_agy_acp_roundtrip_and_resume(tmp_path: Path) -> None:
     config = _load_cli_config("agy", tmp_path)
 

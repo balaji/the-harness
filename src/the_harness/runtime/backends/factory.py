@@ -4,7 +4,6 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from the_harness.runtime.backends.agy_acp import AgyAcpBackend
-from the_harness.runtime.backends.claude_cli import ClaudeCliBackend
 from the_harness.runtime.backends.protocol import AgentBackend, BackendError
 
 if TYPE_CHECKING:
@@ -16,7 +15,6 @@ if TYPE_CHECKING:
 BackendBuilder = Callable[..., AgentBackend]
 
 _CLI_BACKEND_BUILDERS: dict[TransportKind, BackendBuilder] = {
-    "claude_cli": ClaudeCliBackend,
     "agy_acp": AgyAcpBackend,
 }
 

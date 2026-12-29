@@ -4,9 +4,6 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 from the_harness.app import _warn_if_unpriced_budget
 from the_harness.config import (
     DEFAULT_PROVIDERS,
@@ -30,6 +27,9 @@ from the_harness.runtime.backends.permissions import _DelegatedTool
 from the_harness.session import Session, TokenUsage
 from the_harness.tools.protocol import ToolContext
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 
 def _write_toml(path: Path, content: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -38,41 +38,35 @@ def _write_toml(path: Path, content: str) -> Path:
 
 
 class TestCliBackendConfig:
-    def test_builtin_claude_and_agy_profiles(self, tmp_path: Path) -> None:
+    def test_builtin_agy_profile_only(self, tmp_path: Path) -> None:
         config = load_config(
             cwd=tmp_path,
             user_config_path=tmp_path / "missing.toml",
             env={},
             catalog_cache_dir=tmp_path / "cache",
         )
-        assert "claude" in config.providers
+        assert "claude" not in config.providers
         assert "agy" in config.providers
-        claude = config.providers["claude"]
         agy = config.providers["agy"]
-        assert claude.transport == "claude_cli"
-        assert claude.requires_api_key is False
-        assert claude.is_cli_backend is True
         assert agy.transport == "agy_acp"
         assert agy.requires_api_key is False
         assert agy.is_cli_backend is True
 
     def test_catalog_ignores_cli_backends(self) -> None:
-        assert resolve_catalog_provider(DEFAULT_PROVIDERS["claude"]) is None
         assert resolve_catalog_provider(DEFAULT_PROVIDERS["agy"]) is None
         sources = catalog_source_names_for_providers(DEFAULT_PROVIDERS)
-        assert "models_dev_claude" not in sources
         assert "models_dev_agy" not in sources
 
     def test_toml_parses_cli_transport_fields(self, tmp_path: Path) -> None:
         cfg_path = _write_toml(
             tmp_path / "config.toml",
             """
-provider = "my-claude"
+provider = "my-agy"
 
-[providers.my-claude]
-transport = "claude_cli"
-command = ["/usr/local/bin/claude", "--extra"]
-args = ["--verbose"]
+[providers.my-agy]
+transport = "agy_acp"
+command = ["/usr/local/bin/agy", "acp"]
+args = ["--sandbox"]
 inherit_api_key_env = true
 """,
         )
@@ -83,10 +77,10 @@ inherit_api_key_env = true
             catalog_cache_dir=tmp_path / "cache",
         )
         profile = config.active_provider()
-        assert profile.transport == "claude_cli"
+        assert profile.transport == "agy_acp"
         assert profile.requires_api_key is False
-        assert profile.command == ("/usr/local/bin/claude", "--extra")
-        assert profile.args == ("--verbose",)
+        assert profile.command == ("/usr/local/bin/agy", "acp")
+        assert profile.args == ("--sandbox",)
         assert profile.inherit_api_key_env is True
         assert config.billing_label == "api-key"
 
@@ -98,9 +92,16 @@ inherit_api_key_env = true
         with pytest.raises(ConfigError, match="transport"):
             load_config(cwd=tmp_path, user_config_path=bad_transport, env={})
 
+        removed_transport = _write_toml(
+            tmp_path / "removed_transport.toml",
+            '[providers.foo]\ntransport = "claude_cli"\n',
+        )
+        with pytest.raises(ConfigError, match="transport"):
+            load_config(cwd=tmp_path, user_config_path=removed_transport, env={})
+
         bad_cmd = _write_toml(
             tmp_path / "bad_cmd.toml",
-            '[providers.foo]\ntransport = "claude_cli"\ncommand = []\n',
+            '[providers.foo]\ntransport = "agy_acp"\ncommand = []\n',
         )
         with pytest.raises(ConfigError, match="command"):
             load_config(cwd=tmp_path, user_config_path=bad_cmd, env={})
@@ -114,32 +115,25 @@ inherit_api_key_env = true
 
     def test_env_stripping_default_and_opt_in(self) -> None:
         base_env = {
-            "ANTHROPIC_API_KEY": "sk-ant-123",
-            "ANTHROPIC_AUTH_TOKEN": "tok-123",
             "GEMINI_API_KEY": "gem-123",
             "GOOGLE_API_KEY": "goog-123",
             "PATH": "/usr/bin",
         }
-        claude_sub = ProviderProfile(name="claude", transport="claude_cli", requires_api_key=False)
-        sanitized_claude = build_subprocess_env(claude_sub, base_env)
-        assert "ANTHROPIC_API_KEY" not in sanitized_claude
-        assert "ANTHROPIC_AUTH_TOKEN" not in sanitized_claude
-        assert sanitized_claude["PATH"] == "/usr/bin"
-
-        claude_api = ProviderProfile(
-            name="claude",
-            transport="claude_cli",
-            requires_api_key=False,
-            inherit_api_key_env=True,
-        )
-        inherited_claude = build_subprocess_env(claude_api, base_env)
-        assert inherited_claude["ANTHROPIC_API_KEY"] == "sk-ant-123"
-        assert inherited_claude["ANTHROPIC_AUTH_TOKEN"] == "tok-123"
-
         agy_sub = ProviderProfile(name="agy", transport="agy_acp", requires_api_key=False)
         sanitized_agy = build_subprocess_env(agy_sub, base_env)
         assert "GEMINI_API_KEY" not in sanitized_agy
         assert "GOOGLE_API_KEY" not in sanitized_agy
+        assert sanitized_agy["PATH"] == "/usr/bin"
+
+        agy_api = ProviderProfile(
+            name="agy",
+            transport="agy_acp",
+            requires_api_key=False,
+            inherit_api_key_env=True,
+        )
+        inherited_agy = build_subprocess_env(agy_api, base_env)
+        assert inherited_agy["GEMINI_API_KEY"] == "gem-123"
+        assert inherited_agy["GOOGLE_API_KEY"] == "goog-123"
 
     def test_warn_if_unpriced_budget_skips_cli_backend(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -148,21 +142,28 @@ inherit_api_key_env = true
             cwd=tmp_path,
             user_config_path=tmp_path / "missing.toml",
             env={},
-            cli_overrides={"provider": "claude"},
+            cli_overrides={"provider": "agy"},
             catalog_cache_dir=tmp_path / "cache",
         )
         _warn_if_unpriced_budget(config, 1.50)
         err = capsys.readouterr().err
         assert "--max-budget-usd" in err
-        assert "claude_cli" in err
+        assert "agy_acp" in err
 
     def test_backend_switch_guard(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+        cfg_path = _write_toml(
+            tmp_path / "config.toml",
+            """
+[providers.agy-alt]
+transport = "agy_acp"
+""",
+        )
         config = load_config(
             cwd=tmp_path,
-            user_config_path=tmp_path / "missing.toml",
+            user_config_path=cfg_path,
             env={"OPENROUTER_API_KEY": "sk-test"},
-            cli_overrides={"provider": "claude"},
+            cli_overrides={"provider": "agy"},
             catalog_cache_dir=tmp_path / "cache",
         )
         harness = Harness(config=config, workspace_root=tmp_path)
@@ -173,28 +174,28 @@ inherit_api_key_env = true
         assert switched.provider == "openrouter"
         assert empty_session.backend_transport is None
 
-        harness.switch_model("claude:default", session=empty_session)
+        harness.switch_model("agy:default", session=empty_session)
         empty_session.add_user_message("hello")
         with pytest.raises(ConfigError, match="Cannot switch backends mid-conversation"):
             harness.switch_model(
                 "openrouter:deepseek/deepseek-v4.1-flash-1214", session=empty_session
             )
         with pytest.raises(ConfigError, match="Cannot switch backends mid-conversation"):
-            harness.switch_model("agy:default", session=empty_session)
+            harness.switch_model("agy-alt:default", session=empty_session)
         # Same CLI provider model switch is allowed
-        same_provider = harness.switch_model("claude:sonnet", session=empty_session)
-        assert same_provider.model == "sonnet"
+        same_provider = harness.switch_model("agy:gemini-pro", session=empty_session)
+        assert same_provider.model == "gemini-pro"
 
     def test_subscription_cost_report(self, tmp_path: Path) -> None:
         config = load_config(
             cwd=tmp_path,
             user_config_path=tmp_path / "missing.toml",
             env={},
-            cli_overrides={"provider": "claude"},
+            cli_overrides={"provider": "agy"},
             catalog_cache_dir=tmp_path / "cache",
         )
         session = Session(
-            workspace_root=tmp_path, backend_transport="claude_cli", backend_provider="claude"
+            workspace_root=tmp_path, backend_transport="agy_acp", backend_provider="agy"
         )
         session.record_usage(TokenUsage(input_tokens=100, output_tokens=50, cached_tokens=20))
         report = format_cost_report(session, config)
@@ -251,19 +252,26 @@ inherit_api_key_env = true
     def test_bind_resumed_session_rejects_mismatched_or_missing_backends(
         self, tmp_path: Path
     ) -> None:
+        cfg_path = _write_toml(
+            tmp_path / "config.toml",
+            """
+[providers.agy-alt]
+transport = "agy_acp"
+""",
+        )
         config = load_config(
             cwd=tmp_path,
-            user_config_path=tmp_path / "missing.toml",
+            user_config_path=cfg_path,
             env={},
-            cli_overrides={"provider": "claude"},
+            cli_overrides={"provider": "agy"},
             catalog_cache_dir=tmp_path / "cache",
         )
         harness = Harness(config=config, workspace_root=tmp_path)
 
         missing_cli = Session(
             workspace_root=tmp_path,
-            backend_transport="claude_cli",
-            backend_provider="work-claude",
+            backend_transport="agy_acp",
+            backend_provider="work-agy",
             backend_session_id="sess-999",
         )
         with pytest.raises(ConfigError, match="not configured in this workspace"):
@@ -275,8 +283,8 @@ inherit_api_key_env = true
 
         matching_cli = Session(
             workspace_root=tmp_path,
-            backend_transport="claude_cli",
-            backend_provider="claude",
+            backend_transport="agy_acp",
+            backend_provider="agy",
             backend_session_id="sess-123",
         )
         assert harness.bind_resumed_session(matching_cli) is False
@@ -284,8 +292,8 @@ inherit_api_key_env = true
         other_cli = Session(
             workspace_root=tmp_path,
             backend_transport="agy_acp",
-            backend_provider="agy",
-            backend_session_id="agy-123",
+            backend_provider="agy-alt",
+            backend_session_id="agy-alt-123",
         )
         assert harness.bind_resumed_session(other_cli) is True
-        assert harness.config.provider == "agy"
+        assert harness.config.provider == "agy-alt"

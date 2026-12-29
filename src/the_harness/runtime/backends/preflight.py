@@ -23,15 +23,12 @@ if TYPE_CHECKING:
 DEFAULT_PREFLIGHT_TIMEOUT_SECONDS = 10.0
 
 _DEFAULT_BINARIES: dict[str, tuple[str, ...]] = {
-    "claude_cli": ("claude",),
     "agy_acp": ("agy",),
 }
 _LOGIN_HINTS: dict[str, str] = {
-    "claude_cli": "Run 'claude auth login' and try again.",
     "agy_acp": "Run 'agy login' and try again.",
 }
 _INSTALL_HINTS: dict[str, str] = {
-    "claude_cli": "Install Claude Code CLI or set 'command' under [providers.{name}].",
     "agy_acp": "Install Antigravity CLI ('agy') or set 'command' under [providers.{name}].",
 }
 _UNKNOWN_CMD_MARKERS = (
@@ -113,10 +110,6 @@ def _executable_exists(executable: str) -> bool:
 
 
 def _skip_auth_check_for_api_key(profile: ProviderProfile, env: Mapping[str, str]) -> bool:
-    if profile.transport == "claude_cli" and profile.inherit_api_key_env:
-        return bool(
-            env.get("ANTHROPIC_API_KEY", "").strip() or env.get("ANTHROPIC_AUTH_TOKEN", "").strip()
-        )
     if profile.transport == "agy_acp" and profile.inherit_api_key_env:
         return bool(env.get("GEMINI_API_KEY", "").strip() or env.get("GOOGLE_API_KEY", "").strip())
     return False
@@ -126,8 +119,6 @@ def _build_auth_check_command(
     profile: ProviderProfile,
     base_cmd: tuple[str, ...],
 ) -> tuple[str, ...] | None:
-    if profile.transport == "claude_cli":
-        return (*base_cmd, "auth", "status")
     if profile.transport == "agy_acp":
         prefix = base_cmd[:-1] if len(base_cmd) > 1 and base_cmd[-1] == "acp" else base_cmd
         return (*prefix, "login", "--status")

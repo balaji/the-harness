@@ -319,3 +319,57 @@ class TestAgyAcpBackend:
             await harness2.aclose()
 
         asyncio.run(_run())
+
+    def test_spawn_oserror_yields_turn_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_config(tmp_path)
+
+        async def _boom(*_args, **_kwargs):
+            raise OSError("spawn denied")
+
+        monkeypatch.setattr("the_harness.runtime.backends.agy_acp.StdioJsonProcess.spawn", _boom)
+
+        async def _run() -> None:
+            backend = AgyAcpBackend(
+                cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+                skip_preflight=True,
+            )
+            session = Session(workspace_root=tmp_path)
+            events = [e async for e in backend.run(session, "hi")]
+            err = next(e for e in events if isinstance(e, TurnError))
+            assert err.cause == "backend_error"
+            assert "spawn denied" in err.message
+
+        asyncio.run(_run())
+
+    def test_preflight_sync_prevents_duplicate_login_status_spawn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[object] = []
+
+        def _count_preflight(profile) -> None:
+            calls.append(profile.name)
+
+        monkeypatch.setattr("the_harness.harness.preflight_cli_backend_sync", _count_preflight)
+        monkeypatch.setattr(
+            "the_harness.runtime.backends.agy_acp.preflight_cli_backend",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("duplicate preflight!")),
+        )
+        cfg = _make_config(tmp_path)
+        store = SessionStore(base_dir=tmp_path / "sessions")
+
+        async def _run() -> None:
+            harness = Harness(config=cfg, workspace_root=tmp_path, session_store=store)
+            harness.preflight_sync()
+            assert calls == ["agy"]
+            session = harness.create_session()
+            session.add_user_message("hello")
+            events = [e async for e in harness.stream(session)]
+            assert any(isinstance(e, TurnComplete) for e in events)
+            await harness.aclose()
+
+        asyncio.run(_run())

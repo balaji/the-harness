@@ -1,5 +1,4 @@
 from the_harness.runtime.backends.agy_acp import AgyAcpBackend
-from the_harness.runtime.backends.claude_cli import ClaudeCliBackend
 from the_harness.runtime.backends.factory import create_cli_backend
 from the_harness.runtime.backends.permissions import (
     DelegatedPermissionDecision,
@@ -32,7 +31,6 @@ __all__ = [
     "AgyAcpBackend",
     "BackendError",
     "BackendPreflightError",
-    "ClaudeCliBackend",
     "DelegatedPermissionDecision",
     "PendingDelegatedApproval",
     "StdioJsonProcess",

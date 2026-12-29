@@ -5,8 +5,8 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-TransportKind = Literal["openai_compat", "claude_cli", "agy_acp"]
-VALID_TRANSPORTS: frozenset[str] = frozenset({"openai_compat", "claude_cli", "agy_acp"})
+TransportKind = Literal["openai_compat", "agy_acp"]
+VALID_TRANSPORTS: frozenset[str] = frozenset({"openai_compat", "agy_acp"})
 
 DEFAULT_CONTEXT_SAFETY_RESERVE = 4_096
 DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024

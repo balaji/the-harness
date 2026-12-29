@@ -19,23 +19,23 @@ from the_harness.tui.session_picker import SessionPicker
 from the_harness.tui.status import StatusBar, StatusSnapshot, format_status_bar
 from the_harness.tui.widgets import TranscriptNotice, TranscriptView
 
-FAKE_CLAUDE = Path(__file__).resolve().parent / "fake_claude_cli.py"
+FAKE_AGY = Path(__file__).resolve().parent / "fake_agy_acp.py"
 
 
-def _make_claude_config(tmp_path: Path) -> Config:
+def _make_agy_config(tmp_path: Path) -> Config:
     return Config(
-        provider="claude",
+        provider="agy",
         model="default",
         base_url="",
         api_key_env=None,
         requires_api_key=False,
         request_timeout_seconds=30,
         providers={
-            "claude": ProviderProfile(
-                name="claude",
-                transport="claude_cli",
+            "agy": ProviderProfile(
+                name="agy",
+                transport="agy_acp",
                 requires_api_key=False,
-                command=(sys.executable, str(FAKE_CLAUDE)),
+                command=(sys.executable, str(FAKE_AGY)),
             ),
             "openrouter": ProviderProfile(
                 name="openrouter",
@@ -55,8 +55,8 @@ class TestCliBackendsHeadlessAndTui:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH", "ok")
-        cfg = _make_claude_config(tmp_path)
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_agy_config(tmp_path)
 
         # JSON mode with --max-budget-usd warning
         args_json = Namespace(
@@ -78,7 +78,7 @@ class TestCliBackendsHeadlessAndTui:
 
         # Denied approval fails closed with exit code 5
         args_deny = Namespace(
-            p='USE_TOOL:Bash {"command":"echo hi"} SUPPRESS_DENY_RESULT',
+            p='USE_TOOL:run_command execute {"command":"echo hi"} SUPPRESS_DENY_RESULT',
             output_format="text",
             permission_mode="ask",
             max_turns=10,
@@ -92,11 +92,11 @@ class TestCliBackendsHeadlessAndTui:
         assert exc_info.value.code == EXIT_PERMISSION_DENIED
 
         # Preflight auth failure exits with EXIT_ERROR
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH", "logged_out")
+        monkeypatch.setenv("FAKE_AGY_AUTH", "logged_out")
         with pytest.raises(SystemExit) as preflight_exc:
             the_loop(args_json, config=cfg, workspace_root=tmp_path, exit_on_nonzero=True)
         assert preflight_exc.value.code == EXIT_ERROR
-        assert "claude auth login" in capsys.readouterr().err
+        assert "agy login" in capsys.readouterr().err
 
     def test_status_bar_renders_plan_for_cli_backend(self, tmp_path: Path) -> None:
         api_snap = StatusSnapshot(
@@ -109,7 +109,7 @@ class TestCliBackendsHeadlessAndTui:
 
         cli_snap = StatusSnapshot(
             model="default",
-            provider="claude",
+            provider="agy",
             workspace_root=tmp_path,
             permission_mode=PermissionMode.ask,
             is_cli_backend=True,
@@ -122,8 +122,8 @@ class TestCliBackendsHeadlessAndTui:
     def test_tui_streaming_status_compact_and_switch_guard(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH", "ok")
-        cfg = _make_claude_config(tmp_path)
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_agy_config(tmp_path)
         store = SessionStore(base_dir=tmp_path / "sessions")
 
         async def _run() -> None:
@@ -151,10 +151,10 @@ class TestCliBackendsHeadlessAndTui:
                 )
                 for _ in range(40):
                     await pilot.pause(0.05)
-                    if app.session and app.session.backend_session_id == "claude-sess-123":
+                    if app.session and app.session.backend_session_id == "agy-sess-456":
                         break
                 assert app.session is not None
-                assert app.session.backend_session_id == "claude-sess-123"
+                assert app.session.backend_session_id == "agy-sess-456"
                 transcript = app.query_one("#transcript", TranscriptView)
                 assert len(transcript.children) >= 2
 
@@ -163,7 +163,7 @@ class TestCliBackendsHeadlessAndTui:
                     type("_Sub", (), {"text": "/model openrouter:test/model", "images": ()})()
                 )
                 await pilot.pause()
-                assert harness.config.provider == "claude"
+                assert harness.config.provider == "agy"
                 notices = [str(w.render()) for w in transcript.query(TranscriptNotice)]
                 assert any("Cannot switch backends mid-conversation" in n for n in notices)
 
@@ -171,8 +171,8 @@ class TestCliBackendsHeadlessAndTui:
                 active_session_id = app.session.id
                 incompatible = Session(
                     workspace_root=tmp_path,
-                    backend_transport="claude_cli",
-                    backend_provider="missing-claude",
+                    backend_transport="agy_acp",
+                    backend_provider="missing-agy",
                     backend_session_id="sess-x",
                 )
                 incompatible.add_user_message("old")
@@ -191,13 +191,13 @@ class TestCliBackendsHeadlessAndTui:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        monkeypatch.setenv("FAKE_CLAUDE_AUTH", "ok")
-        cfg = _make_claude_config(tmp_path)
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_agy_config(tmp_path)
         store = SessionStore(base_dir=tmp_path / "sessions")
         bad_session = Session(
             workspace_root=tmp_path,
-            backend_transport="claude_cli",
-            backend_provider="other-workspace-claude",
+            backend_transport="agy_acp",
+            backend_provider="other-workspace-agy",
             backend_session_id="sess-other",
         )
         store.save_session(bad_session)

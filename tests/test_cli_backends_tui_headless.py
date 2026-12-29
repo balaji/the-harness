@@ -15,6 +15,7 @@ from the_harness.headless import EXIT_ERROR, EXIT_INVALID_ARGS, EXIT_PERMISSION_
 from the_harness.runtime import CompactionError, PermissionMode, PermissionPolicy
 from the_harness.session import Session, SessionStore
 from the_harness.tui import HarnessTuiApp
+from the_harness.tui.composer import PromptComposer
 from the_harness.tui.session_picker import SessionPicker
 from the_harness.tui.status import StatusBar, StatusSnapshot, format_status_bar
 from the_harness.tui.widgets import TranscriptNotice, TranscriptView
@@ -145,14 +146,20 @@ class TestCliBackendsHeadlessAndTui:
                 with pytest.raises(CompactionError, match="managed natively"):
                     await harness.compact_session(app.session)
 
-                # Submit turn and verify streamed response persists session ID
+                # Submit turn and wait for completion so composer is idle before /model
+                composer = app.query_one("#composer", PromptComposer)
                 await app.on_prompt_composer_submitted(
                     type("_Sub", (), {"text": "tui hi", "images": ()})()
                 )
-                for _ in range(40):
+                for _ in range(100):
                     await pilot.pause(0.05)
-                    if app.session and app.session.backend_session_id == "agy-sess-456":
+                    if (
+                        not composer.is_busy
+                        and app.session is not None
+                        and app.session.backend_session_id == "agy-sess-456"
+                    ):
                         break
+                assert not composer.is_busy
                 assert app.session is not None
                 assert app.session.backend_session_id == "agy-sess-456"
                 transcript = app.query_one("#transcript", TranscriptView)

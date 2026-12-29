@@ -515,8 +515,48 @@ class TestToolCardPilot:
                 assert card.state == "success"
                 assert card.has_class("status-success")
                 assert card.elapsed_seconds == pytest.approx(1.25)
+                assert card.expansion == "collapsed"
+                assert card.expanded is False
                 assert "1.2s" in str(card.query_one(".tool-card-header", Static).render())
+                assert card.query_one(".tool-card-body", Static).has_class("hidden")
+
+        asyncio.run(_run())
+
+    def test_short_output_single_level_expand_and_collapse(self) -> None:
+        start = ToolCallStart(
+            turn=1,
+            tool_call_id="tc-short",
+            name="Read",
+            arguments=json.dumps({"file_path": "a.py"}),
+        )
+        card = ToolCard(start)
+
+        async def _run() -> None:
+            async with _CardHostApp(card).run_test() as pilot:
+                await pilot.pause()
+                card.complete(
+                    ToolCallResult(turn=1, tool_call_id="tc-short", name="Read", result="ok line")
+                )
+                await pilot.pause()
+                assert card.expansion == "collapsed"
+                assert card.is_expandable is True
+                assert card.has_full_output_toggle is False
+                assert "▸" in str(card.query_one(".tool-card-header", Static).render())
+                assert card.query_one(".tool-card-body", Static).has_class("hidden")
+                assert card.query_one(".tool-card-toggle", Static).has_class("hidden")
+
+                await pilot.click(ToolCard)
+                await pilot.pause()
+                assert card.expansion == "full"
+                assert card.expanded is True
+                assert "▾" in str(card.query_one(".tool-card-header", Static).render())
                 assert str(card.query_one(".tool-card-body", Static).render()) == "ok line"
+                assert card.query_one(".tool-card-toggle", Static).has_class("hidden")
+
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert card.expansion == "collapsed"
+                assert card.query_one(".tool-card-body", Static).has_class("hidden")
 
         asyncio.run(_run())
 
@@ -562,7 +602,7 @@ class TestToolCardPilot:
 
         asyncio.run(_run())
 
-    def test_collapsible_long_output_click_and_keyboard_toggle(self) -> None:
+    def test_collapsible_long_output_click_levels(self) -> None:
         long_output = "\n".join(f"line {i}" for i in range(12))
         start = ToolCallStart(
             turn=1, tool_call_id="tc-long", name="Read", arguments='{"file_path": "big.txt"}'
@@ -570,41 +610,91 @@ class TestToolCardPilot:
         card = ToolCard(start)
 
         async def _run() -> None:
-            app = _CardHostApp(card)
-            async with app.run_test() as pilot:
+            async with _CardHostApp(card).run_test() as pilot:
                 await pilot.pause()
                 card.complete(
                     ToolCallResult(turn=1, tool_call_id="tc-long", name="Read", result=long_output)
                 )
                 await pilot.pause()
-                assert card.is_collapsible is True
-                assert card.expanded is False
-                body_widget = card.query_one(".tool-card-body", Static)
-                assert "line 11" not in str(body_widget.render())
-                assert "Show full output (12 lines)" in str(
-                    card.query_one(".tool-card-toggle", Static).render()
-                )
+                body = card.query_one(".tool-card-body", Static)
+                toggle = card.query_one(".tool-card-toggle", Static)
+                header = card.query_one(".tool-card-header", Static)
+                assert card.is_expandable is True
+                assert card.has_full_output_toggle is True
+                assert card.expansion == "collapsed"
+                assert body.has_class("hidden")
+                assert toggle.has_class("hidden")
+                assert "▸" in str(header.render())
 
                 await pilot.click(ToolCard)
                 await pilot.pause()
-                assert card.expanded is True
-                assert "line 11" in str(body_widget.render())
+                assert card.expansion == "preview"
+                assert "▾" in str(header.render())
+                assert "line 0" in str(body.render())
+                assert "line 11" not in str(body.render())
+                assert "Show full output (12 lines)" in str(toggle.render())
 
-                card.focus()
-                await pilot.press("enter")
+                await pilot.click(".tool-card-body")
                 await pilot.pause()
-                assert card.expanded is False
-                assert "line 11" not in str(body_widget.render())
+                assert card.expansion == "preview"
 
-                await pilot.press("space")
+                await pilot.click(".tool-card-toggle")
                 await pilot.pause()
-                assert card.expanded is True
-                assert "line 11" in str(body_widget.render())
+                assert card.expansion == "full"
+                assert "line 11" in str(body.render())
+                assert "Hide full output (12 lines)" in str(toggle.render())
+
+                await pilot.click(".tool-card-toggle")
+                await pilot.pause()
+                assert card.expansion == "preview"
+                assert "line 11" not in str(body.render())
+
+                await pilot.click(".tool-card-toggle")
+                await pilot.pause()
+                assert card.expansion == "full"
+
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert card.expansion == "collapsed"
+                assert body.has_class("hidden")
+                assert toggle.has_class("hidden")
 
         asyncio.run(_run())
 
-    def test_colored_diff_and_long_diff_toggle(self) -> None:
-        # Short Edit diff renders expanded with red/green ANSI spans
+    def test_collapsible_long_output_keyboard_cycle(self) -> None:
+        long_output = "\n".join(f"line {i}" for i in range(12))
+        start = ToolCallStart(
+            turn=1, tool_call_id="tc-kbd", name="Read", arguments='{"file_path": "big.txt"}'
+        )
+        card = ToolCard(start)
+
+        async def _run() -> None:
+            async with _CardHostApp(card).run_test() as pilot:
+                await pilot.pause()
+                card.complete(
+                    ToolCallResult(turn=1, tool_call_id="tc-kbd", name="Read", result=long_output)
+                )
+                await pilot.pause()
+                body = card.query_one(".tool-card-body", Static)
+                card.focus()
+                await pilot.press("enter")
+                await pilot.pause()
+                assert card.expansion == "preview"
+                assert "line 11" not in str(body.render())
+
+                await pilot.press("space")
+                await pilot.pause()
+                assert card.expansion == "full"
+                assert "line 11" in str(body.render())
+
+                await pilot.press("enter")
+                await pilot.pause()
+                assert card.expansion == "collapsed"
+                assert body.has_class("hidden")
+
+        asyncio.run(_run())
+
+    def test_short_colored_diff_toggle(self) -> None:
         old_lines = ["a = 1", "b = 2", "c = 3"]
         new_lines = ["a = 1", "b = 20", "c = 3"]
         diff_text = "Edited f.py\n--- a/f.py\n+++ b/f.py\n@@ -1,3 +1,3 @@\n" + "\n".join(
@@ -622,8 +712,16 @@ class TestToolCardPilot:
                 )
                 await pilot.pause()
                 assert short_card.is_diff is True
-                assert short_card.is_collapsible is False
+                assert short_card.is_expandable is True
+                assert short_card.has_full_output_toggle is False
+                assert short_card.expansion == "collapsed"
                 assert "(+1 -1)" in str(short_card.query_one(".tool-card-header", Static).render())
+                assert short_card.query_one(".tool-card-body", Static).has_class("hidden")
+
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert short_card.expansion == "full"
+                assert short_card.query_one(".tool-card-toggle", Static).has_class("hidden")
                 rendered = short_card.query_one(".tool-card-body", Static).render()
                 assert any(
                     getattr(s.style, "foreground", None) and s.style.foreground.ansi == 1
@@ -634,9 +732,14 @@ class TestToolCardPilot:
                     for s in rendered.spans
                 )
 
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert short_card.expansion == "collapsed"
+                assert short_card.query_one(".tool-card-body", Static).has_class("hidden")
+
         asyncio.run(_run_short())
 
-        # Long diff defaults collapsed and expands on toggle
+    def test_long_diff_two_level_toggle(self) -> None:
         body_lines = [f"+added_{i}" for i in range(DIFF_COLLAPSE_LINE_THRESHOLD + 4)]
         long_diff = "Updated big.py\n--- a/big.py\n+++ b/big.py\n@@ -0,0 +1,20 @@\n" + "\n".join(
             body_lines
@@ -655,19 +758,39 @@ class TestToolCardPilot:
                 )
                 await pilot.pause()
                 assert long_card.is_diff is True
-                assert long_card.is_collapsible is True
-                assert long_card.expanded is False
-                long_card.toggle_output()
+                assert long_card.is_expandable is True
+                assert long_card.has_full_output_toggle is True
+                assert long_card.expansion == "collapsed"
+                assert long_card.query_one(".tool-card-body", Static).has_class("hidden")
+                assert long_card.query_one(".tool-card-toggle", Static).has_class("hidden")
+
+                await pilot.click(".tool-card-header")
                 await pilot.pause()
-                assert long_card.expanded is True
+                assert long_card.expansion == "preview"
+                assert "Show full diff" in str(
+                    long_card.query_one(".tool-card-toggle", Static).render()
+                )
+                assert f"+added_{DIFF_COLLAPSE_LINE_THRESHOLD + 3}" not in str(
+                    long_card.query_one(".tool-card-body", Static).render()
+                )
+
+                await pilot.click(".tool-card-toggle")
+                await pilot.pause()
+                assert long_card.expansion == "full"
+                assert "Hide full diff" in str(
+                    long_card.query_one(".tool-card-toggle", Static).render()
+                )
                 assert f"+added_{DIFF_COLLAPSE_LINE_THRESHOLD + 3}" in str(
                     long_card.query_one(".tool-card-body", Static).render()
                 )
 
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert long_card.expansion == "collapsed"
+
         asyncio.run(_run_long())
 
-    def test_write_new_file_and_noop_summary_cards(self) -> None:
-        # New-file Write summary with collapsible content preview, empty new file, and no-op update
+    def test_write_new_file_two_level_toggle(self) -> None:
         created_card = ToolCard(
             ToolCallStart(
                 turn=1,
@@ -676,6 +799,50 @@ class TestToolCardPilot:
                 arguments=json.dumps({"file_path": "new.py", "content": "print(1)\nprint(2)\n"}),
             )
         )
+
+        async def _run() -> None:
+            async with _CardHostApp(created_card).run_test() as pilot:
+                await pilot.pause()
+                created_card.complete(
+                    ToolCallResult(
+                        turn=1,
+                        tool_call_id="w1",
+                        name="Write",
+                        result="Created new.py (18 characters, 2 lines)",
+                    )
+                )
+                await pilot.pause()
+                assert created_card.is_diff is False
+                assert created_card.is_expandable is True
+                assert created_card.has_full_output_toggle is True
+                assert created_card.expansion == "collapsed"
+                assert created_card.query_one(".tool-card-body", Static).has_class("hidden")
+
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert created_card.expansion == "preview"
+                assert "Created new.py" in str(
+                    created_card.query_one(".tool-card-body", Static).render()
+                )
+                assert "print(2)" not in str(
+                    created_card.query_one(".tool-card-body", Static).render()
+                )
+                assert "Preview content (2 lines)" in str(
+                    created_card.query_one(".tool-card-toggle", Static).render()
+                )
+
+                await pilot.click(".tool-card-toggle")
+                await pilot.pause()
+                assert created_card.expansion == "full"
+                assert "print(2)" in str(created_card.query_one(".tool-card-body", Static).render())
+
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert created_card.expansion == "collapsed"
+
+        asyncio.run(_run())
+
+    def test_write_empty_noop_and_truly_empty_cards(self) -> None:
         empty_card = ToolCard(
             ToolCallStart(
                 turn=1,
@@ -692,29 +859,16 @@ class TestToolCardPilot:
                 arguments=json.dumps({"file_path": "same.txt", "content": "x"}),
             )
         )
+        truly_empty_card = ToolCard(
+            ToolCallStart(
+                turn=1,
+                tool_call_id="w4",
+                name="Bash",
+                arguments=json.dumps({"command": "true"}),
+            )
+        )
 
-        async def _run_writes() -> None:
-            async with _CardHostApp(created_card).run_test() as pilot:
-                await pilot.pause()
-                created_card.complete(
-                    ToolCallResult(
-                        turn=1,
-                        tool_call_id="w1",
-                        name="Write",
-                        result="Created new.py (18 characters, 2 lines)",
-                    )
-                )
-                await pilot.pause()
-                assert created_card.is_diff is False
-                assert created_card.is_collapsible is True
-                assert created_card.expanded is False
-                assert "print(2)" not in str(
-                    created_card.query_one(".tool-card-body", Static).render()
-                )
-                created_card.toggle_output()
-                await pilot.pause()
-                assert "print(2)" in str(created_card.query_one(".tool-card-body", Static).render())
-
+        async def _run() -> None:
             async with _CardHostApp(empty_card).run_test() as pilot:
                 await pilot.pause()
                 empty_card.complete(
@@ -726,7 +880,16 @@ class TestToolCardPilot:
                     )
                 )
                 await pilot.pause()
-                assert empty_card.is_collapsible is False
+                assert empty_card.is_expandable is True
+                assert empty_card.has_full_output_toggle is False
+                assert empty_card.expansion == "collapsed"
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert empty_card.expansion == "full"
+                assert "Created empty.txt" in str(
+                    empty_card.query_one(".tool-card-body", Static).render()
+                )
+                assert empty_card.query_one(".tool-card-toggle", Static).has_class("hidden")
 
             async with _CardHostApp(noop_card).run_test() as pilot:
                 await pilot.pause()
@@ -740,10 +903,39 @@ class TestToolCardPilot:
                 )
                 await pilot.pause()
                 assert noop_card.is_diff is False
-                assert noop_card.is_collapsible is False
+                assert noop_card.is_expandable is True
+                assert noop_card.has_full_output_toggle is False
+                assert noop_card.expansion == "collapsed"
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert noop_card.expansion == "full"
                 assert "no changes" in str(noop_card.query_one(".tool-card-body", Static).render())
+                assert noop_card.query_one(".tool-card-toggle", Static).has_class("hidden")
 
-        asyncio.run(_run_writes())
+            async with _CardHostApp(truly_empty_card).run_test() as pilot:
+                await pilot.pause()
+                truly_empty_card.complete(
+                    ToolCallResult(
+                        turn=1,
+                        tool_call_id="w4",
+                        name="Bash",
+                        result="",
+                    )
+                )
+                await pilot.pause()
+                assert truly_empty_card.is_expandable is False
+                assert truly_empty_card.has_full_output_toggle is False
+                assert truly_empty_card.can_focus is False
+                assert "▸" not in str(
+                    truly_empty_card.query_one(".tool-card-header", Static).render()
+                )
+                await pilot.click(".tool-card-header")
+                await pilot.pause()
+                assert truly_empty_card.expansion == "collapsed"
+                assert truly_empty_card.query_one(".tool-card-body", Static).has_class("hidden")
+                assert truly_empty_card.query_one(".tool-card-toggle", Static).has_class("hidden")
+
+        asyncio.run(_run())
 
     def test_harness_tui_end_to_end_cards_and_clear(self, tmp_path: Path) -> None:
         note = tmp_path / "note.txt"

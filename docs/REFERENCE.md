@@ -47,7 +47,7 @@ cat diff.txt | th -p "Review these changes" [options]
 
 ## Interactive TUI & Keybindings
 
-The TUI provides a scrollable conversation transcript, a live status bar (model, provider, `cwd`, git branch, context usage, estimated cost, permission mode, reasoning effort), a multi-line composer with slash-command and `@file` autocomplete, collapsible reasoning blocks, and `ToolCard` widgets with diffs and elapsed times.
+The TUI provides a scrollable conversation transcript, a live status bar (model, provider, `cwd`, git branch, context usage, estimated cost, permission mode, reasoning effort), a rounded auto-expanding composer (1 line by default, up to 8 content lines with `↑`/`↓ N more lines` overflow indicators) with slash-command and `@file` autocomplete, collapsible reasoning blocks, one-line collapsed `ToolCard` widgets with two-level click/keyboard expansion (preview then full output/diff/content), slim right half-block vertical scrollbars, and terminal-adaptive light/dark text-only theming (transparent background; override with `THE_HARNESS_THEME=light|dark`).
 
 | Key | Action |
 | :--- | :--- |
@@ -78,10 +78,10 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | :--- | :--- |
 | `/clear` | Clear the conversation and start a new session. |
 | `/compact` | Summarize older conversation turns into a structured continuation state to free context (optional focus: `/compact <focus>`), preserving the full raw transcript on disk. |
-| `/cost` | Show session token usage and estimated USD cost breakdown (including per-model totals after switches). |
+| `/cost` | Open a dismissible overlay dialog above the composer showing session token usage and estimated USD cost breakdown (including per-model totals after switches; `Esc`/`Enter`/`q`/click hint to dismiss). |
 | `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
 | `/exit` | Exit `the-harness`. |
-| `/help` | Display built-in slash commands, loaded skills, `!command` usage, and active keybindings without starting an LLM turn. |
+| `/help` | Open a scrollable, dismissible overlay dialog displaying built-in slash commands, loaded skills, `!command` usage, and active keybindings (`↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `Esc`/`Enter`/`q`) without starting an LLM turn. |
 | `/model` | Open the interactive filterable model picker (`/model`, `/model <query>` — `↑`/`↓`, `PgUp`/`PgDn`, live filter, `Enter` select, `Esc` cancel), or switch directly with `/model <id>`, `/model <provider>:<id>` (including unlisted models), or `/model <#>`. |
 | `/reasoning` | Open the interactive reasoning picker (`/reasoning` — `↑`/`↓`, `Enter` select, `Esc` cancel), or set explicitly with `/reasoning off\|minimal\|low\|medium\|high\|xhigh\|max`. |
 | `/resume` | Open the interactive session picker to load a saved session for the current workspace, re-hydrating the transcript and status bar. |

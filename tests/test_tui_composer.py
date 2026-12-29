@@ -34,6 +34,10 @@ class TestComposerAndSessionPilot:
                 prompt_input = app.query_one("#prompt-input", PromptInput)
                 composer = app.query_one("#composer", PromptComposer)
 
+                idle_composer_height = composer.size.height
+                assert prompt_input.size.height == 1
+                assert prompt_input.region.height == 3
+
                 await pilot.press("enter")
                 await pilot.pause()
                 assert client.requests == []
@@ -45,16 +49,19 @@ class TestComposerAndSessionPilot:
                 prompt_input.insert("line3")
                 await pilot.press("ctrl+j")
                 prompt_input.insert("line4")
+                await pilot.pause()
                 assert prompt_input.text == "line1\nline2\nline3\nline4"
+                assert prompt_input.size.height == 4
+                assert composer.size.height == idle_composer_height + 3
                 assert client.requests == []
 
-                idle_composer_height = composer.size.height
                 await pilot.press("enter")
                 await pilot.pause()
                 assert prompt_input.text == ""
                 assert composer.is_busy is True
                 assert prompt_input.disabled is True
-                assert composer.size.height == idle_composer_height
+                assert prompt_input.size.height == 1
+                assert composer.size.height == idle_composer_height + 1
                 indicator = app.query_one("#busy-indicator", Static)
                 assert indicator.has_class("visible")
 
@@ -275,5 +282,108 @@ class TestComposerAndSessionPilot:
                 assert len(notices) == 1
                 rendered = str(notices[0].render())
                 assert rendered in {CLEAN_WORKSPACE_NOTICE, NOT_GIT_REPO_NOTICE}
+
+        asyncio.run(_run())
+
+    def test_prompt_input_uses_round_border_focused_and_unfocused(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                assert prompt_input.has_focus
+                for edge in (
+                    prompt_input.styles.border_top,
+                    prompt_input.styles.border_right,
+                    prompt_input.styles.border_bottom,
+                    prompt_input.styles.border_left,
+                ):
+                    assert edge[0] == "round"
+
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/help"))
+                await pilot.pause()
+                assert not prompt_input.has_focus
+                for edge in (
+                    prompt_input.styles.border_top,
+                    prompt_input.styles.border_right,
+                    prompt_input.styles.border_bottom,
+                    prompt_input.styles.border_left,
+                ):
+                    assert edge[0] == "round"
+
+        asyncio.run(_run())
+
+    def test_composer_sits_flush_with_overlays_and_status_bar(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                status_bar = app.query_one("#status-bar")
+                assert status_bar.region.y == prompt_input.region.bottom
+
+                prompt_input.insert("/")
+                await pilot.pause()
+                popup = app.query_one("#slash-autocomplete", SlashAutocomplete)
+                assert popup.is_visible
+                assert prompt_input.region.y == popup.region.bottom
+
+                prompt_input.clear()
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/help"))
+                await pilot.pause()
+                dialog = app.query_one("#help-dialog")
+                assert prompt_input.region.y == dialog.region.bottom
+
+        asyncio.run(_run())
+
+    def test_prompt_input_auto_expands_caps_and_shows_overflow_indicators(
+        self, tmp_path: Path
+    ) -> None:
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                assert prompt_input.size.height == 1
+                assert prompt_input.region.height == 3
+                assert prompt_input.border_title in (None, "")
+                assert prompt_input.border_subtitle in (None, "")
+
+                prompt_input.load_text("a\nb\nc")
+                await pilot.pause()
+                assert prompt_input.size.height == 3
+                assert prompt_input.max_scroll_y == 0
+                assert prompt_input.border_title in (None, "")
+                assert prompt_input.border_subtitle in (None, "")
+
+                prompt_input.load_text("\n".join(f"line {i}" for i in range(20)))
+                prompt_input.move_cursor((19, 0))
+                await pilot.pause()
+                assert prompt_input.region.height == 10
+                assert prompt_input.size.height == 8
+                assert prompt_input.max_scroll_y == 12
+                assert prompt_input.border_title == "↑ 12 more lines"
+                assert prompt_input.border_subtitle == ""
+
+                prompt_input.move_cursor((10, 0))
+                await pilot.pause()
+                assert prompt_input.border_title
+                assert prompt_input.border_subtitle
+                assert prompt_input.border_title.startswith("↑ ")
+                assert prompt_input.border_subtitle.startswith("↓ ")
+
+                prompt_input.move_cursor((0, 0))
+                await pilot.pause()
+                assert prompt_input.border_title == ""
+                assert prompt_input.border_subtitle == "↓ 12 more lines"
+
+                prompt_input.clear()
+                await pilot.pause()
+                assert prompt_input.size.height == 1
+                assert prompt_input.region.height == 3
+                assert prompt_input.border_title == ""
+                assert prompt_input.border_subtitle == ""
 
         asyncio.run(_run())

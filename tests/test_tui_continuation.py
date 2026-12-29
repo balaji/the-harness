@@ -270,6 +270,7 @@ class TestTuiSecretRedaction:
             )
         )
         assert card.result_text == raw_result
+        card.toggle_collapsed()
         body = card._build_body()
         assert isinstance(body, str)
         assert secret not in body
@@ -293,7 +294,8 @@ class TestTuiSecretRedaction:
                 status="success",
             )
         )
-        write_card.toggle_output()
+        write_card.toggle_collapsed()
+        write_card.toggle_full_output()
         created_body = write_card._build_body()
         assert isinstance(created_body, str)
         assert secret not in created_body

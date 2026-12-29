@@ -9,6 +9,7 @@ from the_harness.tui.autocomplete import extract_slash_query
 
 if TYPE_CHECKING:
     from textual import events
+    from textual.geometry import Size
 
     from the_harness.tui.composer import PromptComposer
 
@@ -31,6 +32,19 @@ class PromptInput(TextArea):
         def __init__(self, text: str) -> None:
             self.text = text
             super().__init__()
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        """Update overflow line indicators whenever the vertical scroll offset changes."""
+        super().watch_scroll_y(old_value, new_value)
+        self._sync_scroll_indicators()
+
+    def watch_virtual_size(self, _old_value: Size, _new_value: Size) -> None:
+        """Update overflow line indicators when wrapped or edited line count changes."""
+        self._sync_scroll_indicators()
+
+    def on_resize(self) -> None:
+        """Update overflow line indicators when the prompt input is resized."""
+        self._sync_scroll_indicators()
 
     async def _on_key(self, event: events.Key) -> None:
         if self.disabled or self.read_only:
@@ -61,6 +75,12 @@ class PromptInput(TextArea):
             self.post_message(self.ScrollRequested(direction))
             return
         await super()._on_key(event)
+
+    def _sync_scroll_indicators(self) -> None:
+        above = max(0, round(self.scroll_y))
+        below = max(0, round(self.max_scroll_y - self.scroll_y))
+        self.border_title = _format_overflow_label("up", above)
+        self.border_subtitle = _format_overflow_label("down", below)
 
     def _composer(self) -> PromptComposer | None:
         parent = self.parent
@@ -143,3 +163,11 @@ class PromptInput(TextArea):
             composer.record_history(text)
         self.clear()
         self.post_message(self.Submitted(text))
+
+
+def _format_overflow_label(direction: Literal["up", "down"], count: int) -> str:
+    if count <= 0:
+        return ""
+    arrow = "↑" if direction == "up" else "↓"
+    noun = "line" if count == 1 else "lines"
+    return f"{arrow} {count} more {noun}"

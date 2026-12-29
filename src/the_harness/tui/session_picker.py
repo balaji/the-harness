@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, ClassVar
 
@@ -10,17 +11,20 @@ from textual.message import Message
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
+from the_harness.tui.scrollbar import use_slim_scrollbars
 from the_harness.tui.status import format_cost, format_workspace_path
 from the_harness.tui.styles import SESSION_PICKER_APP_CSS, SESSION_PICKER_CSS
+from the_harness.tui.theme import apply_terminal_theme, detect_terminal_theme
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from textual import events
     from textual.binding import BindingType
 
     from the_harness.session import SessionSummary
+    from the_harness.tui.theme import TerminalThemeMode
 
 _EMPTY_SESSION_TITLE = "(empty session)"
 _MAX_TITLE_CHARS = 56
@@ -165,10 +169,21 @@ class SessionPickerApp(App[str | None]):
         summaries: Sequence[SessionSummary],
         *,
         workspace_root: Path,
+        theme_detector: Callable[[], TerminalThemeMode] = detect_terminal_theme,
     ) -> None:
         super().__init__()
+        apply_terminal_theme(self, theme_detector=theme_detector)
         self._summaries = tuple(summaries)
         self._workspace_root = workspace_root
+        self._runtime_stack = ExitStack()
+
+    def on_mount(self) -> None:
+        """Install the slim vertical scrollbar renderer while the app is mounted."""
+        self._runtime_stack.enter_context(use_slim_scrollbars())
+
+    def on_unmount(self) -> None:
+        """Restore the previous scrollbar renderer on exit."""
+        self._runtime_stack.close()
 
     def compose(self) -> ComposeResult:
         """Compose workspace header and interactive session picker."""

@@ -23,9 +23,10 @@ from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.continuation import CONTINUATION_PROMPT_TEXT
 from the_harness.tui.event_controller import TranscriptEventController
 from the_harness.tui.exit_guard import ExitConfirmGuard
-from the_harness.tui.help import format_help_notice
+from the_harness.tui.help import render_help_content
 from the_harness.tui.hydration import hydrate_transcript, status_updates_for_session
 from the_harness.tui.overlays import OverlayController
+from the_harness.tui.scrollbar import use_slim_scrollbars
 from the_harness.tui.session_diff import (
     SessionDiffView,
     collect_session_diff,
@@ -38,6 +39,7 @@ from the_harness.tui.shell import (
 )
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
+from the_harness.tui.theme import apply_terminal_theme, detect_terminal_theme
 from the_harness.tui.widgets import TranscriptNotice, TranscriptView, UserMessage
 from the_harness.utils.files import display_path
 from the_harness.utils.git import detect_git_branch
@@ -55,9 +57,11 @@ if TYPE_CHECKING:
     from the_harness.harness import Harness
     from the_harness.runtime import ApprovalCallback
     from the_harness.session import Session
+    from the_harness.tui.info_dialog import InfoDialog
     from the_harness.tui.model_picker import ModelPicker
     from the_harness.tui.reasoning_picker import ReasoningPicker
     from the_harness.tui.session_picker import SessionPicker
+    from the_harness.tui.theme import TerminalThemeMode
 
 
 class HarnessTuiApp(App[None]):
@@ -82,8 +86,10 @@ class HarnessTuiApp(App[None]):
         shell_timeout_seconds: int = DEFAULT_SHELL_TIMEOUT,
         git_branch_detector: Callable[[Path], str | None] = detect_git_branch,
         clock: Callable[[], float] = time.monotonic,
+        theme_detector: Callable[[], TerminalThemeMode] = detect_terminal_theme,
     ) -> None:
         super().__init__()
+        apply_terminal_theme(self, theme_detector=theme_detector)
         self._harness = harness
         self._session = session
         self._include_user_global = include_user_global
@@ -128,6 +134,7 @@ class HarnessTuiApp(App[None]):
     async def on_mount(self) -> None:
         """Suppress stderr logs, wire approvals, initialize session, and detect git branch."""
         self._logging_stack.enter_context(suppress_stderr_logging())
+        self._logging_stack.enter_context(use_slim_scrollbars())
         policy = self._harness.permission_policy
         self._previous_approval_callback = policy.approval_callback
         policy.approval_callback = self._overlays.request_approval
@@ -322,6 +329,12 @@ class HarnessTuiApp(App[None]):
         await self._overlays.close_session_picker()
         self.query_one("#composer", PromptComposer).focus_input()
 
+    async def on_info_dialog_dismissed(self, event: InfoDialog.Dismissed) -> None:
+        """Dismiss the active info dialog (cost or help) and return focus to the composer."""
+        event.stop()
+        await self._overlays.close_info_dialog()
+        self.query_one("#composer", PromptComposer).focus_input()
+
     def _build_initial_snapshot(self) -> StatusSnapshot:
         config = self._harness.config
         return StatusSnapshot(
@@ -373,6 +386,9 @@ class HarnessTuiApp(App[None]):
                 options=allowed_reasoning_efforts(spec),
                 supports_reasoning=supports_reasoning,
             )
+            return
+        if result.open_cost_dialog and result.cost_report is not None:
+            await self._overlays.open_cost_dialog(result.cost_report)
             return
         if result.status_updates:
             self.query_one("#status-bar", StatusBar).update_fields(**result.status_updates)
@@ -520,11 +536,14 @@ class HarnessTuiApp(App[None]):
 
     async def _run_help(self) -> None:
         composer = self.query_one("#composer", PromptComposer)
-        transcript = self.query_one("#transcript", TranscriptView)
-        help_text = format_help_notice(composer.slash_commands, self.BINDINGS)
-        await transcript.mount(TranscriptNotice(help_text, classes="notice-info"))
-        transcript.follow_if_enabled(force=True)
-        composer.focus_input()
+        secondary = self.current_theme.secondary
+        section_style = f"bold {secondary}" if secondary else "bold cyan"
+        content = render_help_content(
+            composer.slash_commands,
+            self.BINDINGS,
+            section_style=section_style,
+        )
+        await self._overlays.open_help_dialog(content)
 
     @work(exclusive=True, group="turn")
     async def _run_shell_command(self, command: str) -> None:

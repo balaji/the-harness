@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 from the_harness.tui.approval import ApprovalPrompt
 from the_harness.tui.approval_preview import build_approval_preview
 from the_harness.tui.continuation import ContinuationPrompt, ContinuationReason
+from the_harness.tui.cost_dialog import CostDialog
+from the_harness.tui.help import HelpDialog
 from the_harness.tui.model_picker import ModelPicker
 from the_harness.tui.reasoning_picker import ReasoningPicker
 from the_harness.tui.session_picker import SessionPicker
@@ -14,11 +16,13 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
     from pathlib import Path
 
+    from rich.text import Text
     from textual.widget import Widget
 
     from the_harness.config import ConfiguredModel
     from the_harness.runtime import ApprovalDecision, ApprovalRequest, ReasoningEffort
     from the_harness.session import SessionSummary
+    from the_harness.tui.info_dialog import InfoDialog
     from the_harness.tui.widgets import TranscriptView
 
 
@@ -43,6 +47,7 @@ class OverlayController:
         self._active_model_picker: ModelPicker | None = None
         self._active_reasoning_picker: ReasoningPicker | None = None
         self._active_session_picker: SessionPicker | None = None
+        self._active_info_dialog: InfoDialog | None = None
 
     @property
     def has_active(self) -> bool:
@@ -53,6 +58,7 @@ class OverlayController:
             or self._active_model_picker is not None
             or self._active_reasoning_picker is not None
             or self._active_session_picker is not None
+            or self._active_info_dialog is not None
         )
 
     def cancel_approval(self) -> None:
@@ -64,21 +70,17 @@ class OverlayController:
 
     def cancel_active(self) -> bool:
         """Deny an open approval/continuation prompt or dismiss any active picker overlay."""
-        if self._active_approval is not None:
-            self._active_approval.cancel()
-            return True
-        if self._active_continuation is not None:
-            self._active_continuation.cancel()
-            return True
-        if self._active_model_picker is not None:
-            self._active_model_picker.cancel()
-            return True
-        if self._active_reasoning_picker is not None:
-            self._active_reasoning_picker.cancel()
-            return True
-        if self._active_session_picker is not None:
-            self._active_session_picker.cancel()
-            return True
+        for overlay in (
+            self._active_approval,
+            self._active_continuation,
+            self._active_model_picker,
+            self._active_reasoning_picker,
+            self._active_session_picker,
+            self._active_info_dialog,
+        ):
+            if overlay is not None:
+                overlay.cancel()
+                return True
         return False
 
     async def request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
@@ -129,9 +131,7 @@ class OverlayController:
         query: str,
     ) -> None:
         """Replace any open picker with a new model picker mounted above the composer."""
-        await self.close_model_picker()
-        await self.close_reasoning_picker()
-        await self.close_session_picker()
+        await self._close_dismissible_overlays()
         picker = ModelPicker(models, initial_query=query, id="model-picker")
         self._active_model_picker = picker
         await self._mount_before_composer(picker)
@@ -152,9 +152,7 @@ class OverlayController:
         supports_reasoning: bool | None = None,
     ) -> None:
         """Replace any open picker with a new reasoning picker mounted above the composer."""
-        await self.close_model_picker()
-        await self.close_reasoning_picker()
-        await self.close_session_picker()
+        await self._close_dismissible_overlays()
         picker = (
             ReasoningPicker(
                 current,
@@ -187,9 +185,7 @@ class OverlayController:
         current_session_id: str | None = None,
     ) -> None:
         """Replace any open picker with a session picker mounted above the composer."""
-        await self.close_model_picker()
-        await self.close_reasoning_picker()
-        await self.close_session_picker()
+        await self._close_dismissible_overlays()
         picker = SessionPicker(
             summaries,
             current_session_id=current_session_id,
@@ -205,3 +201,31 @@ class OverlayController:
             self._active_session_picker = None
             if picker.is_mounted:
                 await picker.remove()
+
+    async def open_cost_dialog(self, report: str) -> None:
+        """Replace any open overlay with a dismissible cost summary dialog."""
+        await self._close_dismissible_overlays()
+        dialog = CostDialog(report, id="cost-dialog")
+        self._active_info_dialog = dialog
+        await self._mount_before_composer(dialog)
+
+    async def open_help_dialog(self, content: str | Text) -> None:
+        """Replace any open overlay with a scrollable, dismissible help dialog."""
+        await self._close_dismissible_overlays()
+        dialog = HelpDialog(content, id="help-dialog")
+        self._active_info_dialog = dialog
+        await self._mount_before_composer(dialog)
+
+    async def close_info_dialog(self) -> None:
+        """Remove the active info dialog (cost or help) if one is mounted."""
+        if self._active_info_dialog is not None:
+            dialog = self._active_info_dialog
+            self._active_info_dialog = None
+            if dialog.is_mounted:
+                await dialog.remove()
+
+    async def _close_dismissible_overlays(self) -> None:
+        await self.close_model_picker()
+        await self.close_reasoning_picker()
+        await self.close_session_picker()
+        await self.close_info_dialog()

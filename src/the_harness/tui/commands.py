@@ -41,6 +41,8 @@ class SlashCommandResult:
     displayed_models: tuple[ConfiguredModel, ...] | None = None
     open_model_picker: bool = False
     open_reasoning_picker: bool = False
+    open_cost_dialog: bool = False
+    cost_report: str | None = None
     picker_query: str = ""
 
 
@@ -208,8 +210,8 @@ def _handle_cost_command(
     if args:
         return SlashCommandResult(notice="[error] Usage: /cost", notice_class="notice-error")
     return SlashCommandResult(
-        notice=format_cost_report(session, harness.config),
-        notice_class="notice-info",
+        open_cost_dialog=True,
+        cost_report=format_cost_report(session, harness.config),
     )
 
 

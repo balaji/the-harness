@@ -1,4 +1,16 @@
-APP_CSS = """
+_SLIM_SCROLLBAR_CSS = """
+* {
+    scrollbar-size-vertical: 1;
+    scrollbar-size-horizontal: 1;
+    scrollbar-background: transparent;
+    scrollbar-background-hover: transparent;
+    scrollbar-background-active: transparent;
+}
+"""
+
+APP_CSS = (
+    _SLIM_SCROLLBAR_CSS
+    + """
 Screen {
     layout: vertical;
 }
@@ -11,13 +23,13 @@ Screen {
 #composer {
     height: auto;
     padding: 0 1;
-    margin: 0 0 1 0;
+    margin: 0;
 }
 
 #slash-autocomplete {
     height: auto;
     max-height: 8;
-    margin: 0 0 1 0;
+    margin: 0;
     border: round $primary;
     background: $surface;
 }
@@ -27,14 +39,29 @@ Screen {
 }
 
 #busy-indicator {
+    display: none;
     height: 1;
     color: $warning;
 }
 
+#busy-indicator.visible {
+    display: block;
+}
+
 #prompt-input {
-    height: 4;
-    border: tall $primary;
+    height: auto;
+    min-height: 3;
+    max-height: 10;
+    border: round $primary;
+    border-title-align: left;
+    border-title-color: $text-muted;
+    border-subtitle-align: left;
+    border-subtitle-color: $text-muted;
     background: $surface;
+}
+
+#prompt-input:focus {
+    border: round $primary;
 }
 
 #status-bar {
@@ -47,9 +74,15 @@ Screen {
 }
 
 #status-bar.mode-full-auto {
-    background: $error-darken-2;
-    color: $text;
+    background: transparent;
+    color: $error;
     text-style: bold;
+}
+
+Input > .input--cursor {
+    background: ansi_default;
+    color: ansi_default;
+    text-style: reverse;
 }
 
 .message-user {
@@ -97,6 +130,7 @@ Screen {
     color: $error;
 }
 """
+)
 
 SESSION_DIFF_CSS = """
 SessionDiffView {
@@ -158,8 +192,9 @@ ToolCard {
     padding: 0 1;
     border-left: thick $accent;
 }
-ToolCard:focus {
-    background: $boost;
+ToolCard:focus .tool-card-header {
+    color: $primary;
+    text-style: bold underline;
 }
 ToolCard.status-running { border-left: thick $accent; }
 ToolCard.status-awaiting-approval { border-left: thick $warning; }
@@ -168,8 +203,10 @@ ToolCard.status-error { border-left: thick $error; }
 ToolCard.status-timeout { border-left: thick $warning; }
 ToolCard.status-denied { border-left: thick $warning; }
 .tool-card-header { height: auto; text-style: bold; }
+ToolCard.expandable .tool-card-header:hover { color: $primary; }
 .tool-card-body { height: auto; padding: 0 0 0 2; color: $text-muted; }
 .tool-card-toggle { height: auto; padding: 0 0 0 2; color: $text-disabled; }
+.tool-card-toggle:hover { color: $text; }
 .hidden { display: none; }
 """
 
@@ -227,8 +264,8 @@ ApprovalPrompt.sensitive .approval-header {
     color: $text;
 }
 .approval-option.selected {
-    background: $boost;
-    color: $text;
+    background: transparent;
+    color: $primary;
     text-style: bold;
 }
 #approval-feedback-row {
@@ -265,7 +302,7 @@ MODEL_PICKER_CSS = """
 ModelPicker {
     height: auto;
     max-height: 18;
-    margin: 0 1 1 1;
+    margin: 0 1 0 1;
     padding: 0 1;
     border: round $primary;
     background: $surface;
@@ -303,7 +340,7 @@ REASONING_PICKER_CSS = """
 ReasoningPicker {
     height: auto;
     max-height: 12;
-    margin: 0 1 1 1;
+    margin: 0 1 0 1;
     padding: 0 1;
     border: round $primary;
     background: $surface;
@@ -317,11 +354,46 @@ ReasoningPicker {
 }
 """
 
+INFO_DIALOG_CSS = """
+InfoDialog {
+    height: auto;
+    max-height: 70%;
+    margin: 0 1 0 1;
+    padding: 0 1;
+    border: round $primary;
+    background: $surface;
+}
+.info-dialog-header {
+    height: 1;
+    dock: top;
+    text-style: bold;
+    color: $text;
+}
+.info-dialog-scroll {
+    height: auto;
+    max-height: 1fr;
+    overflow-y: auto;
+    background: transparent;
+}
+.info-dialog-body {
+    height: auto;
+    color: $text;
+}
+.info-dialog-hint {
+    height: 1;
+    dock: bottom;
+    color: $text-muted;
+}
+.info-dialog-hint:hover {
+    color: $text;
+}
+"""
+
 SESSION_PICKER_CSS = """
 SessionPicker {
     height: auto;
     max-height: 18;
-    margin: 0 1 1 1;
+    margin: 0 1 0 1;
     padding: 0 1;
     border: round $primary;
     background: $surface;
@@ -344,7 +416,9 @@ SessionPicker {
 }
 """
 
-SESSION_PICKER_APP_CSS = """
+SESSION_PICKER_APP_CSS = (
+    _SLIM_SCROLLBAR_CSS
+    + """
 Screen {
     layout: vertical;
     padding: 1 2;
@@ -355,6 +429,7 @@ Screen {
     color: $text-muted;
 }
 """
+)
 
 CONTINUATION_PROMPT_CSS = """
 ContinuationPrompt {
@@ -368,6 +443,6 @@ ContinuationPrompt {
 .continuation-message { height: auto; color: $text; margin: 0 0 1 0; }
 .continuation-options { height: auto; }
 .continuation-option { height: 1; padding: 0 1; color: $text; }
-.continuation-option.selected { background: $boost; color: $text; text-style: bold; }
+.continuation-option.selected { background: transparent; color: $primary; text-style: bold; }
 .continuation-hint { height: 1; margin: 1 0 0 0; color: $text-muted; }
 """

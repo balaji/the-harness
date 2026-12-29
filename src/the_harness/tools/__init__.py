@@ -1,5 +1,11 @@
 from typing import TYPE_CHECKING
 
+from the_harness.tools._web_search_providers import (
+    SearchResult,
+    WebSearchProvider,
+    WebSearchUnavailableError,
+    build_web_search_provider,
+)
 from the_harness.tools.bash import BashTool
 from the_harness.tools.edit import EditTool
 from the_harness.tools.glob import GlobTool
@@ -17,6 +23,8 @@ from the_harness.tools.protocol import (
 from the_harness.tools.read import ReadTool
 from the_harness.tools.registry import ToolRegistry
 from the_harness.tools.skill import SkillTool
+from the_harness.tools.web_fetch import WebFetchTool
+from the_harness.tools.web_search import WebSearchTool
 from the_harness.tools.write import WriteTool
 
 if TYPE_CHECKING:
@@ -35,6 +43,8 @@ def build_default_registry() -> ToolRegistry:
             BashTool(),
             SkillTool(),
             LSPDispatchTool(),
+            WebFetchTool(),
+            WebSearchTool(),
         ]
     )
 
@@ -45,11 +55,17 @@ __all__ = [
     "TOOLS_CATALOG",
     "FileSnapshot",
     "RiskTier",
+    "SearchResult",
     "SubagentRunner",
     "Tool",
     "ToolContext",
     "ToolOutputCallback",
     "ToolOutputStream",
     "ToolRegistry",
+    "WebFetchTool",
+    "WebSearchProvider",
+    "WebSearchTool",
+    "WebSearchUnavailableError",
     "build_default_registry",
+    "build_web_search_provider",
 ]

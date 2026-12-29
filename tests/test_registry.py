@@ -60,12 +60,25 @@ class TestToolRegistry:
     def test_default_registry_tools_and_risk_tiers(self) -> None:
         registry = build_default_registry()
         names = [tool.name for tool in registry]
-        assert names == ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "Skill", "LSP"]
-        assert len(registry) == 8
+        assert names == [
+            "Read",
+            "Write",
+            "Edit",
+            "Glob",
+            "Grep",
+            "Bash",
+            "Skill",
+            "LSP",
+            "WebFetch",
+            "WebSearch",
+        ]
+        assert len(registry) == 10
         assert "Read" in registry
         assert "Edit" in registry
         assert "Glob" in registry
         assert "Grep" in registry
+        assert "WebFetch" in registry
+        assert "WebSearch" in registry
         assert "Missing" not in registry
 
         expected_tiers = {
@@ -77,6 +90,8 @@ class TestToolRegistry:
             "Bash": "execute",
             "Skill": "read_only",
             "LSP": "read_only",
+            "WebFetch": "read_only",
+            "WebSearch": "read_only",
         }
         for name, tier in expected_tiers.items():
             tool = registry.get(name)

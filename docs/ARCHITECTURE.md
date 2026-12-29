@@ -21,7 +21,7 @@ flowchart TD
     tui["tui (Textual UI, Rich)"]
     runtime["runtime (AgentLoop, permissions, retries, budget)"]
     prompt["prompt (system prompt, AGENTS.md/CLAUDE.md)"]
-    tools["tools (Read, Write, Edit, Glob, Grep, Bash, Skill, LSP)"]
+    tools["tools (Read, Write, Edit, Glob, Grep, Bash, Skill, LSP, WebFetch, WebSearch)"]
     session["session (Session model, projection, JSONL store)"]
     skills["skills (SKILL.md loader, fork resolution)"]
     config["config (layered TOML, profiles, switching)"]
@@ -68,7 +68,7 @@ flowchart TD
 | Package | Responsibility | Allowed `the_harness.*` Imports |
 | :--- | :--- | :--- |
 | `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `search.py`, `shell.py`, `text.py`). | None |
-| `config/` | Layered TOML config, provider/model registries, `[lsp]` overrides, env-only key lookup, model switching. | None |
+| `config/` | Layered TOML config, provider/model registries, `[lsp]` and `[web_search]` overrides, env-only key lookup, model switching. | None |
 | `lsp/` | Stdio JSON-RPC 2.0 transport, built-in/custom server specs, lazy multi-language `LSPManager`. | None |
 | `session/` | Canonical `Session`/`Message`/`TokenUsage` models, OpenAI projection, crash-safe JSONL store & index. | `utils/` |
 | `skills/` | `.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md` discovery, frontmatter validation, argument substitution, fork execution. | `utils/` |

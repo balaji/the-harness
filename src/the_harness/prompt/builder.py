@@ -191,6 +191,14 @@ def _tool_guidance_lines(tool_set: set[str]) -> list[str]:
         )
     if "Skill" in tool_set:
         lines.append("- Use `Skill` when a listed skill matches the user's request.")
+    if "WebFetch" in tool_set:
+        lines.append(
+            "- Prefer `WebFetch` over shell `curl`/`wget` to read public HTTP/HTTPS URLs as Markdown."
+        )
+    if "WebSearch" in tool_set:
+        lines.append(
+            "- Use `WebSearch` to look up online documentation or recent information when configured."
+        )
     return lines
 
 

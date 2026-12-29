@@ -173,13 +173,22 @@ def build_preview(
     return preview
 
 
+_SINGLE_KEY_TARGETS: dict[str, str] = {
+    "Read": "file_path",
+    "Write": "file_path",
+    "Edit": "file_path",
+    "Bash": "command",
+    "WebFetch": "url",
+    "WebSearch": "query",
+}
+
+
 def _extract_known_target(name: str, args: dict[str, Any]) -> str:
-    if name in {"Read", "Write", "Edit"}:
-        return _non_empty_str(args.get("file_path"))
+    single_key = _SINGLE_KEY_TARGETS.get(name)
+    if single_key is not None:
+        return _non_empty_str(args.get(single_key))
     if name in {"Glob", "Grep"}:
         return _format_search_target(args)
-    if name == "Bash":
-        return _non_empty_str(args.get("command"))
     if name == "LSP":
         return _format_lsp_target(args)
     if name == "Skill":

@@ -23,7 +23,13 @@ from the_harness.runtime import (
     TurnStart,
 )
 from the_harness.session import Message, Session, TokenUsage, session_from_raw_messages
-from the_harness.tools import ToolContext, ToolRegistry, build_default_registry
+from the_harness.tools import (
+    ToolContext,
+    ToolRegistry,
+    WebSearchProvider,
+    build_default_registry,
+    build_web_search_provider,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -124,6 +130,7 @@ def run_eval(
     config: Config,
     registry: ToolRegistry | None = None,
     lsp_tool: LSPTool | None = None,
+    web_search_provider: WebSearchProvider | None = None,
     max_turns: int = DEFAULT_EVAL_MAX_TURNS,
     system_prompt: str | None = None,
     enable_skills: bool = True,
@@ -141,6 +148,7 @@ def run_eval(
             config=config,
             registry=registry,
             lsp_tool=lsp_tool,
+            web_search_provider=web_search_provider,
             max_turns=max_turns,
             system_prompt=system_prompt,
             enable_skills=enable_skills,
@@ -160,6 +168,7 @@ async def _run_eval_async(
     config: Config,
     registry: ToolRegistry | None,
     lsp_tool: LSPTool | None,
+    web_search_provider: WebSearchProvider | None,
     max_turns: int,
     system_prompt: str | None,
     enable_skills: bool,
@@ -171,6 +180,15 @@ async def _run_eval_async(
 ) -> EvalRun:
     resolved_root = await asyncio.to_thread(workspace_root.resolve)
     active_registry = registry if registry is not None else build_default_registry()
+    active_search = (
+        web_search_provider
+        if web_search_provider is not None
+        else (
+            build_web_search_provider(config.web_search.to_provider_settings())
+            if config.web_search.is_configured()
+            else None
+        )
+    )
     active_policy = (
         permission_policy
         if permission_policy is not None
@@ -197,6 +215,7 @@ async def _run_eval_async(
             permission_policy=active_policy,
             allowed_read_paths=allowed_read_paths,
             reasoning_effort=reasoning_effort,
+            web_search_provider=active_search,
         )
         session = await _build_session(
             prompt=prompt,
@@ -215,6 +234,7 @@ async def _run_eval_async(
         ctx = ToolContext(
             workspace_root=resolved_root,
             lsp_tool=lsp_tool,
+            web_search_provider=active_search,
             subagent_runner=runner,
             allowed_read_paths=allowed_read_paths,
         )
@@ -291,6 +311,7 @@ def _make_subagent_runner(
     permission_policy: PermissionPolicy | None = None,
     allowed_read_paths: set[Path] | None = None,
     reasoning_effort: ReasoningEffort = ReasoningEffort.off,
+    web_search_provider: WebSearchProvider | None = None,
 ) -> AsyncSubagentRunner:
     shared_policy = (
         permission_policy
@@ -306,6 +327,7 @@ def _make_subagent_runner(
         )
         sub_ctx = ToolContext(
             workspace_root=workspace_root,
+            web_search_provider=web_search_provider,
             subagent_runner=_runner,
             allowed_read_paths=shared_read_paths,
         )

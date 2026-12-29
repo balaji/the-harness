@@ -41,6 +41,8 @@ _TIMEOUT_PREFIXES: tuple[str, ...] = (
     "Error: command timed out after ",
     "Error: grep timed out",
     "Error: glob search timed out",
+    "Error: web fetch timed out",
+    "Error: web search timed out",
 )
 _BASH_NON_ZERO_EXIT_RE = re.compile(r"^Command exited with code -?\d+(?::|$)")
 _NON_COLON_ERROR_PREFIXES: tuple[str, ...] = (

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,7 @@ _TOOL_PATH_ARGS: dict[str, tuple[str, ...]] = {
     "Bash": ("cwd",),
 }
 _DEFAULT_ROOT_PATH_TOOLS: frozenset[str] = frozenset({"Glob", "Grep"})
+_EXTERNAL_NETWORK_TOOLS: frozenset[str] = frozenset({"WebFetch", "WebSearch"})
 _SHELL_CHAIN_OPERATORS: frozenset[str] = frozenset(
     {";", "&&", "||", "|", "&", ">", ">>", "<", "<<", "(", ")"}
 )
@@ -62,6 +64,11 @@ def inspect_tool_paths(
     )
 
 
+def is_external_network_tool(tool_name: str) -> bool:
+    """Return ``True`` when ``tool_name`` performs external network requests."""
+    return tool_name in _EXTERNAL_NETWORK_TOOLS
+
+
 def compute_session_scope(
     tool_name: str,
     args: dict[str, Any],
@@ -72,6 +79,10 @@ def compute_session_scope(
         return None
     if tool_name == "Bash":
         return _bash_session_scope(args.get("command"))
+    if tool_name == "WebFetch":
+        return _web_fetch_session_scope(args.get("url"))
+    if tool_name == "WebSearch":
+        return "WebSearch"
     if inspection.external_paths:
         target = inspection.external_paths[0]
         scope_dir = target if target.is_dir() else target.parent
@@ -151,6 +162,20 @@ def _collect_resolved_paths(
     if not resolved and tool_name in _DEFAULT_ROOT_PATH_TOOLS and args.get("path") is None:
         return (resolved_root,)
     return tuple(resolved)
+
+
+def _web_fetch_session_scope(raw_url: Any) -> str | None:
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return None
+    parsed = urllib.parse.urlsplit(raw_url.strip())
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return None
+    return f"WebFetch:host:{hostname}"
 
 
 def _bash_session_scope(raw_command: Any) -> str | None:

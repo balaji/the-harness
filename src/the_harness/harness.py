@@ -40,7 +40,14 @@ from the_harness.runtime import (
 )
 from the_harness.session import Message, Session, SessionStore, session_from_raw_messages
 from the_harness.skills.loader import identified_claude_skills
-from the_harness.tools import FileSnapshot, ToolContext, ToolRegistry, build_default_registry
+from the_harness.tools import (
+    FileSnapshot,
+    ToolContext,
+    ToolRegistry,
+    WebSearchProvider,
+    build_default_registry,
+    build_web_search_provider,
+)
 from the_harness.tools.lsp import LSPTool
 
 if TYPE_CHECKING:
@@ -87,6 +94,7 @@ class Harness:
         max_budget_usd: float | None = None,
         permission_policy: PermissionPolicy | None = None,
         lsp_tool: LSPTool | None = None,
+        web_search_provider: WebSearchProvider | None = None,
         client: AsyncOpenAI | None = None,
         client_factory: Callable[[Config], AsyncOpenAI] | None = None,
         reasoning_effort: ReasoningEffort = ReasoningEffort.off,
@@ -110,6 +118,8 @@ class Harness:
         self._lsp_tool = lsp_tool
         self._lsp_initialized = lsp_tool is not None
         self._owns_lsp_tool = lsp_tool is None
+        self._web_search_provider = web_search_provider
+        self._web_search_initialized = web_search_provider is not None
         self._client = client
         self._client_factory = client_factory
         self._reasoning_effort = reasoning_effort
@@ -185,6 +195,13 @@ class Harness:
                 resolved = ""
             if resolved:
                 secrets.append(resolved)
+            if self._config.web_search.is_configured():
+                try:
+                    search_key = self._config.web_search.resolve_api_key()
+                except ConfigError:
+                    search_key = None
+                if search_key:
+                    secrets.append(search_key)
         return tuple(dict.fromkeys(secrets))
 
     def update_catalog_models(self, catalog_models: Mapping[str, ModelSpec]) -> None:
@@ -302,6 +319,7 @@ class Harness:
         ctx = ToolContext(
             workspace_root=self.workspace_root,
             lsp_tool=self._get_lsp_tool(),
+            web_search_provider=self._get_web_search_provider(),
             subagent_runner=runner,
             file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
@@ -422,6 +440,7 @@ class Harness:
             sub_ctx = ToolContext(
                 workspace_root=self.workspace_root,
                 lsp_tool=lsp_tool,
+                web_search_provider=self._get_web_search_provider(),
                 subagent_runner=_runner,
                 file_snapshots=self._file_snapshots,
                 allowed_read_paths=shared_read_paths,
@@ -443,6 +462,7 @@ class Harness:
         ctx = ToolContext(
             workspace_root=self.workspace_root,
             lsp_tool=self._get_lsp_tool(),
+            web_search_provider=self._get_web_search_provider(),
             subagent_runner=runner,
             file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
@@ -516,6 +536,26 @@ class Harness:
             return self._client
         builder = self._client_factory or build_async_client
         return builder(self._resolve_config())
+
+    def _get_web_search_provider(self) -> WebSearchProvider | None:
+        if self._web_search_initialized:
+            return self._web_search_provider
+        self._web_search_initialized = True
+        try:
+            config = self._resolve_config()
+            if not config.web_search.is_configured():
+                return None
+            self._web_search_provider = build_web_search_provider(
+                config.web_search.to_provider_settings()
+            )
+            if self._web_search_provider is not None:
+                logger.info(
+                    "WebSearch provider initialized: %s",
+                    self._web_search_provider.provider_name,
+                )
+        except (ConfigError, ValueError, TypeError) as exc:
+            logger.warning("Error initializing WebSearch provider: %s", exc)
+        return self._web_search_provider
 
     def _get_lsp_tool(self) -> LSPTool | None:
         if self._lsp_initialized:

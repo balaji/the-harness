@@ -32,6 +32,13 @@ def reject_embedded_secrets(data: Mapping[str, Any], path: Path) -> None:
         raise ConfigError(
             f"Config '{path}' must not define 'api_key'; specify 'api_key_env' instead"
         )
+    raw_web_search = data.get("web_search")
+    if isinstance(raw_web_search, Mapping) and any(
+        key in raw_web_search for key in _FORBIDDEN_SECRET_KEYS
+    ):
+        raise ConfigError(
+            f"'[web_search]' in '{path}' must not define 'api_key'; specify 'api_key_env' instead"
+        )
     raw_providers = data.get("providers")
     if not isinstance(raw_providers, Mapping):
         return

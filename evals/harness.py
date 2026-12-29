@@ -22,7 +22,13 @@ from the_harness.runtime import (
     TurnError,
     TurnStart,
 )
-from the_harness.session import Message, Session, TokenUsage, session_from_raw_messages
+from the_harness.session import (
+    ImageBlock,
+    Message,
+    Session,
+    TokenUsage,
+    session_from_raw_messages,
+)
 from the_harness.tools import (
     ToolContext,
     ToolRegistry,
@@ -226,17 +232,21 @@ async def _run_eval_async(
             subagent_runner=runner,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            max_image_bytes=config.max_image_bytes,
         )
         initial_user_message = next(
-            (msg.content for msg in reversed(session.messages) if msg.role == "user"),
+            (msg.text_content for msg in reversed(session.messages) if msg.role == "user"),
             None,
         )
+        model_spec = config.active_model_spec()
         ctx = ToolContext(
             workspace_root=resolved_root,
             lsp_tool=lsp_tool,
             web_search_provider=active_search,
             subagent_runner=runner,
             allowed_read_paths=allowed_read_paths,
+            supports_vision=model_spec.supports_vision,
+            max_image_bytes=config.max_image_bytes,
         )
         loop = AgentLoop(
             config=config,
@@ -271,6 +281,7 @@ async def _build_session(
     subagent_runner: AsyncSubagentRunner,
     user_config_dir: Path | None = None,
     include_user_global: bool = False,
+    max_image_bytes: int | None = None,
 ) -> Session:
     if not enable_skills:
         session = Session(workspace_root=workspace_root)
@@ -285,8 +296,15 @@ async def _build_session(
             ).render()
         )
         session.add_system_message(active_prompt)
-        resolution = await asyncio.to_thread(resolve_prompt_mentions, prompt, workspace_root)
-        session.add_user_message(resolution.content)
+        mention_kwargs = {"max_image_bytes": max_image_bytes} if max_image_bytes is not None else {}
+        resolution = await asyncio.to_thread(
+            resolve_prompt_mentions,
+            prompt,
+            workspace_root,
+            **mention_kwargs,
+        )
+        image_blocks = tuple(ImageBlock.from_payload(img) for img in resolution.images)
+        session.add_user_message(resolution.content, content_blocks=image_blocks)
         return session
 
     harness = Harness(workspace_root=workspace_root, registry=registry)

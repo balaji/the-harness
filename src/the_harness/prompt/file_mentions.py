@@ -13,6 +13,14 @@ from the_harness.tools.read import (
     is_binary_sample,
 )
 from the_harness.utils.files import is_sensitive_path
+from the_harness.utils.images import (
+    DEFAULT_MAX_IMAGE_BYTES,
+    DEFAULT_MAX_IMAGES_PER_MESSAGE,
+    ImagePayload,
+    ImageValidationError,
+    image_mime_for_path,
+    load_image_file,
+)
 
 MAX_ATTACHMENT_FILE_LINES = 200
 MAX_ATTACHMENT_TOTAL_LINES = 400
@@ -45,12 +53,13 @@ class MentionNotice:
 
 @dataclass(frozen=True)
 class ResolvedPrompt:
-    """User prompt plus any resolved attachment blocks and non-fatal notices."""
+    """User prompt plus any resolved attachment blocks, images, and non-fatal notices."""
 
     prompt: str
     suffix: str
     attachments: tuple[MentionAttachment, ...]
     notices: tuple[MentionNotice, ...]
+    images: tuple[ImagePayload, ...] = ()
 
     @property
     def content(self) -> str:
@@ -77,23 +86,37 @@ class _CollectedLines:
 class _Budget:
     lines_left: int
     chars_left: int
+    images_left: int = DEFAULT_MAX_IMAGES_PER_MESSAGE
+    max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
 
     def consume(self, attachment: MentionAttachment) -> None:
         self.lines_left -= attachment.line_count
         self.chars_left -= len(attachment.content)
 
+    def consume_image(self) -> None:
+        self.images_left -= 1
 
-def resolve_prompt_mentions(prompt: str, workspace_root: Path) -> ResolvedPrompt:
-    """Resolve workspace ``@file`` mentions in ``prompt`` into context blocks."""
+
+def resolve_prompt_mentions(
+    prompt: str,
+    workspace_root: Path,
+    *,
+    max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
+    max_images: int = DEFAULT_MAX_IMAGES_PER_MESSAGE,
+) -> ResolvedPrompt:
+    """Resolve workspace ``@file`` mentions in ``prompt`` into context blocks and images."""
     mentions = extract_file_mentions(prompt)
     if not mentions:
-        return ResolvedPrompt(prompt=prompt, suffix="", attachments=(), notices=())
+        return ResolvedPrompt(prompt=prompt, suffix="", attachments=(), notices=(), images=())
     root = workspace_root.resolve()
     budget = _Budget(
         lines_left=MAX_ATTACHMENT_TOTAL_LINES,
         chars_left=MAX_ATTACHMENT_TOTAL_CHARS,
+        images_left=max_images,
+        max_image_bytes=max_image_bytes,
     )
     attachments: list[MentionAttachment] = []
+    images: list[ImagePayload] = []
     notices: list[MentionNotice] = []
     seen: set[tuple[str, LineRange | None]] = set()
     for mention in mentions:
@@ -105,6 +128,9 @@ def resolve_prompt_mentions(prompt: str, workspace_root: Path) -> ResolvedPrompt
         if isinstance(resolved, MentionAttachment):
             budget.consume(resolved)
             attachments.append(resolved)
+        elif isinstance(resolved, ImagePayload):
+            budget.consume_image()
+            images.append(resolved)
         elif isinstance(resolved, MentionNotice):
             notices.append(resolved)
     suffix = "\n\n".join(
@@ -115,6 +141,7 @@ def resolve_prompt_mentions(prompt: str, workspace_root: Path) -> ResolvedPrompt
         suffix=suffix,
         attachments=tuple(attachments),
         notices=tuple(notices),
+        images=tuple(images),
     )
 
 
@@ -122,35 +149,58 @@ def _resolve_mention(
     mention: FileMention,
     root: Path,
     budget: _Budget,
-) -> MentionAttachment | MentionNotice | None:
+) -> MentionAttachment | ImagePayload | MentionNotice | None:
     target = _resolve_target(mention.path, root)
     if not target.exists():
         return None
-    reason = _rejection_reason(mention, target, root, budget)
-    if reason is not None:
-        return MentionNotice(token=mention.token, reason=reason)
+    blocked = _common_rejection_reason(target, root)
+    if blocked is not None:
+        return MentionNotice(token=mention.token, reason=blocked)
+    if image_mime_for_path(target) is not None:
+        return _read_image_mention(mention, target, budget)
+    text_blocked = _text_rejection_reason(mention, budget)
+    if text_blocked is not None:
+        return MentionNotice(token=mention.token, reason=text_blocked)
     max_lines = min(MAX_ATTACHMENT_FILE_LINES, budget.lines_left)
     max_chars = min(MAX_ATTACHMENT_FILE_CHARS, budget.chars_left)
     return _read_attachment(mention, target, max_lines, max_chars)
 
 
-def _rejection_reason(
-    mention: FileMention,
-    target: Path,
-    root: Path,
-    budget: _Budget,
-) -> str | None:
+def _common_rejection_reason(target: Path, root: Path) -> str | None:
     if is_sensitive_path(target):
         return "blocked sensitive path"
     if not target.is_relative_to(root):
         return "blocked path outside workspace"
     if target.is_dir():
         return "blocked directory"
+    return None
+
+
+def _text_rejection_reason(mention: FileMention, budget: _Budget) -> str | None:
     if mention.line_range is not None and not mention.line_range.is_valid:
         return "invalid line range"
     if budget.lines_left <= 0 or budget.chars_left <= 0:
         return "attachment limit reached"
     return None
+
+
+def _read_image_mention(
+    mention: FileMention,
+    target: Path,
+    budget: _Budget,
+) -> ImagePayload | MentionNotice:
+    if mention.line_range is not None:
+        return MentionNotice(token=mention.token, reason="line range not supported for image")
+    if budget.images_left <= 0:
+        return MentionNotice(token=mention.token, reason="image attachment limit reached")
+    try:
+        return load_image_file(
+            target,
+            max_bytes=budget.max_image_bytes,
+            label=mention.path,
+        )
+    except (ImageValidationError, OSError) as exc:
+        return MentionNotice(token=mention.token, reason=f"blocked image ({exc})")
 
 
 def _resolve_target(raw_path: str, root: Path) -> Path:

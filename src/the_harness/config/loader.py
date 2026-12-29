@@ -9,6 +9,7 @@ from the_harness.config.catalog import load_cached_catalog_models
 from the_harness.config.defaults import (
     DEFAULT_CATALOG_TTL_SECONDS,
     DEFAULT_CONTEXT_SAFETY_RESERVE,
+    DEFAULT_MAX_IMAGE_BYTES,
     DEFAULT_PROVIDER,
     DEFAULT_PROVIDERS,
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
@@ -52,6 +53,7 @@ class _ConfigState:
     timeout: int
     context_safety_reserve: int
     model_catalog_ttl_seconds: int
+    max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
     lsp: LSPConfig = field(default_factory=LSPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
@@ -88,6 +90,7 @@ def load_config(  # noqa: PLR0913
         DEFAULT_REQUEST_TIMEOUT_SECONDS,
         DEFAULT_CONTEXT_SAFETY_RESERVE,
         DEFAULT_CATALOG_TTL_SECONDS,
+        DEFAULT_MAX_IMAGE_BYTES,
         PermissionRules(),
         LSPConfig(),
         WebSearchConfig(),
@@ -145,6 +148,7 @@ def _apply_toml_layer(
         model_catalog_ttl_seconds=optional_positive_int(
             data, "model_catalog_ttl_seconds", path, state.model_catalog_ttl_seconds
         ),
+        max_image_bytes=optional_positive_int(data, "max_image_bytes", path, state.max_image_bytes),
         permission_rules=state.permission_rules.merged_with(parse_permission_rules(data, path)),
         lsp=merge_lsp_config(state.lsp, data, path),
         web_search=merge_web_search_config(state.web_search, data, path),
@@ -169,6 +173,7 @@ def _apply_env_overrides(
     catalog_ttl = _env_positive_int(
         env, "HARNESS_MODEL_CATALOG_TTL_SECONDS", state.model_catalog_ttl_seconds
     )
+    max_image_bytes = _env_positive_int(env, "HARNESS_MAX_IMAGE_BYTES", state.max_image_bytes)
     lsp = _apply_lsp_env_overrides(env, state.lsp)
     web_search = apply_web_search_env_overrides(env, state.web_search)
     return _ConfigState(
@@ -178,6 +183,7 @@ def _apply_env_overrides(
         timeout=timeout,
         context_safety_reserve=context_safety_reserve,
         model_catalog_ttl_seconds=catalog_ttl,
+        max_image_bytes=max_image_bytes,
         permission_rules=state.permission_rules,
         lsp=lsp,
         web_search=web_search,
@@ -238,6 +244,7 @@ def _apply_cli_overrides(
     catalog_ttl = _cli_positive_int(
         cli_overrides, "model_catalog_ttl_seconds", state.model_catalog_ttl_seconds
     )
+    max_image_bytes = _cli_positive_int(cli_overrides, "max_image_bytes", state.max_image_bytes)
     return _ConfigState(
         provider=provider,
         model=model,
@@ -245,6 +252,7 @@ def _apply_cli_overrides(
         timeout=timeout,
         context_safety_reserve=context_safety_reserve,
         model_catalog_ttl_seconds=catalog_ttl,
+        max_image_bytes=max_image_bytes,
         permission_rules=state.permission_rules,
         lsp=state.lsp,
         web_search=state.web_search,
@@ -291,6 +299,7 @@ def _build_config(
         providers=providers,
         models=models,
         context_safety_reserve=state.context_safety_reserve,
+        max_image_bytes=state.max_image_bytes,
         model_catalog_ttl_seconds=state.model_catalog_ttl_seconds,
         enabled_providers=enabled_providers,
         permission_rules=state.permission_rules,

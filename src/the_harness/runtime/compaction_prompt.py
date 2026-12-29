@@ -215,12 +215,18 @@ def _render_message(message: Message, tool_names: dict[str, str]) -> str:
     ):
         return ""
     if is_compaction_summary(message):
-        return f"PREVIOUS COMPACTION SUMMARY:\n{message.content or ''}"
+        return f"PREVIOUS COMPACTION SUMMARY:\n{message.text_content}"
+    image_note = _format_image_note(message)
     if message.role == "user":
-        return f"USER:\n{message.content or ''}"
+        body = message.text_content
+        if image_note:
+            body = f"{body}\n{image_note}" if body else image_note
+        return f"USER:\n{body}"
     if message.role == "tool":
         name = tool_names.get(message.tool_call_id or "", "unknown")
-        content = _truncate(message.content or "", TOOL_RESULT_CHAR_LIMIT)
+        content = _truncate(message.text_content, TOOL_RESULT_CHAR_LIMIT)
+        if image_note:
+            content = f"{content}\n{image_note}" if content else image_note
         return f"TOOL RESULT ({name}):\n{content}"
     lines = ["ASSISTANT:"]
     if message.content:
@@ -230,6 +236,13 @@ def _render_message(message: Message, tool_names: dict[str, str]) -> str:
         for tc in message.tool_calls
     )
     return "\n".join(lines)
+
+
+def _format_image_note(message: Message) -> str:
+    if not message.images:
+        return ""
+    summaries = ", ".join(img.format_summary() for img in message.images)
+    return f"[attached images: {summaries}]"
 
 
 def _truncate(text: str, limit: int) -> str:

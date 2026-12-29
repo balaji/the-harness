@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import logging
 from contextlib import aclosing, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import httpx2
@@ -46,6 +46,7 @@ from the_harness.runtime.tool_batching import (
 )
 from the_harness.runtime.tool_execution import ToolExecutionContext
 from the_harness.session import Session, TokenUsage, ToolCallRecord
+from the_harness.utils.images import ImageValidationError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -58,9 +59,34 @@ if TYPE_CHECKING:
 
 DEFAULT_MAX_TURNS = 100
 CANCELLED_TOOL_RESULT = "Cancelled by user"
+UNSUPPORTED_VISION_CAUSE = "unsupported_vision"
 logger = logging.getLogger(__name__)
 _STREAM_OPTIONS: dict[str, bool] = {"include_usage": True}
 _RETRYABLE_EXC_TYPES = (OpenAIError, httpx2.HTTPError, TimeoutError, ConnectionError)
+
+
+def session_has_images(session: Session) -> bool:
+    """Return ``True`` when any message in ``session`` contains attached image blocks."""
+    return any(msg.has_images for msg in session.messages)
+
+
+def session_has_pending_images(session: Session) -> bool:
+    """Return ``True`` when messages after the last assistant turn contain image blocks."""
+    for msg in reversed(session.messages):
+        if msg.role == "assistant":
+            return False
+        if msg.has_images:
+            return True
+    return False
+
+
+def format_unsupported_vision_error(config: Config) -> str:
+    """Format an actionable warning/error for sending images to a text-only model."""
+    return (
+        f"Active model '{config.provider}/{config.model}' does not support vision input "
+        "(supports_vision=false). Switch to a vision-capable model with /model or remove "
+        "image attachments before continuing."
+    )
 
 
 @dataclass(frozen=True)
@@ -229,17 +255,45 @@ class AgentLoop:
         self._auto_compactor.observe_input_tokens(turn_usage.input_tokens)
         return TurnUsage(turn=turn, usage=turn_usage, cumulative=session.usage)
 
+    def _preflight_request(
+        self,
+        turn: int,
+        session: Session,
+        tools_catalog: Any,
+    ) -> PreparedRequest | TurnError:
+        model_spec = self._resolve_model_spec()
+        supports_vision = bool(model_spec is not None and model_spec.supports_vision)
+        strip_images = False
+        if not supports_vision and session_has_pending_images(session):
+            message = format_unsupported_vision_error(self._config)
+            logger.warning("Blocked image request on turn %d: %s", turn, message)
+            return TurnError(turn=turn, message=message, cause=UNSUPPORTED_VISION_CAUSE)
+        if not supports_vision and session_has_images(session):
+            logger.warning(
+                "Replacing historical images with text placeholders for text-only model %s/%s on turn %d",
+                self._config.provider,
+                self._config.model,
+                turn,
+            )
+            strip_images = True
+        try:
+            return self._prepare_request(session, tools_catalog, strip_images=strip_images)
+        except ContextBudgetExceededError as exc:
+            logger.warning("Context budget overflow on turn %d: %s", turn, exc)
+            return TurnError(turn=turn, message=str(exc), cause=CONTEXT_OVERFLOW_CAUSE)
+        except ImageValidationError as exc:
+            logger.warning("Invalid image on turn %d: %s", turn, exc)
+            return TurnError(turn=turn, message=str(exc), cause="invalid_image")
+
     async def _stream_turn(
         self,
         turn: int,
         session: Session,
         tools_catalog: Any,
     ) -> AsyncIterator[AgentEvent | _TurnStreamOutcome]:
-        try:
-            prepared = self._prepare_request(session, tools_catalog)
-        except ContextBudgetExceededError as exc:
-            logger.warning("Context budget overflow on turn %d: %s", turn, exc)
-            yield TurnError(turn=turn, message=str(exc), cause=CONTEXT_OVERFLOW_CAUSE)
+        prepared = self._preflight_request(turn, session, tools_catalog)
+        if isinstance(prepared, TurnError):
+            yield prepared
             return
 
         max_retries = max(0, self._retry_policy.max_retries)
@@ -321,13 +375,25 @@ class AgentLoop:
                 return await self._client.chat.completions.create(**kwargs)
             raise
 
-    def _prepare_request(self, session: Session, tools_catalog: Any) -> PreparedRequest:
+    def _prepare_request(
+        self,
+        session: Session,
+        tools_catalog: Any,
+        *,
+        strip_images: bool = False,
+    ) -> PreparedRequest:
         budget = resolve_context_budget(
             self._config,
             self._resolve_model_spec(),
             safety_reserve_override=self._context_safety_reserve,
         )
-        return prepare_request_messages(session, tools=tools_catalog, budget=budget)
+        return prepare_request_messages(
+            session,
+            tools=tools_catalog,
+            budget=budget,
+            max_image_bytes=self._config.max_image_bytes,
+            strip_images=strip_images,
+        )
 
     def _resolve_turn_usage(
         self,
@@ -360,9 +426,15 @@ class AgentLoop:
         session: Session,
         detector: DoomLoopDetector,
     ) -> AsyncIterator[AgentEvent]:
+        model_spec = self._resolve_model_spec()
+        call_ctx = replace(
+            self._ctx,
+            supports_vision=bool(model_spec is not None and model_spec.supports_vision),
+            max_image_bytes=self._config.max_image_bytes,
+        )
         exec_ctx = ToolExecutionContext(
             registry=self._registry,
-            ctx=self._ctx,
+            ctx=call_ctx,
             policy=self._permission_policy,
             session=session,
             checkpoint_store=self._checkpoint_store,

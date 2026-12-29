@@ -5,7 +5,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from the_harness.session import to_openai_messages
+from the_harness.session import is_tool_image_message, to_openai_messages
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -19,8 +19,11 @@ BYTES_PER_TOKEN = 4
 MESSAGE_OVERHEAD_TOKENS = 4
 TOOL_CALL_OVERHEAD_TOKENS = 6
 REQUEST_OVERHEAD_TOKENS = 3
+IMAGE_BLOCK_ESTIMATED_TOKENS = 1_200
+IMAGE_BLOCK_LOW_DETAIL_TOKENS = 256
 CONTEXT_OVERFLOW_CAUSE = "context_overflow"
 STALE_TOOL_STUB_PREFIX = "[Pruned stale tool output:"
+STALE_TOOL_IMAGE_STUB = "[Pruned stale tool image attachment to fit context budget]"
 
 _REASONING_KEYS: tuple[str, ...] = (
     "reasoning_content",
@@ -146,9 +149,15 @@ def prepare_request_messages(
     *,
     tools: Sequence[Mapping[str, Any]] | None = None,
     budget: ContextBudget | None = None,
+    max_image_bytes: int | None = None,
+    strip_images: bool = False,
 ) -> PreparedRequest:
     """Project session messages and prune stale tool outputs to fit ``budget``."""
-    projected = to_openai_messages(session)
+    projected = to_openai_messages(
+        session,
+        max_image_bytes=max_image_bytes,
+        strip_images=strip_images,
+    )
     original_tokens = estimate_request_tokens(projected, tools=tools)
     if budget is None:
         return PreparedRequest(projected, original_tokens, original_tokens, budget=None)
@@ -185,6 +194,19 @@ def _prune_stale_tool_outputs(
 
     for index in range(trailing_tool_start):
         raw_message = cast("Mapping[str, Any]", projected[index])
+        if is_tool_image_message(raw_message):
+            old_tokens = _estimate_value_tokens(raw_message.get("content"))
+            new_tokens = estimate_text_tokens(STALE_TOOL_IMAGE_STUB)
+            if new_tokens < old_tokens:
+                projected[index] = cast(
+                    "ChatCompletionMessageParam",
+                    {"role": "user", "content": STALE_TOOL_IMAGE_STUB},
+                )
+                current_tokens -= old_tokens - new_tokens
+                pruned_ids.append(f"image@{index}")
+                if current_tokens <= budget.effective_limit:
+                    break
+            continue
         if raw_message.get("role") != "tool":
             continue
         content = raw_message.get("content")
@@ -210,6 +232,11 @@ def _prune_stale_tool_outputs(
 
 def _find_trailing_tool_start(projected: Sequence[Any]) -> int:
     index = len(projected)
+    if index > 1:
+        last = cast("Mapping[str, Any]", projected[index - 1])
+        prev = cast("Mapping[str, Any]", projected[index - 2])
+        if is_tool_image_message(last) and prev.get("role") == "tool":
+            index -= 1
     while index > 0:
         msg = cast("Mapping[str, Any]", projected[index - 1])
         if msg.get("role") != "tool":
@@ -268,7 +295,22 @@ def _estimate_value_tokens(value: Any) -> int:
         return 0
     if isinstance(value, str):
         return estimate_text_tokens(value)
+    if isinstance(value, list):
+        return sum(_estimate_content_part_tokens(part) for part in value)
     return estimate_text_tokens(json.dumps(value, sort_keys=True, separators=(",", ":")))
+
+
+def _estimate_content_part_tokens(part: Any) -> int:
+    if not isinstance(part, dict):
+        return estimate_text_tokens(json.dumps(part, sort_keys=True, separators=(",", ":")))
+    part_type = part.get("type")
+    if part_type == "text":
+        return estimate_text_tokens(part.get("text") if isinstance(part.get("text"), str) else "")
+    if part_type == "image_url":
+        image_url = part.get("image_url")
+        detail = image_url.get("detail") if isinstance(image_url, dict) else None
+        return IMAGE_BLOCK_LOW_DETAIL_TOKENS if detail == "low" else IMAGE_BLOCK_ESTIMATED_TOKENS
+    return estimate_text_tokens(json.dumps(part, sort_keys=True, separators=(",", ":")))
 
 
 def _format_overflow_message(

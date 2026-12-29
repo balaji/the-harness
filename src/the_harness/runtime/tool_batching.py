@@ -16,11 +16,13 @@ from the_harness.runtime.tool_execution import (
     execute_prepared_to_queue,
     request_tool_approval,
 )
+from the_harness.session import ImageBlock
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 
     from the_harness.session import Session, ToolCallRecord
+    from the_harness.utils.images import ImagePayload
 
 DEFAULT_MAX_TOOL_CONCURRENCY = 8
 
@@ -30,21 +32,32 @@ class _BatchState:
     batch: list[BatchItem]
     completed: dict[int, ToolCallResult] = field(default_factory=dict)
     completed_by_id: dict[str, ToolCallResult] = field(default_factory=dict)
+    completed_images: dict[int, tuple[ImagePayload, ...]] = field(default_factory=dict)
+    completed_images_by_id: dict[str, tuple[ImagePayload, ...]] = field(default_factory=dict)
     approved: list[tuple[int, BatchItem]] = field(default_factory=list)
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
     queue: asyncio.Queue[Any] = field(default_factory=asyncio.Queue)
     next_commit: int = 0
     finished_normally: bool = False
 
-    def record_result(self, batch_idx: int, event: ToolCallResult) -> None:
+    def record_result(
+        self,
+        batch_idx: int,
+        event: ToolCallResult,
+        images: tuple[ImagePayload, ...] = (),
+    ) -> None:
         self.completed[batch_idx] = event
         self.completed_by_id[event.tool_call_id] = event
+        if images:
+            self.completed_images[batch_idx] = images
+            self.completed_images_by_id[event.tool_call_id] = images
 
 
 @dataclass(frozen=True)
 class _CallCompleted:
     batch_index: int
     event: ToolCallResult
+    images: tuple[ImagePayload, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -58,6 +71,7 @@ def backfill_tool_results(
     content: str,
     *,
     completed_results: Mapping[str, ToolCallResult] | None = None,
+    completed_images: Mapping[str, tuple[ImagePayload, ...]] | None = None,
 ) -> None:
     """Append missing tool messages for ``tool_calls`` in original call order."""
     recorded_ids: set[str] = set()
@@ -70,8 +84,12 @@ def backfill_tool_results(
         if tool_call.id in recorded_ids:
             continue
         completed = completed_results.get(tool_call.id) if completed_results is not None else None
+        raw_images = completed_images.get(tool_call.id, ()) if completed_images is not None else ()
+        blocks = tuple(ImageBlock.from_payload(img) for img in raw_images)
         session.add_tool_message(
-            tool_call.id, completed.result if completed is not None else content
+            tool_call.id,
+            completed.result if completed is not None else content,
+            content_blocks=blocks,
         )
 
 
@@ -162,6 +180,7 @@ class _BatchRunner:
                     self._tool_calls,
                     self._cancelled_result,
                     completed_results=state.completed_by_id,
+                    completed_images=state.completed_images_by_id,
                 )
 
     async def _run_gate_phase(self, state: _BatchState) -> AsyncIterator[AgentEvent]:
@@ -224,7 +243,7 @@ class _BatchRunner:
                 raise msg.exc
             if isinstance(msg, _CallCompleted):
                 remaining -= 1
-                state.record_result(msg.batch_index, msg.event)
+                state.record_result(msg.batch_index, msg.event, msg.images)
                 match = self._commit_ready(state)
                 yield msg.event
                 if match is not None:
@@ -240,7 +259,7 @@ class _BatchRunner:
         try:
             async with self._semaphore:
                 await capture_pre_mutation(item.tool.name, item.args, self._exec_ctx)
-                result = await execute_prepared_to_queue(
+                result, images = await execute_prepared_to_queue(
                     self._turn,
                     item.tool_call,
                     item.tool,
@@ -262,13 +281,19 @@ class _BatchRunner:
             is_error=is_error,
             status=status,
         )
-        queue.put_nowait(_CallCompleted(batch_idx, result_event))
+        queue.put_nowait(_CallCompleted(batch_idx, result_event, images))
 
     def _commit_ready(self, state: _BatchState) -> DoomLoopMatch | None:
         while state.next_commit in state.completed:
             res = state.completed[state.next_commit]
+            images = state.completed_images.get(state.next_commit, ())
+            blocks = tuple(ImageBlock.from_payload(img) for img in images)
             tc = state.batch[state.next_commit].tool_call
-            self._exec_ctx.session.add_tool_message(res.tool_call_id, res.result)
+            self._exec_ctx.session.add_tool_message(
+                res.tool_call_id,
+                res.result,
+                content_blocks=blocks,
+            )
             args = tc.arguments if tc.type == "function" else ""
             match = self._detector.record(
                 res.name,
@@ -289,6 +314,7 @@ class _BatchRunner:
             self._tool_calls,
             SKIPPED_DOOM_LOOP_RESULT,
             completed_results=state.completed_by_id,
+            completed_images=state.completed_images_by_id,
         )
         return self._on_doom_loop(self._turn, match)
 
@@ -300,7 +326,7 @@ def _drain_completed_from_queue(state: _BatchState) -> None:
         except asyncio.QueueEmpty:
             break
         if isinstance(msg, _CallCompleted):
-            state.record_result(msg.batch_index, msg.event)
+            state.record_result(msg.batch_index, msg.event, msg.images)
 
 
 async def _cancel_and_drain(tasks: Sequence[asyncio.Task[None]]) -> None:

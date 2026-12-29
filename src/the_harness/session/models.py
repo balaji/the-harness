@@ -10,6 +10,8 @@ from uuid import uuid4
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+from the_harness.session.content import ContentBlock, ImageBlock, TextBlock, content_block_from_dict
+
 MessageRole = Literal["system", "user", "assistant", "tool"]
 
 _VALID_ROLES: frozenset[str] = frozenset({"system", "user", "assistant", "tool"})
@@ -121,15 +123,34 @@ class Message:
 
     role: MessageRole
     content: str | None = None
+    content_blocks: tuple[ContentBlock, ...] = ()
     reasoning: str | None = None
     tool_calls: tuple[ToolCallRecord, ...] = ()
     tool_call_id: str | None = None
     timestamp: str = field(default_factory=_utc_now_iso)
     provider_extras: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def images(self) -> tuple[ImageBlock, ...]:
+        """Return all ``ImageBlock`` entries attached to this message."""
+        return tuple(block for block in self.content_blocks if isinstance(block, ImageBlock))
+
+    @property
+    def has_images(self) -> bool:
+        """Return whether this message contains any image content blocks."""
+        return any(isinstance(block, ImageBlock) for block in self.content_blocks)
+
+    @property
+    def text_content(self) -> str:
+        """Return the plain-text portion of this message."""
+        if self.content is not None:
+            return self.content
+        text_parts = [block.text for block in self.content_blocks if isinstance(block, TextBlock)]
+        return "\n".join(text_parts)
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize the message to a JSON-compatible dictionary."""
-        return {
+        data: dict[str, Any] = {
             "role": self.role,
             "content": self.content,
             "reasoning": self.reasoning,
@@ -138,6 +159,9 @@ class Message:
             "timestamp": self.timestamp,
             "provider_extras": copy.deepcopy(self.provider_extras),
         }
+        if self.content_blocks:
+            data["content_blocks"] = [block.to_dict() for block in self.content_blocks]
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Message:
@@ -147,9 +171,11 @@ class Message:
             raise ValueError(f"Invalid message role: {role!r}")
         raw_tool_calls = data.get("tool_calls") or ()
         raw_extras = data.get("provider_extras") or {}
+        raw_blocks = data.get("content_blocks") or ()
         return cls(
             role=role,
             content=data.get("content"),
+            content_blocks=tuple(content_block_from_dict(b) for b in raw_blocks),
             reasoning=data.get("reasoning"),
             tool_calls=tuple(ToolCallRecord.from_dict(tc) for tc in raw_tool_calls),
             tool_call_id=data.get("tool_call_id"),
@@ -191,8 +217,9 @@ class Session:
 
     def add_user_message(
         self,
-        content: str,
+        content: str | None,
         *,
+        content_blocks: Sequence[ContentBlock] = (),
         timestamp: str | None = None,
         provider_extras: dict[str, Any] | None = None,
     ) -> Message:
@@ -201,6 +228,7 @@ class Session:
             Message(
                 role="user",
                 content=content,
+                content_blocks=tuple(content_blocks),
                 timestamp=timestamp or _utc_now_iso(),
                 provider_extras=copy.deepcopy(provider_extras) if provider_extras else {},
             )
@@ -232,6 +260,7 @@ class Session:
         tool_call_id: str,
         content: str,
         *,
+        content_blocks: Sequence[ContentBlock] = (),
         timestamp: str | None = None,
         provider_extras: dict[str, Any] | None = None,
     ) -> Message:
@@ -240,6 +269,7 @@ class Session:
             Message(
                 role="tool",
                 content=content,
+                content_blocks=tuple(content_blocks),
                 tool_call_id=tool_call_id,
                 timestamp=timestamp or _utc_now_iso(),
                 provider_extras=copy.deepcopy(provider_extras) if provider_extras else {},

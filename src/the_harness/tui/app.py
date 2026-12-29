@@ -14,7 +14,12 @@ from textual.message import Message
 from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
 from the_harness.prompt import resolve_prompt_mentions
-from the_harness.runtime import allowed_reasoning_efforts, next_permission_mode
+from the_harness.runtime import (
+    allowed_reasoning_efforts,
+    format_unsupported_vision_error,
+    next_permission_mode,
+)
+from the_harness.session import ImageBlock
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
@@ -41,6 +46,7 @@ from the_harness.tui.theme import apply_terminal_theme, detect_terminal_theme
 from the_harness.tui.undo import run_undo_command
 from the_harness.tui.widgets import TranscriptView, UserMessage
 from the_harness.utils.git import detect_git_branch
+from the_harness.utils.images import DEFAULT_MAX_IMAGES_PER_MESSAGE, ImagePayload
 from the_harness.utils.shell import DEFAULT_SHELL_TIMEOUT
 
 if TYPE_CHECKING:
@@ -55,6 +61,7 @@ if TYPE_CHECKING:
     from the_harness.harness import Harness
     from the_harness.runtime import ApprovalCallback
     from the_harness.session import Session
+    from the_harness.tui.clipboard import ClipboardImageReader
     from the_harness.tui.info_dialog import InfoDialog
     from the_harness.tui.model_picker import ModelPicker
     from the_harness.tui.reasoning_picker import ReasoningPicker
@@ -89,6 +96,7 @@ class HarnessTuiApp(App[None]):
         git_branch_detector: Callable[[Path], str | None] = detect_git_branch,
         clock: Callable[[], float] = time.monotonic,
         theme_detector: Callable[[], TerminalThemeMode] = detect_terminal_theme,
+        clipboard_reader: ClipboardImageReader | None = None,
     ) -> None:
         super().__init__()
         apply_terminal_theme(self, theme_detector=theme_detector)
@@ -98,6 +106,7 @@ class HarnessTuiApp(App[None]):
         self._history_path = history_path
         self._shell_timeout_seconds = shell_timeout_seconds
         self._git_branch_detector = git_branch_detector
+        self._clipboard_reader = clipboard_reader
         self._previous_approval_callback: ApprovalCallback | None = None
         self._turn_worker: Worker[None] | None = None
         self._last_listed_models: tuple[ConfiguredModel, ...] | None = None
@@ -130,6 +139,8 @@ class HarnessTuiApp(App[None]):
             id="composer",
             history_path=self._history_path,
             workspace_root=self._harness.workspace_root,
+            max_image_bytes=self._harness.config.max_image_bytes,
+            clipboard_reader=self._clipboard_reader,
         )
         yield StatusBar(self._initial_snapshot, id="status-bar")
 
@@ -172,6 +183,10 @@ class HarnessTuiApp(App[None]):
             composer.hide_autocomplete()
             return
         if self._cancel_active_turn():
+            self._exit_guard.reset()
+            return
+        if composer.has_attachments:
+            composer.clear_attachments()
             self._exit_guard.reset()
 
     def action_handle_ctrl_c(self) -> None:
@@ -219,13 +234,15 @@ class HarnessTuiApp(App[None]):
     async def on_prompt_composer_submitted(self, message: PromptComposer.Submitted) -> None:
         """Route submitted input to built-in commands, inline shell, or a streaming agent turn."""
         text = message.text.strip()
-        if not text:
+        images = message.images
+        if not text and not images:
             return
         parsed = parse_builtin_command(text)
         if parsed is not None and parsed[0] == "exit":
             self.exit()
             return
-        if self.query_one("#composer", PromptComposer).is_busy:
+        composer = self.query_one("#composer", PromptComposer)
+        if composer.is_busy:
             return
         self._exit_guard.reset()
         if parsed is not None:
@@ -233,7 +250,9 @@ class HarnessTuiApp(App[None]):
             return
         if await self._dispatch_shell_command(text):
             return
-        self._turn_worker = self._run_turn(text)
+        composer.clear_attachments()
+        composer.clear_hint()
+        self._turn_worker = self._run_turn(text, images=images)
 
     async def _dispatch_builtin_command(self, command: str, args: str) -> None:
         if command == "clear":
@@ -424,6 +443,8 @@ class HarnessTuiApp(App[None]):
         await self._event_controller.finalize_assistant()
         self._event_controller.reset()
         self._harness.reset_turn_state()
+        composer.clear_attachments()
+        composer.clear_hint()
         await transcript.clear_entries()
         self._session = await asyncio.to_thread(self._create_session)
         status_bar.update_fields(context_tokens=0, estimated_cost=None)
@@ -511,21 +532,37 @@ class HarnessTuiApp(App[None]):
             self._turn_worker = None
 
     @work(exclusive=True, group="turn")
-    async def _run_turn(self, prompt: str) -> None:
+    async def _run_turn(
+        self,
+        prompt: str,
+        *,
+        images: tuple[ImagePayload, ...] = (),
+    ) -> None:
         transcript = self.query_one("#transcript", TranscriptView)
         composer = self.query_one("#composer", PromptComposer)
         composer.set_busy(busy=True)
         transcript.focus()
         try:
             session = await self._ensure_session()
+            config = self._harness.config
             resolution = await asyncio.to_thread(
                 resolve_prompt_mentions,
                 prompt,
                 self._harness.workspace_root,
+                max_image_bytes=config.max_image_bytes,
             )
-            await transcript.mount(UserMessage(prompt))
+            combined_images = _merge_images(images, resolution.images)
+            spec = config.active_model_spec()
+            if combined_images and not spec.supports_vision:
+                warning = format_unsupported_vision_error(config)
+                await mount_notice(transcript, f"[warning] {warning}", "notice-warning", force=True)
+                composer.restore_draft(prompt, images)
+                return
+            image_blocks = tuple(ImageBlock.from_payload(img) for img in combined_images)
+            image_summaries = tuple(img.format_summary() for img in combined_images)
+            await transcript.mount(UserMessage(prompt, images=image_summaries))
             transcript.follow_if_enabled(force=True)
-            session.add_user_message(resolution.content)
+            session.add_user_message(resolution.content, content_blocks=image_blocks)
             with self._harness.turn_checkpoint():
                 await self._stream_with_continuation(transcript)
         except asyncio.CancelledError:
@@ -572,3 +609,20 @@ class HarnessTuiApp(App[None]):
     def _clear_exit_hint(self) -> None:
         if self.is_running:
             self.query_one("#composer", PromptComposer).clear_hint()
+
+
+def _merge_images(
+    composer_images: tuple[ImagePayload, ...],
+    mention_images: tuple[ImagePayload, ...],
+) -> tuple[ImagePayload, ...]:
+    merged: list[ImagePayload] = []
+    seen: set[tuple[str, str]] = set()
+    for image in (*composer_images, *mention_images):
+        key = (image.mime_type, image.data_base64)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(image)
+        if len(merged) >= DEFAULT_MAX_IMAGES_PER_MESSAGE:
+            break
+    return tuple(merged)

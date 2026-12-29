@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools import Tool, ToolContext, ToolRegistry
     from the_harness.tools.protocol import ToolOutputStream
+    from the_harness.utils.images import ImagePayload
 
 
 _MUTATING_TOOLS: frozenset[str] = frozenset({"Edit", "Write"})
@@ -157,9 +158,10 @@ async def execute_prepared_to_queue(  # noqa: PLR0913
     *,
     exec_ctx: ToolExecutionContext,
     queue: asyncio.Queue[Any],
-) -> str:
+) -> tuple[str, tuple[ImagePayload, ...]]:
     """Execute a prepared tool call, forwarding output chunks as ``ToolOutputDelta`` events."""
     prior_callback = exec_ctx.ctx.on_tool_output
+    call_images: list[ImagePayload] = []
 
     async def _on_output(stream: ToolOutputStream, chunk: str) -> None:
         if chunk:
@@ -176,5 +178,6 @@ async def execute_prepared_to_queue(  # noqa: PLR0913
             if inspect.isawaitable(result):
                 await result
 
-    call_ctx = replace(exec_ctx.ctx, on_tool_output=_on_output)
-    return await exec_ctx.registry.execute_prepared(tool, args, call_ctx)
+    call_ctx = replace(exec_ctx.ctx, on_tool_output=_on_output, result_images=call_images)
+    result = await exec_ctx.registry.execute_prepared(tool, args, call_ctx)
+    return result, tuple(call_images)

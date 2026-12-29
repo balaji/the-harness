@@ -6,6 +6,14 @@ from typing import Any, BinaryIO, ClassVar
 
 from the_harness.tools.protocol import FileSnapshot, RiskTier, ToolContext
 from the_harness.utils.files import display_path, resolve_tool_path
+from the_harness.utils.images import (
+    DEFAULT_MAX_IMAGE_BYTES,
+    ImagePayload,
+    ImageValidationError,
+    image_mime_for_path,
+    load_image_bytes,
+    sniff_image_mime,
+)
 from the_harness.utils.text import MAX_OUTPUT_CHARS, require_str, truncate_output
 
 DEFAULT_READ_LIMIT = 2_000
@@ -25,7 +33,8 @@ class ReadTool:
     name: str = "Read"
     description: str = (
         "Read a file with 1-based line numbers and optional offset/limit pagination. "
-        "Returns a notice for binary files and a sorted listing for directories."
+        "Attaches supported image files (PNG, JPEG, GIF, WebP) for vision-capable models, "
+        "returns a notice for other binary files, and lists directories."
     )
     risk_tier: RiskTier = "read_only"
     parameters: ClassVar[dict[str, Any]] = {
@@ -68,9 +77,18 @@ class ReadTool:
 
         target = resolve_tool_path(file_path, ctx.workspace_root)
         display = display_path(target, ctx.workspace_root)
-        result, snapshot = await asyncio.to_thread(_read_target, target, display, offset, limit)
+        result, snapshot, image = await asyncio.to_thread(
+            _read_target,
+            target,
+            display,
+            offset,
+            limit,
+            image_options=(ctx.supports_vision, ctx.max_image_bytes),
+        )
         if snapshot is not None:
             ctx.file_snapshots[target] = snapshot
+        if image is not None:
+            ctx.result_images.append(image)
         return result
 
 
@@ -88,7 +106,7 @@ def read_file(file_path: str | None, offset: int = 1, limit: int | None = None) 
     if not isinstance(file_path, str) or not file_path:
         return "Error: file_path argument is required"
     target = Path(file_path).expanduser()
-    result, _ = _read_target(target, file_path, offset, limit)
+    result, _, _ = _read_target(target, file_path, offset, limit)
     return result
 
 
@@ -106,24 +124,74 @@ def _parse_positive_int(
 
 
 def _read_target(
-    target: Path, display: str, offset: int, limit: int | None
-) -> tuple[str, FileSnapshot | None]:
+    target: Path,
+    display: str,
+    offset: int,
+    limit: int | None,
+    *,
+    image_options: tuple[bool, int] = (True, DEFAULT_MAX_IMAGE_BYTES),
+) -> tuple[str, FileSnapshot | None, ImagePayload | None]:
     try:
         if target.is_dir():
-            return _list_directory(target, display, offset, limit or DEFAULT_DIR_LIMIT), None
+            return _list_directory(target, display, offset, limit or DEFAULT_DIR_LIMIT), None, None
         with target.open("rb") as handle:
             st = os.fstat(handle.fileno())
+            expected_image_mime = image_mime_for_path(target)
             sample = handle.read(BINARY_SNIFF_BYTES)
+            if expected_image_mime is not None:
+                return _read_image_handle(handle, sample, st.st_size, display, image_options)
             if is_binary_sample(sample, st.st_size):
-                return _format_binary_notice(display, st.st_size), None
+                return _format_binary_notice(display, st.st_size), None, None
             handle.seek(0)
             effective_limit = DEFAULT_READ_LIMIT if limit is None else limit
             text, digest = _read_text_stream(handle, display, offset, effective_limit)
     except OSError as exc:
-        return f"Error reading file {display}: {exc}", None
+        return f"Error reading file {display}: {exc}", None, None
     else:
         snapshot = FileSnapshot(mtime_ns=st.st_mtime_ns, size=st.st_size, sha256=digest)
-        return text, snapshot
+        return text, snapshot, None
+
+
+def _read_image_handle(
+    handle: BinaryIO,
+    sample: bytes,
+    file_size: int,
+    display: str,
+    image_options: tuple[bool, int],
+) -> tuple[str, FileSnapshot | None, ImagePayload | None]:
+    supports_vision, max_image_bytes = image_options
+    if file_size == 0:
+        return f"Error: Image file {display} is empty.", None, None
+    actual_mime = sniff_image_mime(sample)
+    if actual_mime is None:
+        return (
+            f"Error: Unsupported or invalid image file {display} ({file_size:,} bytes).",
+            None,
+            None,
+        )
+    if not supports_vision:
+        msg = (
+            f"Image file: {display} ({actual_mime}, {file_size:,} bytes). "
+            "Cannot attach image because the active model does not support vision."
+        )
+        return msg, None, None
+    if file_size > max_image_bytes:
+        msg = (
+            f"Error: Image file {display} ({file_size:,} bytes) exceeds maximum allowed "
+            f"image size ({max_image_bytes:,} bytes)."
+        )
+        return msg, None, None
+    remainder = max(0, max_image_bytes - len(sample)) + 1
+    raw = sample + handle.read(remainder)
+    try:
+        payload = load_image_bytes(raw, max_bytes=max_image_bytes, label=display)
+    except ImageValidationError as exc:
+        return f"Error: {exc}", None, None
+    msg = (
+        f"Image file: {display} ({payload.mime_type}, {payload.size_bytes:,} bytes). "
+        "Attached for visual inspection."
+    )
+    return msg, None, payload
 
 
 def _list_directory(target: Path, display: str, offset: int, limit: int) -> str:

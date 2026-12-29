@@ -1,3 +1,4 @@
+from the_harness.session.content import ContentBlock, ImageBlock, TextBlock
 from the_harness.session.index import SessionSummary
 from the_harness.session.models import (
     Message,
@@ -6,7 +7,12 @@ from the_harness.session.models import (
     TokenUsage,
     ToolCallRecord,
 )
-from the_harness.session.projection import session_from_raw_messages, to_openai_messages
+from the_harness.session.projection import (
+    TOOL_IMAGE_MESSAGE_PREFIX,
+    is_tool_image_message,
+    session_from_raw_messages,
+    to_openai_messages,
+)
 from the_harness.session.storage import (
     DEFAULT_SESSIONS_SUBDIR,
     SessionStore,
@@ -18,16 +24,21 @@ from the_harness.session.transcript import SessionStorageError
 
 __all__ = [
     "DEFAULT_SESSIONS_SUBDIR",
+    "TOOL_IMAGE_MESSAGE_PREFIX",
+    "ContentBlock",
+    "ImageBlock",
     "Message",
     "MessageRole",
     "Session",
     "SessionStorageError",
     "SessionStore",
     "SessionSummary",
+    "TextBlock",
     "TokenUsage",
     "ToolCallRecord",
     "canonical_workspace_root",
     "default_sessions_dir",
+    "is_tool_image_message",
     "session_from_raw_messages",
     "to_openai_messages",
     "workspace_key",

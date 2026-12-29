@@ -60,7 +60,14 @@ from the_harness.runtime.events import (
     TurnStart,
     TurnUsage,
 )
-from the_harness.runtime.loop import DEFAULT_MAX_TURNS, AgentLoop
+from the_harness.runtime.loop import (
+    DEFAULT_MAX_TURNS,
+    UNSUPPORTED_VISION_CAUSE,
+    AgentLoop,
+    format_unsupported_vision_error,
+    session_has_images,
+    session_has_pending_images,
+)
 from the_harness.runtime.permissions import (
     ApprovalAction,
     ApprovalCallback,
@@ -101,6 +108,7 @@ __all__ = [
     "DOOM_LOOP_CAUSE",
     "NOTHING_TO_COMPACT",
     "REASONING_EFFORT_CYCLE",
+    "UNSUPPORTED_VISION_CAUSE",
     "AgentEvent",
     "AgentLoop",
     "ApprovalAction",
@@ -154,6 +162,7 @@ __all__ = [
     "estimate_session_tokens",
     "estimate_text_tokens",
     "format_cost_report",
+    "format_unsupported_vision_error",
     "format_usage_summary",
     "format_usd",
     "has_stale_turn_usage",
@@ -168,4 +177,6 @@ __all__ = [
     "prepare_request_messages",
     "redact_secrets",
     "resolve_context_budget",
+    "session_has_images",
+    "session_has_pending_images",
 ]

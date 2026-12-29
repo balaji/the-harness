@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,9 +24,21 @@ from the_harness.tui.autocomplete import (
     extract_slash_query,
     filter_slash_commands,
 )
+from the_harness.tui.clipboard import (
+    ClipboardImageReader,
+    format_attachment_bar,
+    load_workspace_image_attachment,
+    parse_pasted_image_path,
+    read_clipboard_image,
+)
 from the_harness.tui.history import ComposerHistory
 from the_harness.tui.mentions import FileMentionAutocomplete
 from the_harness.tui.prompt_input import NEWLINE_KEYS, PromptInput
+from the_harness.utils.images import (
+    DEFAULT_MAX_IMAGE_BYTES,
+    DEFAULT_MAX_IMAGES_PER_MESSAGE,
+    ImagePayload,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -42,30 +55,38 @@ class PromptComposer(Vertical):
     class Submitted(Message):
         """Posted when the composer emits a submitted prompt."""
 
-        def __init__(self, text: str) -> None:
+        def __init__(self, text: str, images: tuple[ImagePayload, ...] = ()) -> None:
             self.text = text
+            self.images = images
             super().__init__()
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         *,
         id: str | None = None,  # noqa: A002
         slash_commands: Sequence[SlashCommand] = BUILTIN_SLASH_COMMANDS,
         history_path: Path | None = None,
         workspace_root: Path | None = None,
+        max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES,
+        clipboard_reader: ClipboardImageReader | None = None,
     ) -> None:
         super().__init__(id=id)
         self._busy = False
         self._suppress_autocomplete_once = False
         self._slash_commands: tuple[SlashCommand, ...] = tuple(slash_commands)
         self._history = ComposerHistory(history_path)
-        self._file_index = WorkspaceFileIndex(workspace_root or Path.cwd())
+        self._workspace_root = (workspace_root or Path.cwd()).resolve()
+        self._file_index = WorkspaceFileIndex(self._workspace_root)
+        self._max_image_bytes = max_image_bytes
+        self._clipboard_reader: ClipboardImageReader = clipboard_reader or read_clipboard_image
+        self._attached_images: list[ImagePayload] = []
 
     def compose(self) -> ComposeResult:
-        """Build the busy indicator, autocomplete popups, and prompt input widgets."""
+        """Build the busy indicator, autocomplete popups, attachment bar, and prompt input."""
         yield Static("", id="busy-indicator", markup=False)
         yield SlashAutocomplete(id="slash-autocomplete")
         yield FileMentionAutocomplete(id="file-mention-autocomplete")
+        yield Static("", id="attachment-bar", classes="hidden", markup=False)
         yield PromptInput(id="prompt-input")
 
     async def on_mount(self) -> None:
@@ -91,6 +112,96 @@ class PromptComposer(Vertical):
     def slash_commands(self) -> tuple[SlashCommand, ...]:
         """Return the currently registered slash commands (built-ins and skills)."""
         return self._slash_commands
+
+    @property
+    def attached_images(self) -> tuple[ImagePayload, ...]:
+        """Return pending image attachments staged in the composer."""
+        return tuple(self._attached_images)
+
+    @property
+    def has_attachments(self) -> bool:
+        """Return whether one or more images are staged for the next submission."""
+        return bool(self._attached_images)
+
+    def attach_image(self, image: ImagePayload) -> bool:
+        """Stage ``image`` for the next submission, enforcing the per-message image cap."""
+        if len(self._attached_images) >= DEFAULT_MAX_IMAGES_PER_MESSAGE:
+            self.show_hint(
+                f"Image limit reached ({DEFAULT_MAX_IMAGES_PER_MESSAGE} images per message)."
+            )
+            return False
+        self._attached_images.append(image)
+        self._sync_attachment_bar()
+        self.clear_hint()
+        return True
+
+    def clear_attachments(self) -> None:
+        """Remove all pending image attachments from the composer."""
+        if not self._attached_images:
+            return
+        self._attached_images.clear()
+        self._sync_attachment_bar()
+
+    def restore_draft(self, text: str, images: Sequence[ImagePayload] = ()) -> None:
+        """Restore draft text and staged images after a rejected submission."""
+        if images:
+            existing = {(img.mime_type, img.data_base64) for img in self._attached_images}
+            for image in images:
+                key = (image.mime_type, image.data_base64)
+                if key not in existing:
+                    existing.add(key)
+                    self._attached_images.append(image)
+            self._sync_attachment_bar()
+        if text:
+            prompt_input = self._prompt_input()
+            self._suppress_autocomplete_once = True
+            prompt_input.load_text(text)
+            last_row = prompt_input.document.line_count - 1
+            prompt_input.move_cursor((last_row, len(prompt_input.document.get_line(last_row))))
+
+    def request_clipboard_paste(self, *, fallback_to_text: bool) -> None:
+        """Read an image from the OS clipboard in a background worker thread."""
+        self._paste_clipboard_worker(fallback_to_text=fallback_to_text)
+
+    def request_pasted_path(self, text: str) -> bool:
+        """If ``text`` looks like an image path, load it in a worker thread."""
+        candidate = parse_pasted_image_path(text)
+        if candidate is None:
+            return False
+        self._attach_pasted_path_worker(candidate, text)
+        return True
+
+    @work(exclusive=True, group="clipboard")
+    async def _paste_clipboard_worker(self, *, fallback_to_text: bool) -> None:
+        result = await asyncio.to_thread(self._clipboard_reader, self._max_image_bytes)
+        if not self.is_mounted or self._busy:
+            return
+        if result.image is not None:
+            self.attach_image(result.image)
+            return
+        if result.error is not None:
+            self.show_hint(result.error)
+            return
+        if fallback_to_text:
+            self._prompt_input().paste_text_from_clipboard()
+
+    @work(exclusive=True, group="clipboard")
+    async def _attach_pasted_path_worker(self, candidate: Path, original_text: str) -> None:
+        result = await asyncio.to_thread(
+            load_workspace_image_attachment,
+            candidate,
+            self._workspace_root,
+            max_bytes=self._max_image_bytes,
+        )
+        if not self.is_mounted or self._busy:
+            return
+        if result.image is not None:
+            self.attach_image(result.image)
+            return
+        if result.error is not None:
+            self.show_hint(result.error)
+            return
+        self._prompt_input().insert_pasted_text(original_text)
 
     def set_slash_commands(self, commands: Sequence[SlashCommand]) -> None:
         """Replace the available slash commands and refresh active suggestions."""
@@ -189,12 +300,20 @@ class PromptComposer(Vertical):
             self._accept_file_mention(selected_path)
 
     def on_prompt_input_submitted(self, message: PromptInput.Submitted) -> None:
-        """Forward submitted text from ``PromptInput`` as ``PromptComposer.Submitted``."""
+        """Forward submitted text and staged images as ``PromptComposer.Submitted``."""
         message.stop()
         self.hide_autocomplete()
         if self._busy:
             return
-        self.post_message(self.Submitted(message.text))
+        self.post_message(self.Submitted(message.text, images=tuple(self._attached_images)))
+
+    def _sync_attachment_bar(self) -> None:
+        if not self.is_mounted:
+            return
+        bar = self.query_one("#attachment-bar", Static)
+        label = format_attachment_bar(self._attached_images)
+        bar.update(label)
+        bar.set_class(not label, "hidden")
 
     def _set_indicator(self, text: str, *, visible: bool) -> None:
         if self._busy:

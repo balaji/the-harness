@@ -12,6 +12,7 @@ ADRs record the **why** behind non-obvious architectural choices and rejected al
 | [0004](0004-permission-policy-and-fail-closed-guardrails.md) | Centralized `PermissionPolicy` and fail-closed guardrails | Accepted |
 | [0005](0005-append-only-jsonl-session-storage.md) | Append-only JSONL session storage with atomic workspace index | Accepted |
 | [0006](0006-models-dev-catalog-over-toml-model-registry.md) | Delegate model metadata to `models.dev` instead of TOML registries | Accepted |
+| [0007](0007-stdio-jsonrpc-lsp-manager.md) | Standard stdio JSON-RPC 2.0 LSP manager | Accepted |
 
 ## Template
 

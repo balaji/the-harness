@@ -100,7 +100,7 @@ All tools are registered in `src/the_harness/tools/__init__.py` (`build_default_
 | `Grep` | `read_only` | `pattern`, `path`, `glob`, `type`, `case_insensitive`, `literal`, `context`, `output_mode` | `ripgrep` with Python fallback; bounded content, count, or `files_with_matches` output. |
 | `Bash` | `execute` | `command`, `timeout`, `cwd` | Async subprocess with `start_new_session=True`, process-group kill, live output streaming, default `60`s / max `600`s timeout, truncated output spilled to temp `the-harness-bash-*.log` (allow-listed for `Read`). |
 | `Skill` | `read_only` | `name`, `args` | Resolves a discovered `.claude/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md` skill with argument substitution and optional forked execution. |
-| `LSP` | `read_only` | `operation`, `filePath`, `line`, `character` | Supports `goToDefinition` and `findReferences` (plus passive diagnostics after edits) when `CODECRAFTERS_LSP_URL` is configured. |
+| `LSP` | `read_only` | `operation`, `filePath`, `line`, `character` | Queries local stdio JSON-RPC 2.0 LSP servers (`python`, `typescript`, `rust`, `go`, `clangd`, or custom `[lsp.servers.<name>]`) for `goToDefinition`, `findReferences`, `hover`, and `documentSymbol` (`line`/`character` are 1-based and required except for `documentSymbol`), plus passive severity-labeled `<new-diagnostics>` after edits. Gracefully disables when no server binary is installed. |
 
 ## Configuration & Providers
 
@@ -152,7 +152,32 @@ requires_api_key = true
 catalog_provider = "openai"
 ```
 
-Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+
+### LSP Configuration
+
+The optional `[lsp]` table configures local stdio JSON-RPC 2.0 language servers (enabled by default; servers spawn lazily only when a matching file is queried or edited, and disable gracefully if no binary is found on `PATH`):
+
+```toml
+[lsp]
+enabled = true
+request_timeout_seconds = 15.0
+diagnostics_wait_seconds = 1.5
+
+[lsp.servers.python]
+command = ["basedpyright-langserver", "--stdio"]
+enabled = true
+
+[lsp.servers.zig]
+command = ["zls"]
+extensions = [".zig"]
+language_id = "zig"
+```
+
+- Built-in server keys: `python` (`basedpyright-langserver`, `pyright-langserver`, `pylsp`), `typescript` (`typescript-language-server`), `rust` (`rust-analyzer`), `go` (`gopls`), and `clangd` (`clangd`).
+- Supported `[lsp]` keys: `enabled`, `request_timeout_seconds` (> 0), `diagnostics_wait_seconds` (>= 0), and `servers`.
+- Supported `[lsp.servers.<name>]` keys: `enabled`, `command` (argv list), `extensions` (dot-prefixed list), `language_id`, `extension_to_language`, and `initialization_options`. Unknown keys or invalid values raise `ConfigError`.
+- `HARNESS_LSP_ENABLED` accepts `true`/`false`/`1`/`0`/`yes`/`no` and overrides TOML.
 
 ### Permission Rules
 

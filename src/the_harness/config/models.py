@@ -1,12 +1,14 @@
 import os
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 DEFAULT_CONTEXT_SAFETY_RESERVE = 4_096
 DEFAULT_CATALOG_TTL_SECONDS = 86_400
+DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS = 15.0
+DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS = 1.5
 
 
 class ConfigError(ValueError):
@@ -72,6 +74,56 @@ class PermissionRules:
 
 
 @dataclass(frozen=True)
+class LSPServerOverride:
+    """User or project override for a built-in or custom stdio LSP server."""
+
+    enabled: bool | None = None
+    command: tuple[str, ...] | None = None
+    extensions: tuple[str, ...] | None = None
+    language_id: str | None = None
+    extension_to_language: dict[str, str] | None = None
+    initialization_options: dict[str, Any] | None = None
+
+    def merged_with(self, other: LSPServerOverride) -> LSPServerOverride:
+        """Return a new override with fields from ``other`` taking precedence."""
+        ext_map = dict(self.extension_to_language) if self.extension_to_language else None
+        if other.extension_to_language is not None:
+            ext_map = {**(ext_map or {}), **other.extension_to_language}
+        init_opts = dict(self.initialization_options) if self.initialization_options else None
+        if other.initialization_options is not None:
+            init_opts = {**(init_opts or {}), **other.initialization_options}
+        return LSPServerOverride(
+            enabled=other.enabled if other.enabled is not None else self.enabled,
+            command=other.command if other.command is not None else self.command,
+            extensions=other.extensions if other.extensions is not None else self.extensions,
+            language_id=other.language_id if other.language_id is not None else self.language_id,
+            extension_to_language=ext_map,
+            initialization_options=init_opts,
+        )
+
+    def to_mapping(self) -> dict[str, Any]:
+        """Return a plain dict representation suitable for ``build_server_specs``."""
+        return {
+            "enabled": self.enabled,
+            "command": self.command,
+            "extensions": self.extensions,
+            "language_id": self.language_id,
+            "extension_to_language": self.extension_to_language,
+            "initialization_options": self.initialization_options,
+        }
+
+
+@dataclass(frozen=True)
+class LSPConfig:
+    """Layered configuration for stdio JSON-RPC LSP servers."""
+
+    enabled: bool = True
+    request_timeout_seconds: float = DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS
+    diagnostics_wait_seconds: float = DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS
+    servers: dict[str, LSPServerOverride] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Config:
     """Resolved runtime configuration without embedded secret values."""
 
@@ -87,6 +139,7 @@ class Config:
     model_catalog_ttl_seconds: int = DEFAULT_CATALOG_TTL_SECONDS
     enabled_providers: frozenset[str] = field(default_factory=frozenset)
     permission_rules: PermissionRules = field(default_factory=PermissionRules)
+    lsp: LSPConfig = field(default_factory=LSPConfig)
 
     def active_providers(self) -> dict[str, ProviderProfile]:
         """Return enabled providers (or all configured presets when unrestricted)."""

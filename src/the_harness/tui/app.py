@@ -148,6 +148,7 @@ class HarnessTuiApp(App[None]):
         self._exit_guard.stop_timer()
         self._overlays.cancel_approval()
         self._harness.reset_turn_state()
+        self._harness.close()
         self._harness.permission_policy.approval_callback = self._previous_approval_callback
         self._logging_stack.close()
 

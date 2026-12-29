@@ -19,8 +19,12 @@ from the_harness.config.defaults import (
 )
 from the_harness.config.loader import load_config
 from the_harness.config.models import (
+    DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS,
+    DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS,
     Config,
     ConfigError,
+    LSPConfig,
+    LSPServerOverride,
     ModelSpec,
     PermissionRules,
     ProviderProfile,
@@ -53,6 +57,8 @@ __all__ = [
     "DEFAULT_CATALOG_SOURCES",
     "DEFAULT_CATALOG_TTL_SECONDS",
     "DEFAULT_CONTEXT_SAFETY_RESERVE",
+    "DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS",
+    "DEFAULT_LSP_REQUEST_TIMEOUT_SECONDS",
     "DEFAULT_MODELS_DEV_PROVIDER_URL",
     "DEFAULT_PROVIDER",
     "DEFAULT_PROVIDERS",
@@ -62,6 +68,8 @@ __all__ = [
     "Config",
     "ConfigError",
     "ConfiguredModel",
+    "LSPConfig",
+    "LSPServerOverride",
     "ModelCatalogCache",
     "ModelCatalogSource",
     "ModelSpec",

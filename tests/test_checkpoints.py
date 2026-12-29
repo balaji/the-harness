@@ -11,6 +11,7 @@ import pytest
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk, make_config
 from the_harness.harness import Harness
+from the_harness.lsp import LSPManager, LSPServerSpec
 from the_harness.runtime import (
     AgentLoop,
     CheckpointStore,
@@ -47,11 +48,26 @@ class _FakeLspTool:
 
 class _FakeLspClient:
     def __init__(self) -> None:
-        self.extension_to_language = {".py": "python"}
         self.notifications: list[tuple[str, dict[str, Any]]] = []
+
+    @property
+    def is_alive(self) -> bool:
+        return True
+
+    def request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> Any:
+        return None
 
     def notify(self, method: str, params: dict[str, Any]) -> None:
         self.notifications.append((method, params))
+
+    def drain_notifications(self) -> list[dict[str, Any]]:
+        return []
+
+    def wait_for_notifications(self, timeout: float) -> bool:
+        return False
+
+    def close(self) -> None:
+        pass
 
 
 def _tool_call_chunk(index: int, call_id: str, name: str, arguments: dict[str, Any]) -> Any:
@@ -276,7 +292,13 @@ class TestCheckpointStore:
         opened_new = tmp_path / "opened.py"
         unopened_new = tmp_path / "unopened.py"
         fake_client = _FakeLspClient()
-        lsp_tool = LSPTool(fake_client, workspace_root=tmp_path)  # type: ignore[arg-type]
+        spec = LSPServerSpec(
+            name="python", commands=(("fake",),), extension_to_language={".py": "python"}
+        )
+        manager = LSPManager(
+            tmp_path, servers={"python": spec}, client_factory=lambda *_: fake_client
+        )
+        lsp_tool = LSPTool(manager, workspace_root=tmp_path)
         store = CheckpointStore()
         try:
             with store.turn():

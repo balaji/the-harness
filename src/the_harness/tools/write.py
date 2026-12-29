@@ -59,7 +59,7 @@ class WriteTool:
         if new_snapshot is not None:
             ctx.file_snapshots[target] = new_snapshot
         if wrote and ctx.lsp_tool is not None:
-            ctx.lsp_tool.notify_document_change(str(target))
+            await asyncio.to_thread(ctx.lsp_tool.notify_document_change, str(target))
         return result
 
     def _write_file(

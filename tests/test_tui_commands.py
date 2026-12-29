@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -607,6 +608,74 @@ class TestBuiltinSlashCommands:
                 await pilot.press("ctrl+t")
                 await pilot.pause()
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
+
+        asyncio.run(_run())
+        assert client.requests == []
+
+    def test_tui_startup_clamps_mandatory_reasoning_in_status_bar(self, tmp_path: Path) -> None:
+        client = FakeStreamClient([])
+        base = make_config()
+        mandatory = ModelSpec(
+            id=base.model,
+            provider=base.provider,
+            context_window=1_000_000,
+            supports_reasoning=True,
+            reasoning_efforts=("low", "medium", "high"),
+            default_reasoning_effort="high",
+        )
+        cfg = replace(base, models={f"{base.provider}:{base.model}": mandatory})
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, config=cfg, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                status_bar = app.query_one("#status-bar", StatusBar)
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
+                assert "reasoning:high" in str(status_bar.render())
+
+        asyncio.run(_run())
+        assert client.requests == []
+
+    def test_tui_catalog_refresh_updates_status_bar_from_background_thread(
+        self, tmp_path: Path
+    ) -> None:
+        client = FakeStreamClient([])
+        base = make_config()
+        cfg = replace(base, models={})
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, config=cfg, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                status_bar = app.query_one("#status-bar", StatusBar)
+                assert app.status_snapshot.context_window is None
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.off
+
+                def _refresh() -> None:
+                    app._harness.update_catalog_models(
+                        {
+                            f"{base.provider}:{base.model}": ModelSpec(
+                                id=base.model,
+                                provider=base.provider,
+                                context_window=256_000,
+                                supports_reasoning=True,
+                                reasoning_efforts=("low", "high"),
+                                default_reasoning_effort="high",
+                            )
+                        }
+                    )
+                    app.notify_catalog_refreshed()
+
+                worker = threading.Thread(target=_refresh)
+                worker.start()
+                worker.join(timeout=2.0)
+                await pilot.pause()
+                await pilot.pause()
+
+                assert app.status_snapshot.context_window == 256_000
+                assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
+                assert "reasoning:high" in str(status_bar.render())
+                assert "256,000" in str(status_bar.render())
 
         asyncio.run(_run())
         assert client.requests == []

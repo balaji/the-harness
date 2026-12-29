@@ -123,6 +123,8 @@ class Harness:
         self._client = client
         self._client_factory = client_factory
         self._reasoning_effort = reasoning_effort
+        if isinstance(config, Config):
+            self._clamp_reasoning_for_spec(config.active_model_spec())
         self._known_models: set[tuple[str, str]] = set()
         self._context_safety_reserve = context_safety_reserve
         self._session_store = session_store if session_store is not None else SessionStore()
@@ -209,6 +211,7 @@ class Harness:
         if not catalog_models or not isinstance(self._config, Config):
             return
         self._config = replace(self._config, models={**self._config.models, **catalog_models})
+        self._clamp_reasoning_for_spec(self._config.active_model_spec())
 
     def switch_model(self, target: str) -> Config:
         """Switch the active model (and client when connection settings change)."""
@@ -228,11 +231,7 @@ class Harness:
                 new_config.resolve_api_key()
         self._config = new_config
         self._known_models.add((new_config.provider, new_config.model))
-        new_spec = new_config.active_model_spec()
-        if new_spec.supports_reasoning and self._reasoning_effort not in allowed_reasoning_efforts(
-            new_spec
-        ):
-            self._reasoning_effort = clamp_reasoning_effort(self._reasoning_effort, new_spec)
+        self._clamp_reasoning_for_spec(new_config.active_model_spec())
         logger.info("Switched model to %s:%s", new_config.provider, new_config.model)
         return new_config
 
@@ -527,9 +526,19 @@ class Harness:
     def _resolve_config(self) -> Config:
         if self._config is None:
             self._config = load_config()
+            if isinstance(self._config, Config):
+                self._clamp_reasoning_for_spec(self._config.active_model_spec())
         if isinstance(self._config, Config):
             self._known_models.add((self._config.provider, self._config.model))
         return self._config
+
+    def _clamp_reasoning_for_spec(self, spec: ModelSpec) -> bool:
+        if not spec.supports_reasoning:
+            return False
+        if self._reasoning_effort in allowed_reasoning_efforts(spec):
+            return False
+        self._reasoning_effort = clamp_reasoning_effort(self._reasoning_effort, spec)
+        return True
 
     def _resolve_client(self) -> AsyncOpenAI:
         if self._client is not None:

@@ -110,7 +110,27 @@ def build_reasoning_request_kwargs(
         return {}
     effective = clamp_reasoning_effort(effort, model_spec)
     if effective is ReasoningEffort.off:
-        return {}
-    if config.provider == "openrouter" or "openrouter.ai" in config.base_url.lower():
+        return _build_off_reasoning_kwargs(config, model_spec)
+    if _is_openrouter(config):
         return {"extra_body": {"reasoning": {"effort": effective.value}}}
     return {"reasoning_effort": effective.value}
+
+
+def _is_openrouter(config: Config) -> bool:
+    return config.provider == "openrouter" or "openrouter.ai" in config.base_url.lower()
+
+
+def _build_off_reasoning_kwargs(
+    config: Config,
+    model_spec: ModelSpec | None,
+) -> dict[str, Any]:
+    if model_spec is None or model_spec.is_fallback:
+        return {}
+    supported = {level.lower() for level in model_spec.reasoning_efforts}
+    if "none" in supported:
+        if _is_openrouter(config):
+            return {"extra_body": {"reasoning": {"effort": "none"}}}
+        return {"reasoning_effort": "none"}
+    if model_spec.reasoning_toggle is True and _is_openrouter(config):
+        return {"extra_body": {"reasoning": {"enabled": False}}}
+    return {}

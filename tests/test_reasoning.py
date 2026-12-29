@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from the_harness.config import ModelSpec, load_config
+from the_harness.harness import Harness
 from the_harness.runtime import (
     AgentLoop,
     ReasoningEffort,
@@ -223,6 +224,62 @@ class TestReasoningHelpers:
                 "reasoning_effort": "low"
             }
 
+    def test_build_reasoning_request_kwargs_off_behavior_matrix(self) -> None:
+        or_cfg = _make_config(provider="openrouter", model="deepseek/deepseek-v4.1-flash-1214")
+        or_none_spec = ModelSpec(
+            id="deepseek/deepseek-v4.1-flash-1214",
+            provider="openrouter",
+            supports_reasoning=True,
+            reasoning_efforts=("none", "low", "high", "max"),
+        )
+        assert build_reasoning_request_kwargs(or_cfg, ReasoningEffort.off, or_none_spec) == {
+            "extra_body": {"reasoning": {"effort": "none"}}
+        }
+
+        oa_cfg = _make_config(provider="openai", model="gpt-5.1")
+        oa_none_spec = ModelSpec(
+            id="gpt-5.1",
+            provider="openai",
+            supports_reasoning=True,
+            reasoning_efforts=("none", "low", "medium", "high"),
+        )
+        assert build_reasoning_request_kwargs(oa_cfg, ReasoningEffort.off, oa_none_spec) == {
+            "reasoning_effort": "none"
+        }
+
+        or_toggle_spec = ModelSpec(
+            id="anthropic/claude-haiku-4.5",
+            provider="openrouter",
+            supports_reasoning=True,
+            reasoning_toggle=True,
+        )
+        assert build_reasoning_request_kwargs(or_cfg, ReasoningEffort.off, or_toggle_spec) == {
+            "extra_body": {"reasoning": {"enabled": False}}
+        }
+
+        oa_toggle_spec = ModelSpec(
+            id="custom-toggle",
+            provider="openai",
+            supports_reasoning=True,
+            reasoning_toggle=True,
+        )
+        assert build_reasoning_request_kwargs(oa_cfg, ReasoningEffort.off, oa_toggle_spec) == {}
+
+        legacy_spec = ModelSpec(
+            id="legacy-reasoner",
+            provider="openrouter",
+            supports_reasoning=True,
+        )
+        assert build_reasoning_request_kwargs(or_cfg, ReasoningEffort.off, legacy_spec) == {}
+
+        fallback_spec = ModelSpec(
+            id="unlisted-model",
+            provider="openrouter",
+            supports_reasoning=False,
+            is_fallback=True,
+        )
+        assert build_reasoning_request_kwargs(or_cfg, ReasoningEffort.off, fallback_spec) == {}
+
 
 class TestAgentLoopReasoningPayload:
     def test_open_stream_applies_reasoning_kwargs(self) -> None:
@@ -299,3 +356,96 @@ class TestAgentLoopReasoningPayload:
 
         asyncio.run(_run())
         assert client.calls[0]["reasoning_effort"] == "medium"
+
+    def test_open_stream_explicitly_disables_reasoning_when_off_and_none_supported(self) -> None:
+        base = _make_config(provider="openrouter", model="deepseek/deepseek-v4.1-flash-1214")
+        spec = ModelSpec(
+            id="deepseek/deepseek-v4.1-flash-1214",
+            provider="openrouter",
+            supports_reasoning=True,
+            reasoning_efforts=("none", "low", "high", "max"),
+        )
+        cfg = replace(base, models={"openrouter:deepseek/deepseek-v4.1-flash-1214": spec})
+        client = _RecordingClient()
+        loop = AgentLoop(
+            cfg,
+            ToolRegistry(),
+            ToolContext(),
+            client=client,
+            reasoning_effort=ReasoningEffort.off,
+        )
+
+        async def _run() -> None:
+            async for _event in loop.run(Session(), "hi"):
+                pass
+
+        asyncio.run(_run())
+        assert client.calls[0]["extra_body"] == {"reasoning": {"effort": "none"}}
+
+
+class TestHarnessReasoningClamping:
+    def test_harness_init_clamps_mandatory_reasoning_to_default_or_minimum(self) -> None:
+        base_default = _make_config(provider="google", model="gemini-3.1-pro-preview")
+        with_default = ModelSpec(
+            id="gemini-3.1-pro-preview",
+            provider="google",
+            supports_reasoning=True,
+            reasoning_efforts=("low", "medium", "high"),
+            default_reasoning_effort="high",
+        )
+        cfg_default = replace(
+            base_default,
+            models={"google:gemini-3.1-pro-preview": with_default},
+        )
+        assert Harness(config=cfg_default).reasoning_effort is ReasoningEffort.high
+
+        base_min = _make_config(provider="openrouter", model="aion-labs/aion-3.5")
+        without_default = ModelSpec(
+            id="aion-labs/aion-3.5",
+            provider="openrouter",
+            supports_reasoning=True,
+            reasoning_efforts=("low", "high", "max"),
+            default_reasoning_effort=None,
+        )
+        cfg_min = replace(
+            base_min,
+            models={"openrouter:aion-labs/aion-3.5": without_default},
+        )
+        assert Harness(config=cfg_min).reasoning_effort is ReasoningEffort.low
+
+    def test_harness_update_catalog_models_clamps_active_model(self) -> None:
+        cfg = _make_config(provider="openrouter", model="aion-labs/aion-3.5", include_spec=False)
+        harness = Harness(config=cfg)
+        assert harness.reasoning_effort is ReasoningEffort.off
+
+        harness.update_catalog_models(
+            {
+                "openrouter:aion-labs/aion-3.5": ModelSpec(
+                    id="aion-labs/aion-3.5",
+                    provider="openrouter",
+                    context_window=200_000,
+                    supports_reasoning=True,
+                    reasoning_efforts=("medium", "high"),
+                    default_reasoning_effort="high",
+                )
+            }
+        )
+        assert harness.reasoning_effort is ReasoningEffort.high
+
+    def test_harness_lazy_config_resolution_clamps_mandatory_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        base = _make_config(provider="google", model="gemini-3.1-pro-preview")
+        spec = ModelSpec(
+            id="gemini-3.1-pro-preview",
+            provider="google",
+            supports_reasoning=True,
+            reasoning_efforts=("low", "medium", "high"),
+            default_reasoning_effort="medium",
+        )
+        cfg = replace(base, models={"google:gemini-3.1-pro-preview": spec})
+        monkeypatch.setattr("the_harness.harness.load_config", lambda: cfg)
+
+        harness = Harness()
+        assert harness.config is cfg
+        assert harness.reasoning_effort is ReasoningEffort.medium

@@ -21,6 +21,10 @@ from the_harness.runtime import (
 )
 from the_harness.session import ImageBlock
 from the_harness.skills.loader import identified_claude_skills
+from the_harness.tui.activity import (
+    AWAITING_CONTINUATION_ACTIVITY_LABEL,
+    DEFAULT_ACTIVITY_LABEL,
+)
 from the_harness.tui.autocomplete import build_slash_commands
 from the_harness.tui.commands import execute_slash_command, parse_builtin_command
 from the_harness.tui.compaction import run_compaction_command
@@ -108,6 +112,7 @@ class HarnessTuiApp(App[None]):
         self._shell_timeout_seconds = shell_timeout_seconds
         self._git_branch_detector = git_branch_detector
         self._clipboard_reader = clipboard_reader
+        self._clock = clock
         self._previous_approval_callback: ApprovalCallback | None = None
         self._turn_worker: Worker[None] | None = None
         self._last_listed_models: tuple[ConfiguredModel, ...] | None = None
@@ -125,6 +130,8 @@ class HarnessTuiApp(App[None]):
             get_transcript=lambda: self.query_one("#transcript", TranscriptView),
             get_status_bar=lambda: self.query_one("#status-bar", StatusBar),
             get_secrets=harness.known_secrets,
+            set_activity=self._set_busy_activity,
+            clock=clock,
         )
         self._overlays = OverlayController(
             workspace_root=harness.workspace_root,
@@ -144,6 +151,7 @@ class HarnessTuiApp(App[None]):
             workspace_root=self._harness.workspace_root,
             max_image_bytes=self._harness.config.max_image_bytes,
             clipboard_reader=self._clipboard_reader,
+            clock=self._clock,
         )
         yield StatusBar(self._initial_snapshot, id="status-bar")
 
@@ -578,6 +586,7 @@ class HarnessTuiApp(App[None]):
     ) -> None:
         transcript = self.query_one("#transcript", TranscriptView)
         composer = self.query_one("#composer", PromptComposer)
+        self._event_controller.reset_activity()
         composer.set_busy(busy=True)
         try:
             session = await self._ensure_session()
@@ -614,6 +623,7 @@ class HarnessTuiApp(App[None]):
             if self.is_running:
                 with suppress(NoMatches):
                     await self._event_controller.finalize_assistant()
+                    self._event_controller.reset_activity()
                     composer.set_busy(busy=False)
                     self._refresh_git_branch()
 
@@ -626,12 +636,14 @@ class HarnessTuiApp(App[None]):
             reason = self._event_controller.consume_pending_continuation()
             if reason is None or not self.is_running:
                 return
+            self._set_busy_activity(AWAITING_CONTINUATION_ACTIVITY_LABEL)
             should_continue = await self._overlays.request_continuation(
                 reason,
                 max_turns=self._harness.max_turns,
             )
             if not should_continue or not self.is_running:
                 return
+            self._set_busy_activity(DEFAULT_ACTIVITY_LABEL)
             if reason == "truncated":
                 await transcript.mount(UserMessage(CONTINUATION_PROMPT_TEXT))
                 transcript.follow_if_enabled(force=True)
@@ -646,6 +658,12 @@ class HarnessTuiApp(App[None]):
     def _clear_exit_hint(self) -> None:
         if self.is_running:
             self.query_one("#composer", PromptComposer).clear_hint()
+
+    def _set_busy_activity(self, label: str) -> None:
+        if not self.is_running:
+            return
+        with suppress(NoMatches):
+            self.query_one("#composer", PromptComposer).set_busy_label(label)
 
     def _refocus_composer(self) -> None:
         if not self.is_running or self._overlays.has_active:

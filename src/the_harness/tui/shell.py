@@ -56,7 +56,7 @@ async def run_shell_command(  # noqa: PLR0913
     is_mounted: Callable[[], bool] = lambda: True,
 ) -> None:
     """Run an inline ``!command``, streaming its output and exit status into the transcript."""
-    composer.set_busy(busy=True)
+    composer.set_busy(busy=True, label=f"Running !{command}")
     view = ShellCommandView(command)
     await transcript.mount(view)
     transcript.follow_if_enabled(force=True)

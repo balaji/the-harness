@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, ClassVar
 
 from textual.containers import VerticalGroup, VerticalScroll
 from textual.widgets import Collapsible, Markdown, Static
 from textual.widgets.collapsible import CollapsibleTitle
 
+from the_harness.tui.activity import REASONING_PREVIEW_SCAN_CHARS, format_reasoning_title
+
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from textual.app import ComposeResult
     from textual.widgets._markdown import MarkdownStream
 
@@ -109,17 +114,29 @@ class _ReasoningTitle(CollapsibleTitle):
 class ReasoningBlock(Collapsible):
     """Collapsible block displaying streamed model reasoning tokens."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        show_elapsed: bool = True,
+    ) -> None:
         self._text = ""
+        self._preview_source = ""
+        self._clock = clock
+        self._show_elapsed = show_elapsed
+        self._started_at: float | None = None
+        self._elapsed_seconds: float | None = None
+        self._finalized = False
+        initial_title = "Thinking" if show_elapsed else "Thought"
         self._body = Static("", classes="reasoning-body", markup=False)
         super().__init__(
             self._body,
-            title="Reasoning",
+            title=initial_title,
             collapsed=True,
             classes="reasoning-block",
         )
         self._title = _ReasoningTitle(
-            label="Reasoning",
+            label=initial_title,
             collapsed_symbol=self._title.collapsed_symbol,
             expanded_symbol=self._title.expanded_symbol,
             collapsed=True,
@@ -130,21 +147,67 @@ class ReasoningBlock(Collapsible):
         """Return the accumulated reasoning text."""
         return self._text
 
+    @property
+    def elapsed_seconds(self) -> float | None:
+        """Return the frozen reasoning duration once finalized, if tracked."""
+        return self._elapsed_seconds
+
     def append_delta(self, delta: str) -> None:
         """Append a reasoning delta and update the collapsed summary title."""
         if not delta:
             return
+        if self._started_at is None:
+            self._started_at = self._clock()
+        was_finalized = self._finalized
+        if self._show_elapsed and self._finalized:
+            self._finalized = False
+            self._elapsed_seconds = None
         self._text += delta
         self._body.update(self._text)
-        self.title = f"Reasoning ({len(self._text)} chars)"
+        preview_source = self._text[:REASONING_PREVIEW_SCAN_CHARS]
+        if was_finalized or preview_source != self._preview_source:
+            self._preview_source = preview_source
+            self._set_title(
+                format_reasoning_title(
+                    self._preview_source,
+                    elapsed_seconds=None,
+                    finalized=not self._show_elapsed,
+                )
+            )
+
+    def finalize(self) -> None:
+        """Freeze the reasoning duration and update the collapsed header summary."""
+        if self._finalized:
+            return
+        self._finalized = True
+        if self._show_elapsed and self._started_at is not None:
+            self._elapsed_seconds = max(0.0, self._clock() - self._started_at)
+        self._set_title(
+            format_reasoning_title(
+                self._preview_source,
+                elapsed_seconds=self._elapsed_seconds,
+                finalized=True,
+            )
+        )
+
+    def _set_title(self, title: str) -> None:
+        if title != self.title:
+            self.title = title
 
 
 class AssistantMessage(VerticalGroup):
     """Assistant turn container supporting streamed reasoning and Markdown output."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        show_reasoning_elapsed: bool = True,
+    ) -> None:
         super().__init__(classes="message-assistant")
         self._raw_text = ""
+        self._clock = clock
+        self._show_reasoning_elapsed = show_reasoning_elapsed
         self._reasoning_block: ReasoningBlock | None = None
         self._markdown: Markdown | None = None
         self._stream: MarkdownStream | None = None
@@ -164,7 +227,10 @@ class AssistantMessage(VerticalGroup):
         if not delta:
             return
         if self._reasoning_block is None:
-            self._reasoning_block = ReasoningBlock()
+            self._reasoning_block = ReasoningBlock(
+                clock=self._clock,
+                show_elapsed=self._show_reasoning_elapsed,
+            )
             await self.mount(self._reasoning_block)
         self._reasoning_block.append_delta(delta)
 
@@ -172,6 +238,8 @@ class AssistantMessage(VerticalGroup):
         """Stream a Markdown text delta into the assistant Markdown widget."""
         if not delta:
             return
+        if self._reasoning_block is not None:
+            self._reasoning_block.finalize()
         self._raw_text += delta
         if self._markdown is None:
             self._markdown = Markdown("", classes="assistant-markdown")
@@ -181,7 +249,9 @@ class AssistantMessage(VerticalGroup):
         await self._stream.write(delta)
 
     async def finalize(self) -> None:
-        """Flush and stop the active Markdown stream, if any."""
+        """Finalize the reasoning header and flush the active Markdown stream, if any."""
+        if self._reasoning_block is not None:
+            self._reasoning_block.finalize()
         if self._stream is None:
             return
         stream = self._stream

@@ -66,7 +66,8 @@ class TestTranscriptPilot:
                 assert isinstance(reasoning, Collapsible)
                 assert reasoning.collapsed is True
                 assert reasoning.content == "first thought second thought"
-                assert "28 chars" in reasoning.title
+                assert reasoning.title.startswith("Thought for ")
+                assert "first thought second thought" in reasoning.title
 
                 reasoning.collapsed = False
                 await pilot.pause()

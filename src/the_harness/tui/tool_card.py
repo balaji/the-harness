@@ -92,9 +92,10 @@ class ToolCard(VerticalGroup):
         self._tool_name = event.name
         self._raw_arguments = event.arguments
         self._secrets: tuple[str, ...] = tuple(secrets)
-        self._target = redact_secrets(
-            extract_tool_target(event.name, event.arguments),
-            self._secrets,
+        self._target = extract_tool_target(
+            event.name,
+            event.arguments,
+            secrets=self._secrets,
         )
         self._clock = clock
         self._started_at = clock()

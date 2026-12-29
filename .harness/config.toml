@@ -1,4 +1,4 @@
-provider = "google"
+provider = "google_acp"
 request_timeout_seconds = 120
 
 [providers.openrouter]
@@ -12,6 +12,10 @@ base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
 default_model = "gemini-helium"
 api_key_env = "GEMINI_API_KEY"
 requires_api_key = true
+
+[providers.google_acp]
+transport = "agy_acp"
+default_model = "gemini-helium"
 
 [lsp]
 enabled = true

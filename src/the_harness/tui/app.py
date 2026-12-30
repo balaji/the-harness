@@ -283,7 +283,11 @@ class HarnessTuiApp(App[None]):
         self._pending_queued_dispatch = None
         if not self.is_running:
             return
-        self._turn_worker = self._run_turn(event.prompt.text, images=event.prompt.images)
+        self._turn_worker = self._run_turn(
+            event.prompt.text,
+            images=event.prompt.images,
+            from_queue=True,
+        )
 
     def on_app_focus(self, _event: events.AppFocus) -> None:
         """Return the cursor to the composer when the terminal window regains focus."""
@@ -350,6 +354,13 @@ class HarnessTuiApp(App[None]):
                 "notice-warning",
                 force=True,
             )
+            composer.restore_draft(text, images)
+            return
+        config = self._harness.config
+        if images and not config.is_cli_backend and not config.active_model_spec().supports_vision:
+            transcript = self.query_one("#transcript", TranscriptView)
+            warning = format_unsupported_vision_error(config)
+            await mount_notice(transcript, f"[warning] {warning}", "notice-warning", force=True)
             composer.restore_draft(text, images)
             return
         composer.enqueue_prompt(text, images=images)
@@ -598,6 +609,7 @@ class HarnessTuiApp(App[None]):
                 composer=composer,
                 status_bar=self.query_one("#status-bar", StatusBar),
                 is_mounted=lambda: self.is_running,
+                clear_busy=False,
             )
             auto_dispatch = True
         except asyncio.CancelledError:
@@ -605,7 +617,11 @@ class HarnessTuiApp(App[None]):
                 composer.clear_queue()
             raise
         finally:
-            self._finish_turn_worker(composer, auto_dispatch=auto_dispatch, keep_busy=True)
+            if self.is_running:
+                with suppress(NoMatches):
+                    self._finish_turn_worker(composer, auto_dispatch=auto_dispatch)
+            else:
+                self._turn_worker = None
 
     @work(exclusive=True, group="turn")
     async def _run_diff(self) -> None:
@@ -670,6 +686,7 @@ class HarnessTuiApp(App[None]):
                 timeout_seconds=self._shell_timeout_seconds,
                 refresh_git_branch=self._refresh_git_branch,
                 is_mounted=lambda: self.is_running,
+                clear_busy=False,
             )
             auto_dispatch = True
         except asyncio.CancelledError:
@@ -677,7 +694,11 @@ class HarnessTuiApp(App[None]):
                 composer.clear_queue()
             raise
         finally:
-            self._finish_turn_worker(composer, auto_dispatch=auto_dispatch, keep_busy=True)
+            if self.is_running:
+                with suppress(NoMatches):
+                    self._finish_turn_worker(composer, auto_dispatch=auto_dispatch)
+            else:
+                self._turn_worker = None
 
     @work(exclusive=True, group="turn")
     async def _run_turn(
@@ -685,6 +706,7 @@ class HarnessTuiApp(App[None]):
         prompt: str,
         *,
         images: tuple[ImagePayload, ...] = (),
+        from_queue: bool = False,
     ) -> None:
         transcript = self.query_one("#transcript", TranscriptView)
         composer = self.query_one("#composer", PromptComposer)
@@ -699,8 +721,11 @@ class HarnessTuiApp(App[None]):
                 composer,
                 prompt,
                 images=images,
+                restore_on_reject=not from_queue,
             )
             if not appended:
+                if from_queue:
+                    self._restore_rejected_draft_if_empty(composer, prompt, images)
                 return
             with self._harness.turn_checkpoint():
                 auto_dispatch = await self._stream_with_continuation(transcript)
@@ -721,7 +746,7 @@ class HarnessTuiApp(App[None]):
             else:
                 self._turn_worker = None
 
-    async def _append_user_prompt(
+    async def _append_user_prompt(  # noqa: PLR0913
         self,
         session: Session,
         transcript: TranscriptView,
@@ -729,6 +754,7 @@ class HarnessTuiApp(App[None]):
         prompt: str,
         *,
         images: tuple[ImagePayload, ...] = (),
+        restore_on_reject: bool = True,
     ) -> bool:
         config = self._harness.config
         resolution = await asyncio.to_thread(
@@ -741,8 +767,12 @@ class HarnessTuiApp(App[None]):
         spec = config.active_model_spec()
         if combined_images and not config.is_cli_backend and not spec.supports_vision:
             warning = format_unsupported_vision_error(config)
+            if not restore_on_reject:
+                preview = prompt if len(prompt) <= 60 else f"{prompt[:59]}…"
+                warning = f"{warning} (Skipped queued prompt: {preview!r}.)"
             await mount_notice(transcript, f"[warning] {warning}", "notice-warning", force=True)
-            composer.restore_draft(prompt, images)
+            if restore_on_reject:
+                composer.restore_draft(prompt, images)
             return False
         image_blocks = tuple(ImageBlock.from_payload(img) for img in combined_images)
         image_summaries = tuple(img.format_summary() for img in combined_images)
@@ -760,6 +790,7 @@ class HarnessTuiApp(App[None]):
             return False
         transcript = self.query_one("#transcript", TranscriptView)
         injected = False
+        rejected: list[QueuedPrompt] = []
         for item in queued:
             if await self._append_user_prompt(
                 session,
@@ -767,9 +798,27 @@ class HarnessTuiApp(App[None]):
                 composer,
                 item.text,
                 images=item.images,
+                restore_on_reject=False,
             ):
                 injected = True
+            else:
+                rejected.append(item)
+        if len(rejected) == 1:
+            self._restore_rejected_draft_if_empty(composer, rejected[0].text, rejected[0].images)
         return injected
+
+    def _restore_rejected_draft_if_empty(
+        self,
+        composer: PromptComposer,
+        text: str,
+        images: tuple[ImagePayload, ...],
+    ) -> None:
+        if not self.is_running or composer.has_attachments:
+            return
+        with suppress(NoMatches):
+            if self.query_one("#prompt-input", PromptInput).text:
+                return
+        composer.restore_draft(text, images)
 
     async def _stream_with_continuation(self, transcript: TranscriptView) -> bool:
         assert self._session is not None
@@ -811,21 +860,17 @@ class HarnessTuiApp(App[None]):
         composer: PromptComposer,
         *,
         auto_dispatch: bool,
-        keep_busy: bool = False,
     ) -> None:
         self._turn_worker = None
         if not self.is_running:
             return
         next_prompt = composer.pop_next_queued() if auto_dispatch else None
         if next_prompt is not None:
-            if keep_busy:
-                composer.set_busy(busy=True)
             self._pending_queued_dispatch = next_prompt
             self.post_message(DispatchQueuedPrompt(next_prompt))
             return
-        if not keep_busy:
-            composer.set_busy(busy=False)
-            self._refresh_git_branch()
+        composer.set_busy(busy=False)
+        self._refresh_git_branch()
 
     def _cancel_active_turn(self) -> bool:
         if self._pending_queued_dispatch is not None:

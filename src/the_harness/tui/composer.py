@@ -115,9 +115,14 @@ class PromptComposer(Vertical):
         """Stop the busy indicator timer when the composer unmounts."""
         self._stop_busy_timer()
 
+    def on_resize(self) -> None:
+        """Re-truncate queued prompt previews when composer width changes."""
+        if self._queue:
+            self._sync_queued_bar()
+
     @property
     def is_busy(self) -> bool:
-        """Return whether the composer is currently locked for an active turn."""
+        """Return whether an agent turn or background command is currently active."""
         return self._busy
 
     @property
@@ -203,6 +208,8 @@ class PromptComposer(Vertical):
         if images:
             existing = {(img.mime_type, img.data_base64) for img in self._attached_images}
             for image in images:
+                if len(self._attached_images) >= DEFAULT_MAX_IMAGES_PER_MESSAGE:
+                    break
                 key = (image.mime_type, image.data_base64)
                 if key not in existing:
                     existing.add(key)
@@ -312,18 +319,20 @@ class PromptComposer(Vertical):
 
     def set_busy(self, *, busy: bool, label: str = BUSY_LABEL) -> None:
         """Toggle the busy activity indicator while keeping input open for queuing."""
+        was_busy = self._busy
         self._busy = busy
         indicator = self.query_one("#busy-indicator", Static)
         if busy:
             self._busy_label = label or BUSY_LABEL
-            self._busy_started_at = self._clock()
-            self._spinner_index = 0
+            if not was_busy:
+                self._busy_started_at = self._clock()
+                self._spinner_index = 0
+                self._stop_busy_timer()
+                self._busy_timer = self.set_interval(
+                    ACTIVITY_TICK_INTERVAL_SECONDS,
+                    self._tick_busy_indicator,
+                )
             self._render_busy_indicator()
-            self._stop_busy_timer()
-            self._busy_timer = self.set_interval(
-                ACTIVITY_TICK_INTERVAL_SECONDS,
-                self._tick_busy_indicator,
-            )
         else:
             self._stop_busy_timer()
             self._busy_started_at = None

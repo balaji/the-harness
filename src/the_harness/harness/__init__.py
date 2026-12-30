@@ -395,7 +395,10 @@ class Harness:
         include_user_global: bool = True,
         inject_steering: SteeringCallback | None = None,
     ) -> AsyncIterator[AgentEvent]:
-        """Yield typed runtime events while running ``AgentLoop`` or a CLI backend."""
+        """Yield typed runtime events while running ``AgentLoop`` or a CLI backend.
+
+        ``inject_steering`` is invoked only for ``AgentLoop``; delegated CLI backends ignore it.
+        """
         return self._executor.stream(
             session,
             user_config_dir=user_config_dir,

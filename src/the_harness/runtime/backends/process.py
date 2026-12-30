@@ -216,17 +216,22 @@ class StdioJsonProcess:
 
     def _wait_pid_exit_sync(self, pid: int, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
+        use_waitid = hasattr(os, "waitid")
         while time.monotonic() < deadline:
             if self._proc.returncode is not None:
                 return True
             try:
-                waited_pid, _ = os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
+                if use_waitid:
+                    res = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                    # Leave reaping to asyncio's child watcher; on macOS, ignore CLD_STOPPED.
+                    if res is not None and res.si_code != os.CLD_STOPPED:
+                        return True
+                else:
+                    os.kill(pid, 0)
+            except ChildProcessError, ProcessLookupError:
                 return True
             except OSError:
                 break
-            if waited_pid == pid:
-                return True
             time.sleep(0.02)
         return self._proc.returncode is not None
 

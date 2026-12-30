@@ -161,7 +161,7 @@ def _run_loop(
         client=client,
         max_turns=max_turns,
         doom_loop_threshold=doom_loop_threshold,
-        permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+        permission_policy=PermissionPolicy(mode=PermissionMode.auto),
     )
 
     async def _collect() -> list[AgentEvent]:
@@ -334,7 +334,7 @@ class TestHeadlessAndTuiDoomLoop:
         responses = [_tool_turn(f"c{i}", "Probe", '{"value":"x"}') for i in range(5)]
         client = _FakeAsyncClient(responses)
         args = _build_parser().parse_args(
-            ["-p", "retry forever", "--output-format", "json", "--permission-mode", "full_auto"]
+            ["-p", "retry forever", "--output-format", "json", "--permission-mode", "auto"]
         )
         with (
             patch.object(harness_module, "build_async_client", return_value=client),
@@ -360,7 +360,7 @@ class TestHeadlessAndTuiDoomLoop:
         responses = [_tool_turn(f"c{i}", "Probe", '{"value":"x"}') for i in range(5)]
         client = _FakeAsyncClient(responses)
         args = _build_parser().parse_args(
-            ["-p", "retry forever", "--output-format", "text", "--permission-mode", "full_auto"]
+            ["-p", "retry forever", "--output-format", "text", "--permission-mode", "auto"]
         )
         with (
             patch.object(harness_module, "build_async_client", return_value=client),

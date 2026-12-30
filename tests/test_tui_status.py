@@ -109,3 +109,37 @@ class TestStatusBarPilot:
                 assert "$0.00" not in bar_text
 
         asyncio.run(_run())
+
+    def test_auto_mode_styles_only_mode_segment_red(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            app = make_app(
+                tmp_path,
+                FakeStreamClient([]),
+                permission_mode=PermissionMode.auto,
+            )
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                status_bar = app.query_one("#status-bar", StatusBar)
+                assert status_bar.has_class("mode-auto")
+
+                rendered = status_bar.render()
+                plain = rendered.plain
+                assert plain.endswith("mode:auto")
+                assert len(rendered.spans) == 1
+                span = rendered.spans[0]
+                assert plain[span.start : span.end] == "mode:auto"
+                expected_style = status_bar.get_component_rich_style(
+                    "status-bar--mode-auto", partial=True
+                )
+                assert span.style == expected_style
+                assert expected_style.color is not None
+                assert expected_style.bold is True
+
+                status_bar.update_fields(permission_mode=PermissionMode.plan)
+                await pilot.pause()
+                assert not status_bar.has_class("mode-auto")
+                plan_rendered = status_bar.render()
+                assert plan_rendered.plain.endswith("mode:plan")
+                assert plan_rendered.spans == []
+
+        asyncio.run(_run())

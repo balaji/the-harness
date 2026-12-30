@@ -163,7 +163,7 @@ class TestAgentLoopCancellation:
             ToolRegistry([slow]),
             ToolContext(),
             client=client,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
         )
 
         async def _run() -> None:
@@ -210,7 +210,7 @@ class TestAgentLoopCancellation:
             ToolRegistry([slow]),
             ToolContext(),
             client=client,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
         )
 
         async def _run() -> None:
@@ -336,7 +336,7 @@ class TestTuiCancellationPilot:
             app = make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=ToolRegistry([BashTool()]),
             )
             async with app.run_test() as pilot:

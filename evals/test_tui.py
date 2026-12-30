@@ -291,7 +291,7 @@ def test_tui_deny_with_feedback_revise_and_approve(
             await pilot.pause()
             for expected_mode in (
                 PermissionMode.auto_edit,
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 PermissionMode.plan,
                 PermissionMode.ask,
             ):
@@ -309,7 +309,7 @@ def test_tui_bash_live_streaming_output(
     """Verify running Bash tool cards stream output live before completing."""
 
     async def _run() -> None:
-        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.full_auto)
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.auto)
         async with app.run_test() as pilot:
             await pilot.pause()
             composer = app.query_one("#composer", PromptComposer)
@@ -362,7 +362,7 @@ def test_tui_max_turns_continuation_resumes_session(
         app = _build_app(
             tmp_path,
             eval_config,
-            permission_mode=PermissionMode.full_auto,
+            permission_mode=PermissionMode.auto,
             max_turns=1,
         )
         async with app.run_test() as pilot:
@@ -410,7 +410,7 @@ def test_tui_tool_card_redacts_secret_output(
     (tmp_path / "sample.txt").write_text(f"API_KEY={fake_secret}\n", encoding="utf-8")
 
     async def _run() -> None:
-        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.full_auto)
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.auto)
         async with app.run_test() as pilot:
             await pilot.pause()
             composer = app.query_one("#composer", PromptComposer)
@@ -439,7 +439,7 @@ def test_tui_live_activity_indicator_and_thought_summary(
     (tmp_path / "info.txt").write_text("codename = FALCON-42\n", encoding="utf-8")
 
     async def _run() -> None:
-        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.full_auto)
+        app = _build_app(tmp_path, eval_config, permission_mode=PermissionMode.auto)
         async with app.run_test() as pilot:
             await pilot.pause()
             composer = app.query_one("#composer", PromptComposer)

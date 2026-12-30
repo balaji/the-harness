@@ -250,7 +250,7 @@ class TestCheckpointStore:
                 registry=registry,
                 ctx=ctx,
                 client=client,
-                permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+                permission_policy=PermissionPolicy(mode=PermissionMode.auto),
                 checkpoint_store=store,
             )
             session = Session()
@@ -360,7 +360,7 @@ class TestCheckpointStore:
                 registry=registry,
                 ctx=ctx,
                 client=client,
-                permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+                permission_policy=PermissionPolicy(mode=PermissionMode.auto),
                 checkpoint_store=store,
             )
             session = Session()
@@ -403,7 +403,7 @@ class TestCheckpointStore:
             config=make_config(),
             workspace_root=tmp_path,
             registry=build_default_registry(),
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
             client=client,
         )
 
@@ -456,7 +456,7 @@ class TestTuiUndoCommand:
             app = make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=build_default_registry(),
                 git_branch_detector=lambda _root: None,
             )
@@ -543,7 +543,7 @@ class TestTuiUndoCommand:
             app = make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=build_default_registry(),
             )
             async with app.run_test() as pilot:
@@ -591,7 +591,7 @@ class TestTuiUndoCommand:
             app = make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=build_default_registry(),
             )
             async with app.run_test() as pilot:
@@ -639,7 +639,7 @@ class TestTuiUndoCommand:
             app = make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=build_default_registry(),
             )
             async with app.run_test() as pilot:

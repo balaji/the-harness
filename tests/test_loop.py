@@ -84,7 +84,7 @@ class TestLoop:
         with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(side_effect=responses)
             result = app.the_loop(
-                argparse.Namespace(p="hi", permission_mode="full_auto", verbose=True),
+                argparse.Namespace(p="hi", permission_mode="auto", verbose=True),
                 config=config,
             )
 

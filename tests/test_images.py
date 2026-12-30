@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import shutil
 import struct
 import tempfile
 import threading
@@ -553,7 +554,7 @@ class TestAgentLoopVisionIntegration:
             registry=build_default_registry(),
             ctx=ToolContext(workspace_root=tmp_path),
             client=client,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         session = Session(workspace_root=tmp_path)
         session.add_user_message("What color is swatch.png?")
@@ -669,6 +670,88 @@ class TestTuiClipboardAndVisionFlow:
         finally:
             temp_png.unlink(missing_ok=True)
             sensitive_png.unlink(missing_ok=True)
+
+    def test_macos_screencapture_temp_image_allowed_and_others_blocked(
+        self, tmp_path: Path
+    ) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(_make_png())
+        tmp_dir = Path(tempfile.gettempdir()).resolve()
+        temp_items = tmp_dir / "TemporaryItems"
+        temp_items_existed = temp_items.exists()
+        temp_items.mkdir(exist_ok=True)
+        screencap_dir = temp_items / f"NSIRD_screencaptureui_test_{tmp_path.name}"
+        other_dir = temp_items / f"other_test_{tmp_path.name}"
+        try:
+            (screencap_dir / "nested").mkdir(parents=True)
+            other_dir.mkdir(parents=True)
+            screenshot = screencap_dir / "Screenshot 2026-12-30 at 16.21.13.png"
+            sensitive = screencap_dir / ".env.png"
+            symlink_escape = screencap_dir / "escape.png"
+            other_img = other_dir / "other.png"
+            nested_img = screencap_dir / "nested" / "nested.png"
+            for path in (screenshot, sensitive, other_img, nested_img):
+                path.write_bytes(_make_png())
+            symlink_escape.symlink_to(outside)
+
+            allowed = load_workspace_image_attachment(screenshot, workspace)
+            assert allowed.image is not None
+            assert allowed.image.label == screenshot.name
+            if str(screenshot).startswith("/private/var/"):
+                unlinked = Path(str(screenshot).removeprefix("/private"))
+                assert load_workspace_image_attachment(unlinked, workspace).image is not None
+
+            for blocked_path, expected in (
+                (sensitive, "sensitive"),
+                (symlink_escape, "outside workspace"),
+                (other_img, "outside workspace"),
+                (nested_img, "outside workspace"),
+            ):
+                result = load_workspace_image_attachment(blocked_path, workspace)
+                assert result.image is None
+                assert result.error is not None
+                assert expected in result.error
+        finally:
+            shutil.rmtree(screencap_dir, ignore_errors=True)
+            shutil.rmtree(other_dir, ignore_errors=True)
+            if not temp_items_existed and temp_items.exists():
+                temp_items.rmdir()
+
+    def test_tui_pastes_macos_screencapture_temp_image(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        temp_items = Path(tempfile.gettempdir()).resolve() / "TemporaryItems"
+        temp_items_existed = temp_items.exists()
+        temp_items.mkdir(exist_ok=True)
+        screencap_dir = temp_items / f"NSIRD_screencaptureui_tui_{tmp_path.name}"
+        try:
+            screencap_dir.mkdir(parents=True)
+            screenshot = screencap_dir / "Screenshot 2026-12-30 at 16.21.13.png"
+            screenshot.write_bytes(_make_png())
+            harness = Harness(
+                config=_make_config(supports_vision=True),
+                workspace_root=workspace,
+                client=_FakeClient([]),
+            )
+            app = HarnessTuiApp(harness)
+
+            async def _run() -> None:
+                async with app.run_test() as pilot:
+                    composer = app.query_one("#composer", PromptComposer)
+                    app.post_message(Paste(str(screenshot)))
+                    await pilot.pause()
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+                    assert len(composer.attached_images) == 1
+                    assert composer.attached_images[0].label == screenshot.name
+
+            asyncio.run(_run())
+        finally:
+            shutil.rmtree(screencap_dir, ignore_errors=True)
+            if not temp_items_existed and temp_items.exists():
+                temp_items.rmdir()
 
     def test_tui_clipboard_paste_submit_and_escape_clear(self, tmp_path: Path) -> None:
         payload = load_image_bytes(_make_png(), label="clipboard.png")

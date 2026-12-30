@@ -79,7 +79,7 @@ class TestContinuationPromptPilot:
         )
 
         async def _run() -> None:
-            app = make_app(tmp_path, client, permission_mode=PermissionMode.full_auto)
+            app = make_app(tmp_path, client, permission_mode=PermissionMode.auto)
             async with app.run_test() as pilot:
                 await pilot.pause()
                 composer = app.query_one("#composer", PromptComposer)
@@ -115,7 +115,7 @@ class TestContinuationPromptPilot:
         )
 
         async def _run() -> None:
-            app = make_app(tmp_path, client, permission_mode=PermissionMode.full_auto)
+            app = make_app(tmp_path, client, permission_mode=PermissionMode.auto)
             async with app.run_test() as pilot:
                 await pilot.pause()
                 composer = app.query_one("#composer", PromptComposer)
@@ -149,7 +149,7 @@ class TestContinuationPromptPilot:
             workspace_root=tmp_path,
             registry=ToolRegistry([_EchoTool()]),
             max_turns=1,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
             client=client,  # type: ignore[arg-type]
         )
 
@@ -193,7 +193,7 @@ class TestContinuationPromptPilot:
             workspace_root=tmp_path,
             registry=ToolRegistry([_EchoTool()]),
             max_turns=1,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
             client=client,  # type: ignore[arg-type]
         )
 

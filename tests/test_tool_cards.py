@@ -225,7 +225,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="1", name="Echo", arguments="{}"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is False
         assert ev[-1].status == "success"
@@ -235,7 +235,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="2", name="custom", arguments="", type="custom"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "error"
@@ -245,7 +245,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="3", name="Missing", arguments="{}"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "error"
@@ -254,7 +254,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="4", name="Echo", arguments="{bad"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "error"
@@ -298,7 +298,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="8", name="Fail", arguments="{}"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "error"
@@ -308,7 +308,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="9", name="Bash", arguments=json.dumps({"command": "exit 7"})),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is False
         assert ev[-1].status == "error"
@@ -319,7 +319,7 @@ class TestToolCallStatusClassification:
             ),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is False
         assert ev[-1].status == "error"
@@ -331,7 +331,7 @@ class TestToolCallStatusClassification:
             ),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "timeout"
@@ -342,7 +342,7 @@ class TestToolCallStatusClassification:
                 ToolCallRecord(id=f"to-{tool_name}", name=tool_name, arguments="{}"),
                 workspace_root=tmp_path,
                 registry=registry,
-                policy=PermissionPolicy(mode=PermissionMode.full_auto),
+                policy=PermissionPolicy(mode=PermissionMode.auto),
             )
             assert ev[-1].is_error is True
             assert ev[-1].status == "timeout"
@@ -990,7 +990,7 @@ class TestToolCardPilot:
             app = _make_tui_app(
                 tmp_path,
                 client,
-                permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+                permission_policy=PermissionPolicy(mode=PermissionMode.auto),
                 registry=registry,
             )
             async with app.run_test() as pilot:
@@ -1011,5 +1011,73 @@ class TestToolCardPilot:
                 await asyncio.sleep(0.05)
                 await pilot.pause()
                 assert list(app.query(ToolCard)) == []
+
+        asyncio.run(_run())
+
+    def test_consecutive_tool_cards_have_no_blank_gap(self) -> None:
+        msg = Static("assistant note")
+        first = ToolCard(ToolCallStart(turn=1, tool_call_id="c1", name="Read", arguments="{}"))
+        second = ToolCard(ToolCallStart(turn=1, tool_call_id="c2", name="Read", arguments="{}"))
+        separator = Static("another note")
+        third = ToolCard(ToolCallStart(turn=2, tool_call_id="c3", name="Read", arguments="{}"))
+
+        class _HostApp(App[None]):
+            def compose(self) -> ComposeResult:
+                yield msg
+                yield first
+                yield second
+                yield separator
+                yield third
+
+        async def _run() -> None:
+            app = _HostApp()
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                assert not first.has_class("consecutive")
+                assert second.has_class("consecutive")
+                assert not third.has_class("consecutive")
+                assert first.styles.margin.top == 1
+                assert second.styles.margin.top == 0
+                assert third.styles.margin.top == 1
+                assert second.region.y == first.region.bottom
+                assert third.region.y == separator.region.bottom + 1
+
+        asyncio.run(_run())
+
+    def test_tool_card_uses_half_width_border_and_single_line_ellipsis_header(self) -> None:
+        long_cmd = "echo " + "a" * 70
+        card = ToolCard(
+            ToolCallStart(
+                turn=1,
+                tool_call_id="c1",
+                name="Bash",
+                arguments=json.dumps({"command": long_cmd}),
+            )
+        )
+
+        class _HostApp(App[None]):
+            def compose(self) -> ComposeResult:
+                yield card
+
+        async def _run() -> None:
+            app = _HostApp()
+            async with app.run_test(size=(40, 10)) as pilot:
+                await pilot.pause()
+                assert card.styles.border_left[0] == "outer"
+                card.complete(
+                    ToolCallResult(
+                        turn=1,
+                        tool_call_id="c1",
+                        name="Bash",
+                        result="ok",
+                        status="success",
+                    )
+                )
+                await pilot.pause()
+                assert card.styles.border_left[0] == "outer"
+                header = card.query_one(".tool-card-header", Static)
+                assert header.region.height == 1
+                rendered = header.render_line(0).text
+                assert rendered.endswith("…")
 
         asyncio.run(_run())

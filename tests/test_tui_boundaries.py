@@ -74,6 +74,35 @@ class TestTuiBoundaries:
         test_logger.warning("visible after unmount")
         assert "visible after unmount" in capsys.readouterr().err
 
+    def test_on_unmount_awaits_harness_aclose_before_reset(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        order: list[str] = []
+
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            orig_aclose = app._harness.aclose
+            orig_reset = app._harness.reset_turn_state
+
+            async def _spy_aclose() -> None:
+                order.append("aclose")
+                await orig_aclose()
+
+            def _spy_reset() -> None:
+                order.append("reset")
+                orig_reset()
+
+            monkeypatch.setattr(app._harness, "aclose", _spy_aclose)
+            monkeypatch.setattr(app._harness, "reset_turn_state", _spy_reset)
+
+            async with app.run_test() as pilot:
+                await pilot.pause()
+
+        asyncio.run(_run())
+        assert order == ["aclose", "reset"]
+
     def test_tui_package_does_not_import_openai(self) -> None:
         tui_dir = Path(__file__).resolve().parent.parent / "src" / "the_harness" / "tui"
         for py_file in sorted(tui_dir.glob("*.py")):

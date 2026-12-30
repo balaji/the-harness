@@ -300,9 +300,7 @@ class TestMCPRegistryAndPermissions:
             == "deny"
         )  # type: ignore[arg-type]
         assert (
-            PermissionPolicy(mode=PermissionMode.full_auto, rules=rules)
-            .evaluate(danger, {}, ctx)
-            .action
+            PermissionPolicy(mode=PermissionMode.auto, rules=rules).evaluate(danger, {}, ctx).action
             == "deny"
         )  # type: ignore[arg-type]
 

@@ -114,6 +114,8 @@ class _ReasoningTitle(CollapsibleTitle):
 class ReasoningBlock(Collapsible):
     """Collapsible block displaying streamed model reasoning tokens."""
 
+    REASONING_ICON: ClassVar[str] = "💡"
+
     def __init__(
         self,
         *,
@@ -133,12 +135,14 @@ class ReasoningBlock(Collapsible):
             self._body,
             title=initial_title,
             collapsed=True,
+            collapsed_symbol=self.REASONING_ICON,
+            expanded_symbol=self.REASONING_ICON,
             classes="reasoning-block",
         )
         self._title = _ReasoningTitle(
             label=initial_title,
-            collapsed_symbol=self._title.collapsed_symbol,
-            expanded_symbol=self._title.expanded_symbol,
+            collapsed_symbol=self.REASONING_ICON,
+            expanded_symbol=self.REASONING_ICON,
             collapsed=True,
         )
 

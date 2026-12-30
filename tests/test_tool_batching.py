@@ -177,7 +177,7 @@ def _make_loop(
         registry=registry,
         ctx=ToolContext(workspace_root=workspace_root),
         client=_FakeAsyncClient(responses),
-        permission_policy=policy or PermissionPolicy(mode=PermissionMode.full_auto),
+        permission_policy=policy or PermissionPolicy(mode=PermissionMode.auto),
         max_tool_concurrency=max_tool_concurrency,
         doom_loop_threshold=doom_loop_threshold,
     )

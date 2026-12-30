@@ -21,7 +21,7 @@ _MODE_CANDIDATES: dict[PermissionMode, tuple[str, ...]] = {
     PermissionMode.plan: ("plan",),
     PermissionMode.ask: ("ask", "default", "agent", "interactive"),
     PermissionMode.auto_edit: ("accept-edits", "accept_edits", "auto_edit", "auto-edit", "code"),
-    PermissionMode.full_auto: ("auto", "full_auto", "yolo", "default"),
+    PermissionMode.auto: ("auto", "full_auto", "yolo", "default"),
 }
 
 

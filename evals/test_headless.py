@@ -103,7 +103,7 @@ def test_headless_max_turns_exits_3(
             "-p",
             "Read a.txt first, then after seeing its contents create c.txt containing a.txt plus b.txt.",
             "--permission-mode",
-            "full_auto",
+            "auto",
             "--max-turns",
             "1",
             "--output-format",

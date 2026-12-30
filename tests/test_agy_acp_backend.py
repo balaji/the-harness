@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import time
@@ -28,6 +29,7 @@ from the_harness.runtime import (
     TurnUsage,
     preflight_cli_backend_sync,
 )
+from the_harness.runtime.backends.process import StdioJsonProcess
 from the_harness.session import Session, SessionStore
 
 FAKE_AGY = Path(__file__).resolve().parent / "fake_agy_acp.py"
@@ -169,8 +171,8 @@ class TestAgyAcpBackend:
                 done = next(e for e in events if isinstance(e, TurnComplete))
                 assert done.content == "ALLOWED:opt-allow-always"
 
-                # Deny rule overrides even session grant / full_auto
-                policy.mode = PermissionMode.full_auto
+                # Deny rule overrides even session grant / auto
+                policy.mode = PermissionMode.auto
                 events_deny = [
                     e
                     async for e in backend.run(
@@ -198,7 +200,7 @@ class TestAgyAcpBackend:
         cfg = _make_config(tmp_path, rules=rules)
 
         async def _run() -> None:
-            policy = PermissionPolicy(mode=PermissionMode.full_auto, rules=rules)
+            policy = PermissionPolicy(mode=PermissionMode.auto, rules=rules)
             backend = AgyAcpBackend(cfg, workspace_root=tmp_path, permission_policy=policy)
             session = Session(workspace_root=tmp_path)
             try:
@@ -373,3 +375,23 @@ class TestAgyAcpBackend:
             await harness.aclose()
 
         asyncio.run(_run())
+
+    def test_close_sync_does_not_steal_child_from_asyncio_watcher(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        async def _run() -> int | None:
+            proc = await StdioJsonProcess.spawn(
+                (sys.executable, "-c", "import time; time.sleep(60)"),
+                tmp_path,
+                env={},
+            )
+            proc.close_sync()
+            return await asyncio.wait_for(proc._proc.wait(), timeout=2.0)
+
+        with caplog.at_level(logging.WARNING, logger="asyncio"):
+            rc = asyncio.run(_run())
+
+        assert rc is not None
+        assert not any("Unknown child process pid" in r.getMessage() for r in caplog.records)

@@ -93,7 +93,7 @@ def test_tui_manual_compact_preserves_context_and_raw_transcript(
         harness = Harness(
             config=eval_config,
             workspace_root=tmp_path,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
             session_store=store,
         )
         app = HarnessTuiApp(harness, include_user_global=False)

@@ -56,7 +56,7 @@ def test_pre_tool_use_hook_blocks_and_steers_model(tmp_path: Path, eval_config: 
         workspace_root=tmp_path,
         config=cfg,
         registry=build_default_registry(),
-        permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+        permission_policy=PermissionPolicy(mode=PermissionMode.auto),
     )
 
     assert run.error is None, run.summary()
@@ -105,7 +105,7 @@ def test_lifecycle_hooks_record_session_tool_and_turn_events(
         workspace_root=tmp_path,
         config=cfg,
         registry=build_default_registry(),
-        permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+        permission_policy=PermissionPolicy(mode=PermissionMode.auto),
     )
 
     assert run.error is None, run.summary()

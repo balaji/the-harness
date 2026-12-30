@@ -85,7 +85,7 @@ flowchart TD
 
 - `__init__.py` — `th` CLI entrypoint, `argparse` definition (`_build_parser`), logging setup, TTY check, dispatch to headless or TUI.
 - `app.py` — Wires `load_config()`, `PermissionPolicy`, `Harness`, and either `HeadlessEventTracker` (`the_loop`) or `HarnessTuiApp` (`run_tui`).
-- `harness.py` — High-level `Harness` orchestrator owning `AsyncOpenAI` lifecycle, `SessionStore` persistence, LSP and MCP wiring (per-instance `ToolRegistry` isolation), subagent runner, model switching, and reasoning effort.
+- `harness/` — High-level `Harness` orchestrator package (`__init__.py` facade, `execution.py` turn/prompt/compaction runners, `resources.py` lazy LSP/MCP/WebSearch/hook lifecycle and secret redaction, `messages.py` prompt/skill/message assembly, `subagents.py` forked skill runner, and `backends.py` CLI backend lifecycle and model switching).
 - `headless.py` — Headless `-p` prompt resolution (including stdin), output rendering (`text`, `json`, `stream-json`), and deterministic exit codes.
 - `logging.py` — `configure_logging()`, `suppress_stderr_logging()`, `SecretRedactionFilter`, quiet defaults for `the_harness` and third-party HTTP/SDK loggers.
 
@@ -154,7 +154,7 @@ flowchart TD
 ### Add an `AgentEvent`
 1. Define the frozen dataclass and add it to the `AgentEvent` union in `src/the_harness/runtime/events.py`.
 2. Emit it from `src/the_harness/runtime/loop.py` (or `tool_execution.py`).
-3. Handle it in `src/the_harness/tui/event_controller.py`, `src/the_harness/headless.py`, and `_PERSIST_EVENTS` in `src/the_harness/harness.py` if it affects persistence.
+3. Handle it in `src/the_harness/tui/event_controller.py`, `src/the_harness/headless.py`, and `PERSIST_EVENTS` in `src/the_harness/harness/execution.py` if it affects persistence.
 
 ### Add a CLI flag
 1. Add the option to `_build_parser()` in `src/the_harness/__init__.py`.

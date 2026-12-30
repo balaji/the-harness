@@ -84,17 +84,17 @@ class TestHarness:
             patch.object(harness_module, "LSPManager", return_value=SimpleNamespace()) as mgr,
             patch.object(harness_module, "LSPTool", side_effect=[fake_first, fake_second]),
         ):
-            assert first._get_lsp_tool() is fake_first
-            assert first._get_lsp_tool() is fake_first
+            assert first._resources.get_lsp_tool() is fake_first
+            assert first._resources.get_lsp_tool() is fake_first
             assert mgr.call_count == 1
-            assert second._get_lsp_tool() is fake_second
+            assert second._resources.get_lsp_tool() is fake_second
             assert mgr.call_count == 2
 
     def test_lsp_disabled_via_config_returns_none_and_close_resets(self) -> None:
         base = _config()
         disabled = replace(base, lsp=replace(base.lsp, enabled=False))
         harness = Harness(workspace_root=Path.cwd(), config=disabled)
-        assert harness._get_lsp_tool() is None
+        assert harness._resources.get_lsp_tool() is None
 
         closed: list[bool] = []
         fake_lsp = SimpleNamespace(close=lambda: closed.append(True))
@@ -103,11 +103,11 @@ class TestHarness:
             patch.object(harness_module, "LSPManager", return_value=SimpleNamespace()),
             patch.object(harness_module, "LSPTool", return_value=fake_lsp),
         ):
-            assert enabled_harness._get_lsp_tool() is fake_lsp
+            assert enabled_harness._resources.get_lsp_tool() is fake_lsp
         enabled_harness.close()
         assert closed == [True]
-        assert enabled_harness._lsp_tool is None
-        assert not enabled_harness._lsp_initialized
+        assert enabled_harness._resources._lsp_tool is None
+        assert not enabled_harness._resources._lsp_initialized
 
     def test_run_prompt_emits_events_and_calls_on_complete(self, tmp_path: Path) -> None:
         client = SimpleNamespace(

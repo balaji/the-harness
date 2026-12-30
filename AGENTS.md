@@ -8,8 +8,8 @@
 - Keep domain-specific helpers inside their owning package with a descriptive module name (e.g. `loader.py`, `args.py`) rather than generic `util.py` / `helpers.py` files.
 
 ## Code Size & Modularity
-- Target files under 300 lines and functions/methods under 40 lines (excluding comments and blank lines).
-- Use `wc -l <file>` as a quick upper-bound check on modified files; only inspect further if a file exceeds 300 total lines.
+- Target files under 500 lines and functions/methods under 40 lines (excluding comments and blank lines).
+- Use `wc -l <file>` as a quick upper-bound check on modified files; only inspect further if a file exceeds 500 total lines.
 - Decompose newly written or substantially rewritten code that exceeds these limits into smaller, single-responsibility helpers or modules.
 - For pre-existing oversized files/functions touched by a small fix, flag them instead of refactoring unrelated code unless asked.
 

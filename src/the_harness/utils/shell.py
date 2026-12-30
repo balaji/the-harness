@@ -111,6 +111,8 @@ async def terminate_process_group(
                 timeout=KILL_WAIT_SECONDS,
             )
         )
+        if pid is not None:
+            await asyncio.shield(_wait_for_group_exit(proc, pid, KILL_WAIT_SECONDS))
     except TimeoutError, asyncio.CancelledError:
         pass
     finally:
@@ -146,10 +148,8 @@ def terminate_process_groups_sync(
         reap_deadline = time.monotonic() + 0.5
         remaining = list(live)
         while remaining and time.monotonic() < reap_deadline:
-            reaped = _reap_pids_nonblocking(remaining)
-            remaining = [
-                pid for pid in remaining if pid not in reaped and is_process_group_alive(pid)
-            ]
+            _reap_pids_nonblocking(remaining)
+            remaining = [pid for pid in remaining if is_process_group_alive(pid)]
             if remaining:
                 time.sleep(SYNC_KILL_POLL_SECONDS)
 

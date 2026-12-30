@@ -401,16 +401,16 @@ class TestBackgroundTaskManager:
                 f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); "
                 "time.sleep(60)"
             )
-            manager = BackgroundTaskManager(kill_grace_seconds=0.35)
+            manager = BackgroundTaskManager(kill_grace_seconds=0.5)
             info_pid: int | None = None
             try:
                 info = await manager.start(
-                    f"{sys.executable} -c {child_code!r}", tmp_path, timeout_seconds=0.2
+                    f"{sys.executable} -c {child_code!r}", tmp_path, timeout_seconds=0.4
                 )
                 info_pid = info.pid
                 assert info_pid is not None
                 await _wait_until(pid_file.exists)
-                await asyncio.sleep(0.3)
+                await _wait_until(lambda: manager._tasks[info.task_id].stopping)
                 await manager.aclose()
                 assert not _group_alive(info_pid)
                 assert manager.list_tasks()[0].status == "timed_out"

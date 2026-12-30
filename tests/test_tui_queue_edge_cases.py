@@ -191,7 +191,7 @@ class TestTuiQueueEdgeCases:
                 config=_text_only_config(),
                 workspace_root=tmp_path,
                 registry=ToolRegistry([tool]),
-                permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+                permission_policy=PermissionPolicy(mode=PermissionMode.auto),
                 client=client,
             )
             app = HarnessTuiApp(

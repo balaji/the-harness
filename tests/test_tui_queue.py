@@ -154,7 +154,7 @@ class TestAgentLoopSteering:
             ToolRegistry([tool]),
             ToolContext(),
             client=client,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
             steering_callback=_steer,
         )
 
@@ -201,7 +201,7 @@ class TestTuiQueueAndSteeringPilot:
                 config=make_config(),
                 workspace_root=tmp_path,
                 registry=ToolRegistry([tool]),
-                permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+                permission_policy=PermissionPolicy(mode=PermissionMode.auto),
                 client=client,
                 session_store=store,
             )
@@ -500,7 +500,7 @@ class TestTuiQueueAndSteeringPilot:
                 tmp_path,
                 client,
                 registry=ToolRegistry([writer]),
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
             )
             async with app.run_test() as pilot:
                 await pilot.pause()

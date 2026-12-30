@@ -33,17 +33,17 @@ class PermissionMode(StrEnum):
     plan = "plan"
     ask = "ask"
     auto_edit = "auto_edit"
-    full_auto = "full_auto"
+    auto = "auto"
 
 
-DEFAULT_PERMISSION_MODE: PermissionMode = PermissionMode.auto_edit
+DEFAULT_PERMISSION_MODE: PermissionMode = PermissionMode.auto
 
 
 PERMISSION_MODE_CYCLE: tuple[PermissionMode, ...] = (
     PermissionMode.plan,
     PermissionMode.ask,
     PermissionMode.auto_edit,
-    PermissionMode.full_auto,
+    PermissionMode.auto,
 )
 
 
@@ -247,8 +247,8 @@ class PermissionPolicy:
         effective_external: bool,
         is_spill_exempt: bool,
     ) -> str | None:
-        if self._mode is PermissionMode.full_auto:
-            return "Allowed by full_auto mode"
+        if self._mode is PermissionMode.auto:
+            return "Allowed by auto mode"
         if tool.risk_tier == "read_only" and not effective_external:
             return (
                 "Allowed session Bash spill file read"

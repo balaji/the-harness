@@ -288,7 +288,7 @@ class TestSessionDiffPilot:
             app = make_app(
                 repo,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=registry,
             )
             async with app.run_test() as pilot:

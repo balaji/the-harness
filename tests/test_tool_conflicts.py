@@ -155,7 +155,7 @@ def _make_exec_ctx(workspace_root: Path, registry: ToolRegistry) -> ToolExecutio
     return ToolExecutionContext(
         registry=registry,
         ctx=ToolContext(workspace_root=workspace_root),
-        policy=PermissionPolicy(mode=PermissionMode.full_auto),
+        policy=PermissionPolicy(mode=PermissionMode.auto),
         session=Session(workspace_root=workspace_root),
     )
 
@@ -173,7 +173,7 @@ def _make_loop(
         registry=registry,
         ctx=ToolContext(workspace_root=workspace_root),
         client=_FakeAsyncClient(responses),
-        permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+        permission_policy=PermissionPolicy(mode=PermissionMode.auto),
         checkpoint_store=checkpoint_store,
     )
     return loop, session

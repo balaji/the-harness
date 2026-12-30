@@ -225,7 +225,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="1", name="Echo", arguments="{}"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is False
         assert ev[-1].status == "success"
@@ -235,7 +235,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="2", name="custom", arguments="", type="custom"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "error"
@@ -245,7 +245,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="3", name="Missing", arguments="{}"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "error"
@@ -254,7 +254,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="4", name="Echo", arguments="{bad"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "error"
@@ -298,7 +298,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="8", name="Fail", arguments="{}"),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "error"
@@ -308,7 +308,7 @@ class TestToolCallStatusClassification:
             ToolCallRecord(id="9", name="Bash", arguments=json.dumps({"command": "exit 7"})),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is False
         assert ev[-1].status == "error"
@@ -319,7 +319,7 @@ class TestToolCallStatusClassification:
             ),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is False
         assert ev[-1].status == "error"
@@ -331,7 +331,7 @@ class TestToolCallStatusClassification:
             ),
             workspace_root=tmp_path,
             registry=registry,
-            policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         assert ev[-1].is_error is True
         assert ev[-1].status == "timeout"
@@ -342,7 +342,7 @@ class TestToolCallStatusClassification:
                 ToolCallRecord(id=f"to-{tool_name}", name=tool_name, arguments="{}"),
                 workspace_root=tmp_path,
                 registry=registry,
-                policy=PermissionPolicy(mode=PermissionMode.full_auto),
+                policy=PermissionPolicy(mode=PermissionMode.auto),
             )
             assert ev[-1].is_error is True
             assert ev[-1].status == "timeout"
@@ -990,7 +990,7 @@ class TestToolCardPilot:
             app = _make_tui_app(
                 tmp_path,
                 client,
-                permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+                permission_policy=PermissionPolicy(mode=PermissionMode.auto),
                 registry=registry,
             )
             async with app.run_test() as pilot:

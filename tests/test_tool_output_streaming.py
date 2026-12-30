@@ -169,7 +169,7 @@ class TestHarnessToolOutputStreaming:
             config=make_config(),
             workspace_root=tmp_path,
             registry=registry,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
             client=client,
         )
         session = harness.create_session(include_user_global=False)
@@ -216,7 +216,7 @@ class TestTuiLiveToolCardOutput:
             app = make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=registry,
             )
             async with app.run_test() as pilot:
@@ -270,7 +270,7 @@ class TestTuiLiveToolCardOutput:
             app = make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=registry,
             )
             async with app.run_test() as pilot:

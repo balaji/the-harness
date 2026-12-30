@@ -20,7 +20,7 @@ cat diff.txt | th -p "Review these changes" [options]
 | `--provider` | Config/env | Override the active provider profile name. |
 | `--model` | Config/env | Override the active model identifier. |
 | `--base-url` | Config/env | Override the OpenAI-compatible API base URL. |
-| `--permission-mode` | `auto_edit` | Permission mode controlling tool approvals (`plan`, `ask`, `auto_edit`, `full_auto`). |
+| `--permission-mode` | `auto` | Permission mode controlling tool approvals (`plan`, `ask`, `auto_edit`, `auto`). |
 | `--output-format` | `text` | Headless output format: `text`, `json`, or `stream-json`. |
 | `--max-turns` | `100` | Maximum number of agent turns before stopping (headless) or prompting to continue (TUI). |
 | `--max-budget-usd` | `None` | Maximum estimated USD spend in headless mode (warned and skipped for unpriced models). |
@@ -62,7 +62,7 @@ While a turn is active, submitting a normal prompt (including `@file` mentions a
 | `Up` / `Down` | Navigate persistent prompt history at the first / last line (or move cursor inside multi-line drafts). |
 | `Alt+F` / `Alt+B` | Move cursor forward / backward by word. |
 | `PageUp` / `PageDown` | Scroll the transcript when the composer is not scrollable. |
-| `Shift+Tab` | Cycle permission mode (`plan` → `ask` → `auto_edit` → `full_auto`). |
+| `Shift+Tab` | Cycle permission mode (`plan` → `ask` → `auto_edit` → `auto`). |
 | `Ctrl+T` | Cycle reasoning effort (`off` → `low` → `medium` → `high`). |
 | `Esc` | Dismiss active overlays/autocomplete, clear queued prompts, cancel the active turn, or clear staged attachments when idle. |
 | `Ctrl+C` | Interrupt the active turn (and clear queued prompts); press twice within 1.5s while idle to exit. |
@@ -150,7 +150,7 @@ Subscription-plan users can run the already-authenticated local Antigravity CLI 
   - `args`: Optional list of extra CLI arguments appended to the backend command.
   - `inherit_api_key_env`: Boolean (default `false`). By default, conflicting metered API-key env vars are stripped before spawning (`GEMINI_API_KEY`, `GOOGLE_API_KEY` for `agy_acp`) so shell exports never silently flip subscription traffic onto metered billing. Set `inherit_api_key_env = true` to keep them.
 - **Preflight checks:** Verifies binary availability and auth status (`agy login --status`) before starting a session, failing with actionable hints (`agy login`).
-- **Permission bridging & trust boundary:** Maps `plan`, `ask`, `auto_edit`, and `full_auto` onto CLI modes and routes host-consulted approval callbacks (`session/request_permission`) through `PermissionPolicy` and inline `ApprovalPrompt` (failing closed with exit code `5` in headless mode when no approval handler is attached; declarative deny rules and sensitive-file checks still apply, and one-time approvals never escalate to `allow_always`). *Trust boundary:* tools the underlying CLI auto-allows internally without consulting the host cannot be intercepted by `the-harness`.
+- **Permission bridging & trust boundary:** Maps `plan`, `ask`, `auto_edit`, and `auto` onto CLI modes and routes host-consulted approval callbacks (`session/request_permission`) through `PermissionPolicy` and inline `ApprovalPrompt` (failing closed with exit code `5` in headless mode when no approval handler is attached; declarative deny rules and sensitive-file checks still apply, and one-time approvals never escalate to `allow_always`). *Trust boundary:* tools the underlying CLI auto-allows internally without consulting the host cannot be intercepted by `the-harness`.
 - **Lifecycle, resume & switching:** Keeps one persistent `start_new_session=True` subprocess per TUI session with cooperative cancel (`session/cancel`) and bounded process-group `SIGTERM`/`SIGKILL` teardown. Native CLI `session_id`/`conversation_id` persists inside `Session` metadata (`th -c`, `th -r`, `/resume` reconnect natively via `session/load`). Switching between API-key and CLI-agent backends (or between different CLI backends) mid-conversation is blocked until you run `/clear` or `/fork`, and resuming an incompatible or unconfigured session is rejected with an actionable error.
 - **Telemetry & capability boundaries:** The status bar displays `plan:subscription` (or `plan:api-key` when `inherit_api_key_env = true`) instead of USD cost, `/cost` shows CLI-reported token counts and billing mode, and `--max-budget-usd` emits a warning and skips enforcement. Context compaction (`/compact`), stale-read snapshots, passive LSP diagnostics, and per-turn `/undo` checkpoints are delegated or N/A (use `/diff` or `git` to review changes).
 
@@ -229,7 +229,7 @@ headers_env = { "X-Team" = "DOCS_TEAM_ID" }
 - `stdio` servers receive only safe OS baseline environment variables plus explicitly declared `env_vars` (unrelated LLM API keys are not inherited).
 - `HARNESS_MCP_ENABLED` accepts `true`/`false`/`1`/`0`/`yes`/`no` and overrides TOML.
 - Startup failures, missing binaries, disconnects, and request timeouts degrade gracefully per server without crashing the harness; `Harness.close()` / `Harness.aclose()` unregisters dynamic tools and terminates subprocesses / sends HTTP `DELETE` session cleanup.
-- MCP tools default to `risk_tier = "execute"` and external-access classification under `PermissionPolicy`: denied in `plan` mode, prompt for approval in `ask`/`auto_edit` (fail-closed exit code `5` in headless mode without a handler), and auto-allowed in `full_auto` unless blocked by `deny_tools`. Session grants scope per tool (`mcp__<server>__<tool>`).
+- MCP tools default to `risk_tier = "execute"` and external-access classification under `PermissionPolicy`: denied in `plan` mode, prompt for approval in `ask`/`auto_edit` (fail-closed exit code `5` in headless mode without a handler), and auto-allowed in `auto` unless blocked by `deny_tools`. Session grants scope per tool (`mcp__<server>__<tool>`).
 
 ### Web Search Configuration
 
@@ -326,8 +326,8 @@ deny_tools = ["mcp__docs__delete_*"]
 - Rules are merged **additively** across user and project configs (project rules augment global rules).
 - `allow_commands`/`deny_commands` are tokenized command prefixes: a rule matches when the (shell-parsed) command tokens start with the rule's tokens. Allow matching requires a single unchained command (no `&&`, `;`, `|`, subshells, etc.), while deny matching also applies to each chained segment, so `git status && rm -rf /` is denied when `rm -rf` is denied but never allowed by `git status`.
 - `allow_paths`/`deny_paths` use glob matching (`**`, workspace-relative paths like `src/**`, `~/` home paths, and absolute paths). `deny_paths` applies to path-accepting tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `LSP`) and the `Bash` `cwd`; `allow_paths` applies only to path-accepting tools (use `allow_commands` for `Bash`).
-- `allow_tools`/`deny_tools` use case-sensitive glob matching (`fnmatchcase`) against tool names (e.g., `mcp__<server>__*`). `deny_tools` wins across all permission modes (including `full_auto`) and overrides `allow_tools`; `allow_tools` never weakens `plan` mode or sensitive-path guardrails.
-- **Deny always wins**: any matching deny rule hard-denies the call across all permission modes (including `full_auto`) with `stop_reason` `permission_denied` (exit code 5), overriding allow rules. Existing sensitive-path and `plan` guardrails are never weakened by allow rules; a matching allow rule auto-approves the call without an `ApprovalRequired` prompt (unless deny or guardrails apply).
+- `allow_tools`/`deny_tools` use case-sensitive glob matching (`fnmatchcase`) against tool names (e.g., `mcp__<server>__*`). `deny_tools` wins across all permission modes (including `auto`) and overrides `allow_tools`; `allow_tools` never weakens `plan` mode or sensitive-path guardrails.
+- **Deny always wins**: any matching deny rule hard-denies the call across all permission modes (including `auto`) with `stop_reason` `permission_denied` (exit code 5), overriding allow rules. Existing sensitive-path and `plan` guardrails are never weakened by allow rules; a matching allow rule auto-approves the call without an `ApprovalRequired` prompt (unless deny or guardrails apply).
 - Unknown keys in `[permissions]`, invalid rule types, malformed command quotes, or empty patterns raise `ConfigError` at load time.
 
 ## Permission Modes, Reasoning & Safety
@@ -338,15 +338,15 @@ deny_tools = ["mcp__docs__delete_*"]
 | :--- | :--- |
 | `plan` | Read-only workspace calls allowed; mutating, executing, external, and sensitive-file calls denied. |
 | `ask` | Workspace read-only calls allowed; write, execute, external, and sensitive-file calls prompt inline. |
-| `auto_edit` | Default. Workspace read-only and write calls allowed; execute, external, and sensitive-file calls prompt inline. |
-| `full_auto` | Auto-allows non-sensitive tool calls; sensitive files still require explicit per-call approval. |
+| `auto_edit` | Workspace read-only and write calls allowed; execute, external, and sensitive-file calls prompt inline. |
+| `auto` | Default. Auto-allows non-sensitive tool calls; sensitive files still require explicit per-call approval. |
 
 Inline approval prompts offer **Allow once**, **Allow for session**, and **Deny** (with optional feedback returned to the model). Headless mode fails closed whenever approval is required and exits with code `5`.
 
 ### Workspace Boundary & Secret Guardrails
 
 - External paths outside `workspace_root` prompt for approval (except session `Bash` spill logs allow-listed for `Read`).
-- External network tools (`WebFetch`, `WebSearch`) are classified as external access by `PermissionPolicy`: denied in `plan` mode, prompt for approval in `ask`/`auto_edit` (fail-closed exit code `5` in headless mode without a handler), and auto-allowed in `full_auto`. Session grants for `WebFetch` are scoped per host (`WebFetch:host:<hostname>`, never granted for malformed/non-HTTP URLs); `WebFetch` also enforces scheme validation, embedded-credential rejection, DNS-pinned SSRF/private-network blocking across redirects, and cross-origin auth-header stripping.
+- External network tools (`WebFetch`, `WebSearch`) are classified as external access by `PermissionPolicy`: denied in `plan` mode, prompt for approval in `ask`/`auto_edit` (fail-closed exit code `5` in headless mode without a handler), and auto-allowed in `auto`. Session grants for `WebFetch` are scoped per host (`WebFetch:host:<hostname>`, never granted for malformed/non-HTTP URLs); `WebFetch` also enforces scheme validation, embedded-credential rejection, DNS-pinned SSRF/private-network blocking across redirects, and cross-origin auth-header stripping.
 - Sensitive paths (`.env`, `.env.*` except `.env.example`/`.env.sample`/`.env.template`, `*.pem`, `*.key`, and `~/.ssh/*`) require explicit per-call approval, never receive session grants, and redact approval previews.
 - `SecretRedactionFilter` scrubs API keys, `Bearer` tokens, and common secret patterns from logs and normalized API errors.
 

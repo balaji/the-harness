@@ -205,7 +205,7 @@ transport = "agy_acp"
 
     def test_normalize_delegated_tool_human_acp_titles_and_locations(self, tmp_path: Path) -> None:
         rules = PermissionRules(deny_commands=("rm -rf",), deny_paths=("secrets/**",))
-        policy = PermissionPolicy(mode=PermissionMode.full_auto, rules=rules)
+        policy = PermissionPolicy(mode=PermissionMode.auto, rules=rules)
         ctx = ToolContext(workspace_root=tmp_path)
 
         # Human ACP title + kind="execute" must enforce deny_commands

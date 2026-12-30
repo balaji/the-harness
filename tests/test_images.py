@@ -553,7 +553,7 @@ class TestAgentLoopVisionIntegration:
             registry=build_default_registry(),
             ctx=ToolContext(workspace_root=tmp_path),
             client=client,
-            permission_policy=PermissionPolicy(mode=PermissionMode.full_auto),
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto),
         )
         session = Session(workspace_root=tmp_path)
         session.add_user_message("What color is swatch.png?")

@@ -128,7 +128,7 @@ class TestDecisionMatrix:
     @pytest.mark.parametrize(
         ("mode", "tool_name", "risk_tier", "args_fn", "expected"),
         [
-            # Workspace read_only tools allowed in plan, ask, auto_edit, full_auto
+            # Workspace read_only tools allowed in plan, ask, auto_edit, auto
             (
                 PermissionMode.plan,
                 "Read",
@@ -151,7 +151,7 @@ class TestDecisionMatrix:
                 "allow",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "Read",
                 "read_only",
                 lambda ws, ext: {"file_path": "a.txt"},
@@ -190,7 +190,7 @@ class TestDecisionMatrix:
                 "ask",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "Read",
                 "read_only",
                 lambda ws, ext: {"file_path": str(ext / "o.txt")},
@@ -216,7 +216,7 @@ class TestDecisionMatrix:
                 "allow",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "Write",
                 "write",
                 lambda ws, ext: {"file_path": "a.txt"},
@@ -232,7 +232,7 @@ class TestDecisionMatrix:
                 "allow",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "Edit",
                 "write",
                 lambda ws, ext: {"file_path": "a.txt"},
@@ -261,7 +261,7 @@ class TestDecisionMatrix:
                 "ask",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "Write",
                 "write",
                 lambda ws, ext: {"file_path": str(ext / "o.txt")},
@@ -284,7 +284,7 @@ class TestDecisionMatrix:
                 "ask",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "Bash",
                 "execute",
                 lambda ws, ext: {"command": "echo hi"},
@@ -312,7 +312,7 @@ class TestDecisionMatrix:
                 "ask",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "Bash",
                 "execute",
                 lambda ws, ext: {"command": "ls", "cwd": str(ext)},
@@ -341,7 +341,7 @@ class TestDecisionMatrix:
                 "ask",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "WebFetch",
                 "read_only",
                 lambda ws, ext: {"url": "https://example.com"},
@@ -369,7 +369,7 @@ class TestDecisionMatrix:
                 "ask",
             ),
             (
-                PermissionMode.full_auto,
+                PermissionMode.auto,
                 "WebSearch",
                 "read_only",
                 lambda ws, ext: {"query": "python"},
@@ -400,17 +400,13 @@ class TestDecisionMatrix:
 
 
 class TestAgentLoopPermissions:
-    def test_defaults_to_auto_edit_mode_allows_write_and_fails_closed_on_execute(
-        self, tmp_path: Path
-    ) -> None:
-        assert PermissionPolicy().mode is PermissionMode.auto_edit
+    def test_defaults_to_auto_mode_allows_write_and_execute(self, tmp_path: Path) -> None:
+        assert PermissionPolicy().mode is PermissionMode.auto
         assert (
             harness_module.Harness(config=_config(), workspace_root=tmp_path).permission_policy.mode
-            is PermissionMode.auto_edit
+            is PermissionMode.auto
         )
-        assert (
-            app._resolve_permission_policy(SimpleNamespace(), None).mode is PermissionMode.auto_edit
-        )
+        assert app._resolve_permission_policy(SimpleNamespace(), None).mode is PermissionMode.auto
 
         writer = _RecordingTool("Write", "write")
         write_client = _FakeAsyncClient(
@@ -422,7 +418,7 @@ class TestAgentLoopPermissions:
             ToolContext(workspace_root=tmp_path),
             client=write_client,
         )
-        assert write_loop.permission_policy.mode is PermissionMode.auto_edit
+        assert write_loop.permission_policy.mode is PermissionMode.auto
 
         async def _collect(loop: AgentLoop) -> list[AgentEvent]:
             return [event async for event in loop.run(Session(workspace_root=tmp_path), "go")]
@@ -433,7 +429,7 @@ class TestAgentLoopPermissions:
 
         bash = _RecordingTool("Bash", "execute")
         exec_client = _FakeAsyncClient(
-            [_tool_stream("c2", "Bash", {"command": "echo hi"}), _text_stream("blocked")]
+            [_tool_stream("c2", "Bash", {"command": "echo hi"}), _text_stream("done")]
         )
         exec_loop = AgentLoop(
             _config(),
@@ -441,7 +437,27 @@ class TestAgentLoopPermissions:
             ToolContext(workspace_root=tmp_path),
             client=exec_client,
         )
-        assert exec_loop.permission_policy.mode is PermissionMode.auto_edit
+        assert exec_loop.permission_policy.mode is PermissionMode.auto
+
+        exec_events = asyncio.run(_collect(exec_loop))
+        assert len(bash.calls) == 1
+        assert not any(isinstance(e, ApprovalRequired) for e in exec_events)
+
+    def test_auto_edit_mode_allows_write_and_fails_closed_on_execute(self, tmp_path: Path) -> None:
+        bash = _RecordingTool("Bash", "execute")
+        exec_client = _FakeAsyncClient(
+            [_tool_stream("c2", "Bash", {"command": "echo hi"}), _text_stream("blocked")]
+        )
+        exec_loop = AgentLoop(
+            _config(),
+            ToolRegistry([bash]),
+            ToolContext(workspace_root=tmp_path),
+            client=exec_client,
+            permission_policy=PermissionPolicy(mode=PermissionMode.auto_edit),
+        )
+
+        async def _collect(loop: AgentLoop) -> list[AgentEvent]:
+            return [event async for event in loop.run(Session(workspace_root=tmp_path), "go")]
 
         exec_events = asyncio.run(_collect(exec_loop))
         assert bash.calls == []
@@ -611,7 +627,7 @@ class TestBoundariesAndSensitiveGuardrails:
             assert plan_eval.is_sensitive is True, target
             assert plan_eval.allow_session_allowed is False, target
 
-            for mode in (PermissionMode.ask, PermissionMode.auto_edit, PermissionMode.full_auto):
+            for mode in (PermissionMode.ask, PermissionMode.auto_edit, PermissionMode.auto):
                 ev = PermissionPolicy(mode=mode).evaluate(read_tool, {"file_path": target}, ctx)
                 assert ev.action == "ask", (mode, target)
                 assert ev.is_sensitive is True, (mode, target)
@@ -639,7 +655,7 @@ class TestBoundariesAndSensitiveGuardrails:
                 _text_stream("done"),
             ]
         )
-        policy = PermissionPolicy(mode=PermissionMode.full_auto, approval_callback=_always_session)
+        policy = PermissionPolicy(mode=PermissionMode.auto, approval_callback=_always_session)
         events, _ = _run_loop(
             client, ToolRegistry([ReadTool()]), ToolContext(workspace_root=tmp_path), policy
         )
@@ -834,9 +850,9 @@ class TestSubagentInheritanceAndCLI:
     def test_cli_permission_mode_parser_and_wiring(self, mock_api_key: None) -> None:
         parser = _build_parser()
         default_args = parser.parse_args(["-p", "hello"])
-        assert default_args.permission_mode == "auto_edit"
+        assert default_args.permission_mode == "auto"
 
-        for mode in ("plan", "ask", "auto_edit", "full_auto"):
+        for mode in ("plan", "ask", "auto_edit", "auto"):
             parsed = parser.parse_args(["-p", "hello", "--permission-mode", mode])
             assert parsed.permission_mode == mode
 
@@ -879,7 +895,7 @@ class TestDeclarativeRules:
         write_tool = _RecordingTool("Write", "write")
         bash = _RecordingTool("Bash", "execute")
 
-        sensitive_policy = self._policy(PermissionMode.full_auto, allow_paths=("**/.env*",))
+        sensitive_policy = self._policy(PermissionMode.auto, allow_paths=("**/.env*",))
         assert sensitive_policy.evaluate(read_tool, {"file_path": ".env"}, ctx).action == "ask"
 
         plan_policy = self._policy(
@@ -892,7 +908,7 @@ class TestDeclarativeRules:
 
     def test_deny_command_overrides_allow_and_all_modes(self, tmp_path: Path) -> None:
         policy = self._policy(
-            PermissionMode.full_auto,
+            PermissionMode.auto,
             allow_commands=("git",),
             deny_commands=("git push",),
         )
@@ -938,7 +954,7 @@ class TestDeclarativeRules:
     )
     def test_deny_commands_handle_shell_bypass_attempts(self, tmp_path: Path, command: str) -> None:
         policy = self._policy(
-            PermissionMode.full_auto,
+            PermissionMode.auto,
             deny_commands=("git commit", "rm -rf"),
         )
         bash = _RecordingTool("Bash", "execute")
@@ -948,7 +964,7 @@ class TestDeclarativeRules:
         assert ev.action == "deny", command
 
     def test_single_quoted_substitution_not_falsely_denied(self, tmp_path: Path) -> None:
-        policy = self._policy(PermissionMode.full_auto, deny_commands=("rm -rf",))
+        policy = self._policy(PermissionMode.auto, deny_commands=("rm -rf",))
         bash = _RecordingTool("Bash", "execute")
         ctx = ToolContext(workspace_root=tmp_path)
 
@@ -980,7 +996,7 @@ class TestDeclarativeRules:
         bash = _RecordingTool("Bash", "execute")
         ctx = ToolContext(workspace_root=ws)
 
-        deny_policy = self._policy(PermissionMode.full_auto, deny_paths=("**/secrets/**",))
+        deny_policy = self._policy(PermissionMode.auto, deny_paths=("**/secrets/**",))
         ev = deny_policy.evaluate(bash, {"command": "ls", "cwd": str(ws / "secrets")}, ctx)
         assert ev.action == "deny"
 
@@ -1027,7 +1043,7 @@ class TestDeclarativeRules:
         monkeypatch.setenv("HOME", str(fake_home))
         ws = tmp_path / "ws"
         ws.mkdir()
-        policy = self._policy(PermissionMode.full_auto, deny_paths=("~/keys/**",))
+        policy = self._policy(PermissionMode.auto, deny_paths=("~/keys/**",))
         read_tool = _RecordingTool("Read", "read_only")
         ctx = ToolContext(workspace_root=ws)
 
@@ -1036,7 +1052,7 @@ class TestDeclarativeRules:
 
     def test_deny_rule_preserves_is_sensitive_flag(self, tmp_path: Path) -> None:
         (tmp_path / ".env").write_text("SECRET=1", encoding="utf-8")
-        policy = self._policy(PermissionMode.full_auto, deny_paths=("**/.env*",))
+        policy = self._policy(PermissionMode.auto, deny_paths=("**/.env*",))
         read_tool = _RecordingTool("Read", "read_only")
         ctx = ToolContext(workspace_root=tmp_path)
 
@@ -1049,7 +1065,7 @@ class TestDeclarativeRules:
         ws = tmp_path / "ws"
         ws.mkdir()
         policy = self._policy(
-            PermissionMode.full_auto,
+            PermissionMode.auto,
             allow_paths=("**/*",),
             deny_paths=("**/secret*",),
         )
@@ -1080,7 +1096,7 @@ class TestDeclarativeRules:
     def test_headless_tracker_reports_permission_denied_on_deny_rule(self, tmp_path: Path) -> None:
         bash = _RecordingTool("Bash", "execute")
         registry = ToolRegistry([bash])
-        policy = self._policy(PermissionMode.full_auto, deny_commands=("git push",))
+        policy = self._policy(PermissionMode.auto, deny_commands=("git push",))
         client = _FakeAsyncClient(
             [
                 _tool_stream("c1", "Bash", {"command": "git push --force"}),

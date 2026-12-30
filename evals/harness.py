@@ -223,7 +223,7 @@ async def _run_eval_async(
     active_policy = (
         permission_policy
         if permission_policy is not None
-        else PermissionPolicy(mode=PermissionMode.full_auto)
+        else PermissionPolicy(mode=PermissionMode.auto)
     )
     allowed_read_paths: set[Path] = set()
     subagent_runs: list[SubagentTrace] = []
@@ -413,7 +413,7 @@ def _make_subagent_runner(
     shared_policy = (
         permission_policy
         if permission_policy is not None
-        else PermissionPolicy(mode=PermissionMode.full_auto)
+        else PermissionPolicy(mode=PermissionMode.auto)
     )
     shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
 

@@ -95,8 +95,7 @@ Screen {
     color: $text-muted;
 }
 
-#status-bar.mode-full-auto {
-    background: transparent;
+#status-bar .status-bar--mode-auto {
     color: $error;
     text-style: bold;
 }
@@ -216,7 +215,7 @@ ToolCard {
 }
 ToolCard:focus .tool-card-header {
     color: $primary;
-    text-style: bold underline;
+    text-style: underline;
 }
 ToolCard.status-running { border-left: thick $accent; }
 ToolCard.status-awaiting-approval { border-left: thick $warning; }
@@ -224,7 +223,7 @@ ToolCard.status-success { border-left: thick $success; }
 ToolCard.status-error { border-left: thick $error; }
 ToolCard.status-timeout { border-left: thick $warning; }
 ToolCard.status-denied { border-left: thick $warning; }
-.tool-card-header { height: auto; text-style: bold; }
+.tool-card-header { height: auto; }
 ToolCard.expandable .tool-card-header:hover { color: $primary; }
 .tool-card-body { height: auto; padding: 0 0 0 2; color: $text-muted; }
 .tool-card-toggle { height: auto; padding: 0 0 0 2; color: $text-disabled; }

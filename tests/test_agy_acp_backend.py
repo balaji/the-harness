@@ -169,8 +169,8 @@ class TestAgyAcpBackend:
                 done = next(e for e in events if isinstance(e, TurnComplete))
                 assert done.content == "ALLOWED:opt-allow-always"
 
-                # Deny rule overrides even session grant / full_auto
-                policy.mode = PermissionMode.full_auto
+                # Deny rule overrides even session grant / auto
+                policy.mode = PermissionMode.auto
                 events_deny = [
                     e
                     async for e in backend.run(
@@ -198,7 +198,7 @@ class TestAgyAcpBackend:
         cfg = _make_config(tmp_path, rules=rules)
 
         async def _run() -> None:
-            policy = PermissionPolicy(mode=PermissionMode.full_auto, rules=rules)
+            policy = PermissionPolicy(mode=PermissionMode.auto, rules=rules)
             backend = AgyAcpBackend(cfg, workspace_root=tmp_path, permission_policy=policy)
             session = Session(workspace_root=tmp_path)
             try:

@@ -301,7 +301,7 @@ class TestFallbackUsageAccounting:
             output_format="json",
             max_turns=None,
             max_budget_usd=None,
-            permission_mode="full_auto",
+            permission_mode="auto",
             verbose=False,
             debug=False,
             log_file=None,

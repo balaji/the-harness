@@ -23,7 +23,7 @@ class TestCliDispatch:
         assert tui_args.provider is None
         assert tui_args.model is None
         assert tui_args.base_url is None
-        assert tui_args.permission_mode == "auto_edit"
+        assert tui_args.permission_mode == "auto"
         assert tui_args.verbose is False
         assert tui_args.debug is False
         assert tui_args.log_file is None
@@ -135,7 +135,7 @@ class TestCliDispatch:
                     "--base-url",
                     "https://example.test/v1",
                     "--permission-mode",
-                    "full_auto",
+                    "auto",
                 ]
             )
 
@@ -146,7 +146,7 @@ class TestCliDispatch:
         assert args.provider == "openrouter"
         assert args.model == "anthropic/claude-haiku-4.5"
         assert args.base_url == "https://example.test/v1"
-        assert args.permission_mode == "full_auto"
+        assert args.permission_mode == "auto"
 
     @pytest.mark.parametrize(
         ("stdin_tty", "stdout_tty"),

@@ -361,7 +361,7 @@ class TestHeadlessExitCodes:
                 "-p",
                 "loop",
                 "--permission-mode",
-                "full_auto",
+                "auto",
                 "--max-turns",
                 "1",
                 "--output-format",

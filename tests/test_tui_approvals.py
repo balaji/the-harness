@@ -252,8 +252,8 @@ class TestPermissionModeCycle:
     def test_next_permission_mode_wraps_all_four(self) -> None:
         assert next_permission_mode(PermissionMode.plan) is PermissionMode.ask
         assert next_permission_mode(PermissionMode.ask) is PermissionMode.auto_edit
-        assert next_permission_mode(PermissionMode.auto_edit) is PermissionMode.full_auto
-        assert next_permission_mode(PermissionMode.full_auto) is PermissionMode.plan
+        assert next_permission_mode(PermissionMode.auto_edit) is PermissionMode.auto
+        assert next_permission_mode(PermissionMode.auto) is PermissionMode.plan
 
     def test_approval_callback_setter(self) -> None:
         policy = PermissionPolicy(mode=PermissionMode.ask)
@@ -330,7 +330,7 @@ class TestTuiApprovalsPilot:
                 assert app._harness.permission_policy.mode is PermissionMode.auto_edit
                 await pilot.press("shift+tab")
                 await pilot.pause()
-                assert app._harness.permission_policy.mode is PermissionMode.full_auto
+                assert app._harness.permission_policy.mode is PermissionMode.auto
                 await pilot.press("shift+tab")
                 await pilot.pause()
                 assert app._harness.permission_policy.mode is PermissionMode.plan
@@ -414,7 +414,7 @@ class TestTuiApprovalsPilot:
             app = _make_app(
                 tmp_path,
                 client,
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
                 registry=ToolRegistry([reader]),
             )
             async with app.run_test() as pilot:
@@ -435,7 +435,7 @@ class TestTuiApprovalsPilot:
                 # Shift+Tab while an approval prompt is active must not crash or change mode.
                 await pilot.press("shift+tab")
                 await pilot.pause()
-                assert app._harness.permission_policy.mode is PermissionMode.full_auto
+                assert app._harness.permission_policy.mode is PermissionMode.auto
 
                 # Sensitive prompt skips hidden session option on down arrow.
                 prompt = app.query_one(ApprovalPrompt)
@@ -450,25 +450,25 @@ class TestTuiApprovalsPilot:
 
         asyncio.run(_run())
 
-    def test_shift_tab_cycles_from_full_auto_with_prompt_focused(self, tmp_path: Path) -> None:
+    def test_shift_tab_cycles_from_auto_with_prompt_focused(self, tmp_path: Path) -> None:
         async def _run() -> None:
             app = _make_app(
                 tmp_path,
                 _FakeStreamClient([]),
-                permission_mode=PermissionMode.full_auto,
+                permission_mode=PermissionMode.auto,
             )
             async with app.run_test() as pilot:
                 await pilot.pause()
                 prompt_input = app.query_one("#prompt-input", PromptInput)
                 prompt_input.focus()
                 status_bar = app.query_one("#status-bar", StatusBar)
-                assert status_bar.has_class("mode-full-auto")
+                assert status_bar.has_class("mode-auto")
 
                 expected = [
                     PermissionMode.plan,
                     PermissionMode.ask,
                     PermissionMode.auto_edit,
-                    PermissionMode.full_auto,
+                    PermissionMode.auto,
                 ]
                 for mode in expected:
                     await pilot.press("shift+tab")
@@ -476,9 +476,7 @@ class TestTuiApprovalsPilot:
                     assert app._harness.permission_policy.mode is mode
                     assert app.status_snapshot.permission_mode is mode
                     assert f"mode:{mode.value}" in str(status_bar.render())
-                    assert status_bar.has_class("mode-full-auto") is (
-                        mode is PermissionMode.full_auto
-                    )
+                    assert status_bar.has_class("mode-auto") is (mode is PermissionMode.auto)
 
         asyncio.run(_run())
 

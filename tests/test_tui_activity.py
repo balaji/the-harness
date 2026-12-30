@@ -4,6 +4,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from textual.widgets import Static
+from textual.widgets.collapsible import CollapsibleTitle
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk, make_usage
 from the_harness.runtime import (
@@ -40,7 +41,8 @@ from the_harness.tui.activity import (
 from the_harness.tui.composer import PromptComposer
 from the_harness.tui.continuation import ContinuationPrompt
 from the_harness.tui.hydration import hydrate_transcript
-from the_harness.tui.widgets import ReasoningBlock, TranscriptView
+from the_harness.tui.tool_card import ToolCard
+from the_harness.tui.widgets import AssistantMessage, ReasoningBlock, TranscriptView
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -512,5 +514,44 @@ class TestTuiActivityIntegration:
                         break
                 assert composer.is_busy is False
                 assert not indicator.has_class("visible")
+
+        asyncio.run(_run())
+
+    def test_reasoning_block_matches_tool_card_alignment_and_clears_default_chrome(
+        self, tmp_path: Path
+    ) -> None:
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]))
+            async with app.run_test(size=(80, 24)) as pilot:
+                transcript = app.query_one("#transcript", TranscriptView)
+                tool = ToolCard(
+                    ToolCallStart(
+                        turn=1,
+                        tool_call_id="tc-1",
+                        name="Read",
+                        arguments='{"file_path": "a.py"}',
+                    )
+                )
+                assistant = AssistantMessage()
+                await transcript.mount(tool)
+                await transcript.mount(assistant)
+                await assistant.append_reasoning("Inspecting code.")
+                await assistant.finalize()
+                await pilot.pause()
+
+                reasoning = assistant.reasoning_block
+                assert reasoning is not None
+                title = reasoning.query_one(CollapsibleTitle)
+                assert reasoning.styles.border_top == ("", reasoning.styles.border_top[1])
+                assert reasoning.styles.background.a == 0
+                assert title.styles.background.a == 0
+                assert not title.styles.text_style.reverse
+                assert reasoning.region.x == tool.region.x
+                assert str(title.render()).startswith(f"{ReasoningBlock.REASONING_ICON} ")
+
+                reasoning.collapsed = False
+                await pilot.pause()
+                body = reasoning.query_one(".reasoning-body")
+                assert body.region.x == reasoning.region.x + 3
 
         asyncio.run(_run())

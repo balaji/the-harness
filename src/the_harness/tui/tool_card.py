@@ -126,6 +126,7 @@ class ToolCard(VerticalGroup):
     def on_mount(self) -> None:
         """Sync initial card contents and start the running spinner timer."""
         self._mounted = True
+        self._sync_consecutive_class()
         self._sync_view()
         if self._state == "running":
             self._start_spinner()
@@ -467,3 +468,14 @@ class ToolCard(VerticalGroup):
             if is_full
             else f"▸ Show full output ({lines} lines)"
         )
+
+    def _sync_consecutive_class(self) -> None:
+        parent = self.parent
+        if parent is None:
+            return
+        siblings = parent.children
+        try:
+            index = siblings.index(self)
+        except ValueError:
+            return
+        self.set_class(index > 0 and isinstance(siblings[index - 1], ToolCard), "consecutive")

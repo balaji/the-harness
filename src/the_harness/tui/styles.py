@@ -122,16 +122,46 @@ Input > .input--cursor {
 .message-assistant {
     height: auto;
     margin: 1 0 0 0;
-    padding: 0 1;
+    padding: 0;
 }
 
-.reasoning-block {
+.reasoning-block,
+.reasoning-block:ansi {
     margin: 0 0 1 0;
+    padding: 0;
+    border-top: none;
+    background: transparent;
+}
+
+.reasoning-block:focus-within {
+    background-tint: transparent;
+}
+
+.reasoning-block > CollapsibleTitle {
+    padding: 0;
+    color: $text-muted;
+    background: transparent;
+    text-style: none;
+}
+
+.reasoning-block > CollapsibleTitle:hover {
+    color: $text;
+    background: transparent;
+}
+
+.reasoning-block > CollapsibleTitle:focus {
+    color: $text;
+    background: transparent;
+    text-style: underline;
+}
+
+.reasoning-block > Contents {
+    padding: 0 0 0 3;
 }
 
 .reasoning-body {
     color: $text-muted;
-    padding: 0 1;
+    padding: 0;
 }
 
 .transcript-notice {
@@ -211,19 +241,22 @@ ToolCard {
     height: auto;
     margin: 1 0 0 0;
     padding: 0 1;
-    border-left: thick $accent;
+    border-left: outer $accent;
+}
+ToolCard.consecutive {
+    margin: 0;
 }
 ToolCard:focus .tool-card-header {
     color: $primary;
     text-style: underline;
 }
-ToolCard.status-running { border-left: thick $accent; }
-ToolCard.status-awaiting-approval { border-left: thick $warning; }
-ToolCard.status-success { border-left: thick $success; }
-ToolCard.status-error { border-left: thick $error; }
-ToolCard.status-timeout { border-left: thick $warning; }
-ToolCard.status-denied { border-left: thick $warning; }
-.tool-card-header { height: auto; }
+ToolCard.status-running { border-left: outer $accent; }
+ToolCard.status-awaiting-approval { border-left: outer $warning; }
+ToolCard.status-success { border-left: outer $success; }
+ToolCard.status-error { border-left: outer $error; }
+ToolCard.status-timeout { border-left: outer $warning; }
+ToolCard.status-denied { border-left: outer $warning; }
+.tool-card-header { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
 ToolCard.expandable .tool-card-header:hover { color: $primary; }
 .tool-card-body { height: auto; padding: 0 0 0 2; color: $text-muted; }
 .tool-card-toggle { height: auto; padding: 0 0 0 2; color: $text-disabled; }

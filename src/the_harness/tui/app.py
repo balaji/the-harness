@@ -201,14 +201,16 @@ class HarnessTuiApp(App[None]):
         self._sync_model_status()
         self._refresh_git_branch()
 
-    def on_unmount(self) -> None:
-        """Restore stderr logging and any previous approval callback on exit."""
+    async def on_unmount(self) -> None:
+        """Close harness resources asynchronously, restore logging, and restore approvals."""
         self._exit_guard.stop_timer()
         self._overlays.cancel_approval()
-        self._harness.reset_turn_state()
-        self._harness.close()
-        self._harness.permission_policy.approval_callback = self._previous_approval_callback
-        self._logging_stack.close()
+        try:
+            await self._harness.aclose()
+        finally:
+            self._harness.reset_turn_state()
+            self._harness.permission_policy.approval_callback = self._previous_approval_callback
+            self._logging_stack.close()
 
     def action_cancel_active(self) -> None:
         """Dismiss overlays/autocomplete, clear queued prompts, cancel turn, or clear images."""

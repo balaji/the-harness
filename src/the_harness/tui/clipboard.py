@@ -135,7 +135,14 @@ def _is_temp_clipboard_image(target: Path) -> bool:
             temp_roots.add(posix_tmp.resolve())
     if target.parent in temp_roots:
         return True
-    return target.parent.parent in temp_roots and "clipboard" in target.parent.name.lower()
+    if target.parent.parent in temp_roots and "clipboard" in target.parent.name.lower():
+        return True
+    # macOS floating screenshot thumbnails drag from $TMPDIR/TemporaryItems/NSIRD_screencaptureui_*.
+    return (
+        target.parent.parent.parent in temp_roots
+        and target.parent.parent.name == "TemporaryItems"
+        and target.parent.name.startswith("NSIRD_screencaptureui_")
+    )
 
 
 def format_attachment_bar(images: Sequence[ImagePayload]) -> str:

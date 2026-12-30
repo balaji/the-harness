@@ -59,7 +59,7 @@ class TestComposerAndSessionPilot:
                 await pilot.pause()
                 assert prompt_input.text == ""
                 assert composer.is_busy is True
-                assert prompt_input.read_only is True
+                assert prompt_input.read_only is False
                 assert prompt_input.has_focus
                 assert prompt_input.size.height == 1
                 assert composer.size.height == idle_composer_height + 1

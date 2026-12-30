@@ -48,6 +48,18 @@ Screen {
     display: block;
 }
 
+#queued-bar {
+    height: auto;
+    max-height: 5;
+    overflow-y: auto;
+    color: $accent;
+    padding: 0 1;
+}
+
+#queued-bar.hidden {
+    display: none;
+}
+
 #attachment-bar {
     height: auto;
     color: $accent;

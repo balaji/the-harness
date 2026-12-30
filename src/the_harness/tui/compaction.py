@@ -73,6 +73,7 @@ async def run_compaction_command(  # noqa: PLR0913
     composer: PromptComposer,
     status_bar: StatusBar,
     is_mounted: Callable[[], bool] = lambda: True,
+    clear_busy: bool = True,
 ) -> None:
     """Run ``/compact`` end to end, owning composer busy state and cancellation notices."""
     composer.set_busy(busy=True, label="Compacting conversation...")
@@ -96,8 +97,9 @@ async def run_compaction_command(  # noqa: PLR0913
     finally:
         if is_mounted():
             with suppress(NoMatches):
-                composer.set_busy(busy=False)
-                composer.focus_input()
+                if clear_busy:
+                    composer.set_busy(busy=False)
+                    composer.focus_input()
 
 
 async def run_manual_compaction(  # noqa: PLR0913

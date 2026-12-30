@@ -54,6 +54,7 @@ async def run_shell_command(  # noqa: PLR0913
     timeout_seconds: int,
     refresh_git_branch: Callable[[], None] = lambda: None,
     is_mounted: Callable[[], bool] = lambda: True,
+    clear_busy: bool = True,
 ) -> None:
     """Run an inline ``!command``, streaming its output and exit status into the transcript."""
     composer.set_busy(busy=True, label=f"Running !{command}")
@@ -84,7 +85,8 @@ async def run_shell_command(  # noqa: PLR0913
     finally:
         if is_mounted():
             with suppress(NoMatches):
-                composer.set_busy(busy=False)
+                if clear_busy:
+                    composer.set_busy(busy=False)
                 refresh_git_branch()
 
 

@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
 
     from the_harness.config import Config
-    from the_harness.runtime import RetryPolicy
+    from the_harness.runtime import RetryPolicy, SteeringCallback
     from the_harness.skills.skill import AsyncSubagentRunner, Skill
 
     from .resources import HarnessResources
@@ -105,8 +105,12 @@ class HarnessExecutor:
         *,
         user_config_dir: Path | None = None,
         include_user_global: bool = True,
+        inject_steering: SteeringCallback | None = None,
     ) -> AsyncIterator[AgentEvent]:
-        """Yield typed runtime events for either the active CLI backend or ``AgentLoop``."""
+        """Yield typed runtime events for either the active CLI backend or ``AgentLoop``.
+
+        ``inject_steering`` is invoked only for ``AgentLoop``; delegated CLI backends ignore it.
+        """
         config = self._resolve_config()
         if config.is_cli_backend:
             return self._stream_cli(session, config)
@@ -115,6 +119,7 @@ class HarnessExecutor:
             config,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            inject_steering=inject_steering,
         )
 
     async def run_prompt(  # noqa: PLR0913
@@ -279,6 +284,7 @@ class HarnessExecutor:
         registry: ToolRegistry | None = None,
         persist_compaction: bool = True,
         enable_session_hooks: bool = True,
+        steering_callback: SteeringCallback | None = None,
     ) -> AgentLoop:
         """Construct an ``AgentLoop`` with reasoning effort clamped to the active model."""
         active_config = config if config is not None else self._resolve_config()
@@ -300,6 +306,7 @@ class HarnessExecutor:
             compaction_applier=self._record_compaction if persist_compaction else None,
             hook_runner=self._resources.get_hook_runner(),
             enable_session_hooks=enable_session_hooks,
+            steering_callback=steering_callback,
         )
 
     async def stream_and_persist(
@@ -346,6 +353,7 @@ class HarnessExecutor:
         *,
         user_config_dir: Path | None,
         include_user_global: bool,
+        inject_steering: SteeringCallback | None = None,
     ) -> AsyncIterator[AgentEvent]:
         await asyncio.to_thread(self._ensure_mcp)
         client, owns_client = self._resolve_client(config)
@@ -363,7 +371,10 @@ class HarnessExecutor:
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
         )
-        loop = self.build_loop(ctx, client)
+        wrapped_steering = (
+            self._wrap_steering_callback(inject_steering) if inject_steering is not None else None
+        )
+        loop = self.build_loop(ctx, client, steering_callback=wrapped_steering)
         try:
             async with aclosing(self.stream_and_persist(loop, session)) as events:
                 async for event in events:
@@ -371,6 +382,15 @@ class HarnessExecutor:
         finally:
             if owns_client:
                 await close_if_async(client)
+
+    def _wrap_steering_callback(self, callback: SteeringCallback) -> SteeringCallback:
+        async def _inject_and_persist(turn: int, session: Session) -> bool:
+            injected = await callback(turn, session)
+            if injected:
+                self._persist_session(session)
+            return injected
+
+        return _inject_and_persist
 
     def _resolve_client(self, config: Config) -> tuple[AsyncOpenAI, bool]:
         client, builder = self._get_client()

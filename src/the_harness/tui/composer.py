@@ -42,6 +42,7 @@ from the_harness.tui.clipboard import (
 from the_harness.tui.history import ComposerHistory
 from the_harness.tui.mentions import FileMentionAutocomplete
 from the_harness.tui.prompt_input import NEWLINE_KEYS, PromptInput
+from the_harness.tui.queue import PromptQueue, QueuedPrompt, format_queued_bar
 from the_harness.utils.images import (
     DEFAULT_MAX_IMAGE_BYTES,
     DEFAULT_MAX_IMAGES_PER_MESSAGE,
@@ -95,10 +96,12 @@ class PromptComposer(Vertical):
         self._max_image_bytes = max_image_bytes
         self._clipboard_reader: ClipboardImageReader = clipboard_reader or read_clipboard_image
         self._attached_images: list[ImagePayload] = []
+        self._queue = PromptQueue()
 
     def compose(self) -> ComposeResult:
-        """Build the busy indicator, autocomplete popups, attachment bar, and prompt input."""
+        """Build the busy indicator, queued bar, autocomplete popups, attachments, and input."""
         yield Static("", id="busy-indicator", markup=False)
+        yield Static("", id="queued-bar", classes="hidden", markup=False)
         yield SlashAutocomplete(id="slash-autocomplete")
         yield FileMentionAutocomplete(id="file-mention-autocomplete")
         yield Static("", id="attachment-bar", classes="hidden", markup=False)
@@ -112,9 +115,14 @@ class PromptComposer(Vertical):
         """Stop the busy indicator timer when the composer unmounts."""
         self._stop_busy_timer()
 
+    def on_resize(self) -> None:
+        """Re-truncate queued prompt previews when composer width changes."""
+        if self._queue:
+            self._sync_queued_bar()
+
     @property
     def is_busy(self) -> bool:
-        """Return whether the composer is currently locked for an active turn."""
+        """Return whether an agent turn or background command is currently active."""
         return self._busy
 
     @property
@@ -142,6 +150,40 @@ class PromptComposer(Vertical):
         """Return whether one or more images are staged for the next submission."""
         return bool(self._attached_images)
 
+    @property
+    def queued_prompts(self) -> tuple[QueuedPrompt, ...]:
+        """Return prompts currently queued while a turn is active."""
+        return self._queue.items
+
+    @property
+    def has_queued_prompts(self) -> bool:
+        """Return whether one or more prompts are waiting in the queue."""
+        return bool(self._queue)
+
+    def enqueue_prompt(self, text: str, images: Sequence[ImagePayload] = ()) -> QueuedPrompt:
+        """Queue a follow-up or steering prompt and refresh the queue bar."""
+        item = self._queue.enqueue(text, images=images)
+        self._sync_queued_bar()
+        return item
+
+    def pop_next_queued(self) -> QueuedPrompt | None:
+        """Pop the oldest queued prompt and refresh the queue bar."""
+        item = self._queue.pop_next()
+        self._sync_queued_bar()
+        return item
+
+    def drain_queued_prompts(self) -> tuple[QueuedPrompt, ...]:
+        """Remove and return all queued prompts in FIFO order."""
+        items = self._queue.drain_all()
+        self._sync_queued_bar()
+        return items
+
+    def clear_queue(self) -> tuple[QueuedPrompt, ...]:
+        """Discard all queued prompts and hide the queue bar."""
+        items = self._queue.clear()
+        self._sync_queued_bar()
+        return items
+
     def attach_image(self, image: ImagePayload) -> bool:
         """Stage ``image`` for the next submission, enforcing the per-message image cap."""
         if len(self._attached_images) >= DEFAULT_MAX_IMAGES_PER_MESSAGE:
@@ -166,6 +208,8 @@ class PromptComposer(Vertical):
         if images:
             existing = {(img.mime_type, img.data_base64) for img in self._attached_images}
             for image in images:
+                if len(self._attached_images) >= DEFAULT_MAX_IMAGES_PER_MESSAGE:
+                    break
                 key = (image.mime_type, image.data_base64)
                 if key not in existing:
                     existing.add(key)
@@ -193,7 +237,7 @@ class PromptComposer(Vertical):
     @work(exclusive=True, group="clipboard")
     async def _paste_clipboard_worker(self, *, fallback_to_text: bool) -> None:
         result = await asyncio.to_thread(self._clipboard_reader, self._max_image_bytes)
-        if not self.is_mounted or self._busy:
+        if not self.is_mounted:
             return
         if result.image is not None:
             self.attach_image(result.image)
@@ -212,7 +256,7 @@ class PromptComposer(Vertical):
             self._workspace_root,
             max_bytes=self._max_image_bytes,
         )
-        if not self.is_mounted or self._busy:
+        if not self.is_mounted:
             return
         if result.image is not None:
             self.attach_image(result.image)
@@ -274,31 +318,28 @@ class PromptComposer(Vertical):
         return False
 
     def set_busy(self, *, busy: bool, label: str = BUSY_LABEL) -> None:
-        """Toggle busy state, locking input while an assistant turn runs."""
+        """Toggle the busy activity indicator while keeping input open for queuing."""
+        was_busy = self._busy
         self._busy = busy
         indicator = self.query_one("#busy-indicator", Static)
-        prompt_input = self._prompt_input()
         if busy:
             self._busy_label = label or BUSY_LABEL
-            self._busy_started_at = self._clock()
-            self._spinner_index = 0
+            if not was_busy:
+                self._busy_started_at = self._clock()
+                self._spinner_index = 0
+                self._stop_busy_timer()
+                self._busy_timer = self.set_interval(
+                    ACTIVITY_TICK_INTERVAL_SECONDS,
+                    self._tick_busy_indicator,
+                )
             self._render_busy_indicator()
-            self._stop_busy_timer()
-            self._busy_timer = self.set_interval(
-                ACTIVITY_TICK_INTERVAL_SECONDS,
-                self._tick_busy_indicator,
-            )
         else:
             self._stop_busy_timer()
             self._busy_started_at = None
             self._busy_label = BUSY_LABEL
             indicator.update("")
+            self._prompt_input().focus()
         indicator.set_class(busy, "visible")
-        prompt_input.read_only = busy
-        if busy:
-            self.hide_autocomplete()
-        else:
-            prompt_input.focus()
 
     def set_busy_label(self, label: str) -> None:
         """Update the active busy indicator text while a turn is running."""
@@ -346,9 +387,20 @@ class PromptComposer(Vertical):
         """Forward submitted text and staged images as ``PromptComposer.Submitted``."""
         message.stop()
         self.hide_autocomplete()
-        if self._busy:
-            return
         self.post_message(self.Submitted(message.text, images=tuple(self._attached_images)))
+
+    def _sync_queued_bar(self) -> None:
+        if not self.is_mounted:
+            return
+        bar = self.query_one("#queued-bar", Static)
+        width = bar.size.width or self.content_size.width or (self.size.width - 2)
+        label = (
+            format_queued_bar(self._queue.items, max_width=width)
+            if width > 0
+            else format_queued_bar(self._queue.items)
+        )
+        bar.update(label)
+        bar.set_class(not label, "hidden")
 
     def _sync_attachment_bar(self) -> None:
         if not self.is_mounted:
@@ -437,10 +489,6 @@ class PromptComposer(Vertical):
         mention = self._mention_popup()
         if self._suppress_autocomplete_once:
             self._suppress_autocomplete_once = False
-            slash.hide()
-            mention.hide()
-            return
-        if self._busy:
             slash.hide()
             mention.hide()
             return

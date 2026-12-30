@@ -15,6 +15,8 @@ from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
 from the_harness.prompt import resolve_prompt_mentions
 from the_harness.runtime import (
+    TurnComplete,
+    TurnError,
     allowed_reasoning_efforts,
     format_unsupported_vision_error,
     next_permission_mode,
@@ -69,6 +71,7 @@ if TYPE_CHECKING:
     from the_harness.tui.clipboard import ClipboardImageReader
     from the_harness.tui.info_dialog import InfoDialog
     from the_harness.tui.model_picker import ModelPicker
+    from the_harness.tui.queue import QueuedPrompt
     from the_harness.tui.reasoning_picker import ReasoningPicker
     from the_harness.tui.session_picker import SessionPicker
     from the_harness.tui.theme import TerminalThemeMode
@@ -76,6 +79,14 @@ if TYPE_CHECKING:
 
 class CatalogRefreshed(Message):
     """Posted when background catalog refresh updates active model metadata."""
+
+
+class DispatchQueuedPrompt(Message):
+    """Posted after a turn completes to dispatch the next queued follow-up prompt."""
+
+    def __init__(self, prompt: QueuedPrompt) -> None:
+        self.prompt = prompt
+        super().__init__()
 
 
 class HarnessTuiApp(App[None]):
@@ -117,6 +128,7 @@ class HarnessTuiApp(App[None]):
         self._clock = clock
         self._previous_approval_callback: ApprovalCallback | None = None
         self._turn_worker: Worker[None] | None = None
+        self._pending_queued_dispatch: QueuedPrompt | None = None
         self._last_listed_models: tuple[ConfiguredModel, ...] | None = None
         self._logging_stack = ExitStack()
         self._initial_snapshot = self._build_initial_snapshot()
@@ -199,13 +211,17 @@ class HarnessTuiApp(App[None]):
         self._logging_stack.close()
 
     def action_cancel_active(self) -> None:
-        """Deny an open approval prompt, dismiss model picker/autocomplete, or cancel turn."""
+        """Dismiss overlays/autocomplete, clear queued prompts, cancel turn, or clear images."""
         if self._overlays.cancel_active():
             self._exit_guard.reset()
             return
         composer = self.query_one("#composer", PromptComposer)
         if composer.is_autocomplete_visible:
             composer.hide_autocomplete()
+            return
+        if composer.has_queued_prompts:
+            composer.clear_queue()
+            self._exit_guard.reset()
             return
         if self._cancel_active_turn():
             self._exit_guard.reset()
@@ -260,6 +276,19 @@ class HarnessTuiApp(App[None]):
         """Sync status bar context window and reasoning effort after catalog refresh."""
         self._sync_model_status()
 
+    def on_dispatch_queued_prompt(self, event: DispatchQueuedPrompt) -> None:
+        """Start the next queued follow-up turn if it has not been cancelled."""
+        if self._pending_queued_dispatch is not event.prompt:
+            return
+        self._pending_queued_dispatch = None
+        if not self.is_running:
+            return
+        self._turn_worker = self._run_turn(
+            event.prompt.text,
+            images=event.prompt.images,
+            from_queue=True,
+        )
+
     def on_app_focus(self, _event: events.AppFocus) -> None:
         """Return the cursor to the composer when the terminal window regains focus."""
         self._refocus_composer()
@@ -277,7 +306,7 @@ class HarnessTuiApp(App[None]):
             transcript.action_page_down()
 
     async def on_prompt_composer_submitted(self, message: PromptComposer.Submitted) -> None:
-        """Route submitted input to built-in commands, inline shell, or a streaming agent turn."""
+        """Route submitted input to commands, inline shell, queuing, or a streaming turn."""
         text = message.text.strip()
         images = message.images
         if not text and not images:
@@ -287,9 +316,10 @@ class HarnessTuiApp(App[None]):
             self.exit()
             return
         composer = self.query_one("#composer", PromptComposer)
-        if composer.is_busy:
-            return
         self._exit_guard.reset()
+        if composer.is_busy:
+            await self._enqueue_while_busy(composer, text, images, parsed)
+            return
         if parsed is not None:
             await self._dispatch_builtin_command(*parsed)
             return
@@ -298,6 +328,43 @@ class HarnessTuiApp(App[None]):
         composer.clear_attachments()
         composer.clear_hint()
         self._turn_worker = self._run_turn(text, images=images)
+
+    async def _enqueue_while_busy(
+        self,
+        composer: PromptComposer,
+        text: str,
+        images: tuple[ImagePayload, ...],
+        parsed: tuple[str, str] | None,
+    ) -> None:
+        if parsed is not None:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await mount_notice(
+                transcript,
+                f"[warning] Wait for the current turn to finish before running /{parsed[0]}.",
+                "notice-warning",
+                force=True,
+            )
+            composer.restore_draft(text, images)
+            return
+        if parse_shell_command(text) is not None:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await mount_notice(
+                transcript,
+                "[warning] Wait for the current turn to finish before running inline shell commands.",
+                "notice-warning",
+                force=True,
+            )
+            composer.restore_draft(text, images)
+            return
+        config = self._harness.config
+        if images and not config.is_cli_backend and not config.active_model_spec().supports_vision:
+            transcript = self.query_one("#transcript", TranscriptView)
+            warning = format_unsupported_vision_error(config)
+            await mount_notice(transcript, f"[warning] {warning}", "notice-warning", force=True)
+            composer.restore_draft(text, images)
+            return
+        composer.enqueue_prompt(text, images=images)
+        composer.clear_attachments()
 
     async def _dispatch_builtin_command(self, command: str, args: str) -> None:
         if command == "clear":
@@ -390,6 +457,8 @@ class HarnessTuiApp(App[None]):
         await self._event_controller.finalize_assistant()
         self._event_controller.reset()
         self._harness.reset_turn_state()
+        self._pending_queued_dispatch = None
+        composer.clear_queue()
         self._session = loaded
         await self._hydrate_current_session()
         self._sync_model_status()
@@ -512,6 +581,8 @@ class HarnessTuiApp(App[None]):
         await self._event_controller.finalize_assistant()
         self._event_controller.reset()
         self._harness.reset_turn_state()
+        self._pending_queued_dispatch = None
+        composer.clear_queue()
         composer.clear_attachments()
         composer.clear_hint()
         await transcript.clear_entries()
@@ -527,18 +598,30 @@ class HarnessTuiApp(App[None]):
 
     @work(exclusive=True, group="turn")
     async def _run_compact(self, focus: str) -> None:
+        composer = self.query_one("#composer", PromptComposer)
+        auto_dispatch = False
         try:
             await run_compaction_command(
                 self._harness,
                 focus,
                 ensure_session=self._ensure_session,
                 transcript=self.query_one("#transcript", TranscriptView),
-                composer=self.query_one("#composer", PromptComposer),
+                composer=composer,
                 status_bar=self.query_one("#status-bar", StatusBar),
                 is_mounted=lambda: self.is_running,
+                clear_busy=False,
             )
+            auto_dispatch = True
+        except asyncio.CancelledError:
+            if self.is_running:
+                composer.clear_queue()
+            raise
         finally:
-            self._turn_worker = None
+            if self.is_running:
+                with suppress(NoMatches):
+                    self._finish_turn_worker(composer, auto_dispatch=auto_dispatch)
+            else:
+                self._turn_worker = None
 
     @work(exclusive=True, group="turn")
     async def _run_diff(self) -> None:
@@ -592,18 +675,30 @@ class HarnessTuiApp(App[None]):
 
     @work(exclusive=True, group="turn")
     async def _run_shell_command(self, command: str) -> None:
+        composer = self.query_one("#composer", PromptComposer)
+        auto_dispatch = False
         try:
             await run_shell_command(
                 command,
                 workspace_root=self._harness.workspace_root,
                 transcript=self.query_one("#transcript", TranscriptView),
-                composer=self.query_one("#composer", PromptComposer),
+                composer=composer,
                 timeout_seconds=self._shell_timeout_seconds,
                 refresh_git_branch=self._refresh_git_branch,
                 is_mounted=lambda: self.is_running,
+                clear_busy=False,
             )
+            auto_dispatch = True
+        except asyncio.CancelledError:
+            if self.is_running:
+                composer.clear_queue()
+            raise
         finally:
-            self._turn_worker = None
+            if self.is_running:
+                with suppress(NoMatches):
+                    self._finish_turn_worker(composer, auto_dispatch=auto_dispatch)
+            else:
+                self._turn_worker = None
 
     @work(exclusive=True, group="turn")
     async def _run_turn(
@@ -611,79 +706,180 @@ class HarnessTuiApp(App[None]):
         prompt: str,
         *,
         images: tuple[ImagePayload, ...] = (),
+        from_queue: bool = False,
     ) -> None:
         transcript = self.query_one("#transcript", TranscriptView)
         composer = self.query_one("#composer", PromptComposer)
         self._event_controller.reset_activity()
         composer.set_busy(busy=True)
+        auto_dispatch = False
         try:
             session = await self._ensure_session()
-            config = self._harness.config
-            resolution = await asyncio.to_thread(
-                resolve_prompt_mentions,
+            appended = await self._append_user_prompt(
+                session,
+                transcript,
+                composer,
                 prompt,
-                self._harness.workspace_root,
-                max_image_bytes=config.max_image_bytes,
+                images=images,
+                restore_on_reject=not from_queue,
             )
-            combined_images = _merge_images(images, resolution.images)
-            spec = config.active_model_spec()
-            if combined_images and not config.is_cli_backend and not spec.supports_vision:
-                warning = format_unsupported_vision_error(config)
-                await mount_notice(transcript, f"[warning] {warning}", "notice-warning", force=True)
-                composer.restore_draft(prompt, images)
+            if not appended:
+                if from_queue:
+                    self._restore_rejected_draft_if_empty(composer, prompt, images)
                 return
-            image_blocks = tuple(ImageBlock.from_payload(img) for img in combined_images)
-            image_summaries = tuple(img.format_summary() for img in combined_images)
-            await transcript.mount(UserMessage(prompt, images=image_summaries))
-            transcript.follow_if_enabled(force=True)
-            session.add_user_message(resolution.content, content_blocks=image_blocks)
             with self._harness.turn_checkpoint():
-                await self._stream_with_continuation(transcript)
+                auto_dispatch = await self._stream_with_continuation(transcript)
         except asyncio.CancelledError:
             if self.is_running:
+                composer.clear_queue()
                 await self._event_controller.handle_turn_cancelled(transcript)
             raise
         except ConfigError as exc:
             await self._event_controller.finalize_assistant()
             await mount_notice(transcript, f"[error] {exc}", "notice-error", force=False)
         finally:
-            self._turn_worker = None
             if self.is_running:
                 with suppress(NoMatches):
                     await self._event_controller.finalize_assistant()
                     self._event_controller.reset_activity()
-                    composer.set_busy(busy=False)
-                    self._refresh_git_branch()
+                    self._finish_turn_worker(composer, auto_dispatch=auto_dispatch)
+            else:
+                self._turn_worker = None
 
-    async def _stream_with_continuation(self, transcript: TranscriptView) -> None:
+    async def _append_user_prompt(  # noqa: PLR0913
+        self,
+        session: Session,
+        transcript: TranscriptView,
+        composer: PromptComposer,
+        prompt: str,
+        *,
+        images: tuple[ImagePayload, ...] = (),
+        restore_on_reject: bool = True,
+    ) -> bool:
+        config = self._harness.config
+        resolution = await asyncio.to_thread(
+            resolve_prompt_mentions,
+            prompt,
+            self._harness.workspace_root,
+            max_image_bytes=config.max_image_bytes,
+        )
+        combined_images = _merge_images(images, resolution.images)
+        spec = config.active_model_spec()
+        if combined_images and not config.is_cli_backend and not spec.supports_vision:
+            warning = format_unsupported_vision_error(config)
+            if not restore_on_reject:
+                preview = prompt if len(prompt) <= 60 else f"{prompt[:59]}…"
+                warning = f"{warning} (Skipped queued prompt: {preview!r}.)"
+            await mount_notice(transcript, f"[warning] {warning}", "notice-warning", force=True)
+            if restore_on_reject:
+                composer.restore_draft(prompt, images)
+            return False
+        image_blocks = tuple(ImageBlock.from_payload(img) for img in combined_images)
+        image_summaries = tuple(img.format_summary() for img in combined_images)
+        await transcript.mount(UserMessage(prompt, images=image_summaries))
+        transcript.follow_if_enabled(force=True)
+        session.add_user_message(resolution.content, content_blocks=image_blocks)
+        return True
+
+    async def _inject_queued_steering(self, _turn: int, session: Session) -> bool:
+        if not self.is_running:
+            return False
+        composer = self.query_one("#composer", PromptComposer)
+        queued = composer.drain_queued_prompts()
+        if not queued:
+            return False
+        transcript = self.query_one("#transcript", TranscriptView)
+        injected = False
+        rejected: list[QueuedPrompt] = []
+        for item in queued:
+            if await self._append_user_prompt(
+                session,
+                transcript,
+                composer,
+                item.text,
+                images=item.images,
+                restore_on_reject=False,
+            ):
+                injected = True
+            else:
+                rejected.append(item)
+        if len(rejected) == 1:
+            self._restore_rejected_draft_if_empty(composer, rejected[0].text, rejected[0].images)
+        return injected
+
+    def _restore_rejected_draft_if_empty(
+        self,
+        composer: PromptComposer,
+        text: str,
+        images: tuple[ImagePayload, ...],
+    ) -> None:
+        if not self.is_running or composer.has_attachments:
+            return
+        with suppress(NoMatches):
+            if self.query_one("#prompt-input", PromptInput).text:
+                return
+        composer.restore_draft(text, images)
+
+    async def _stream_with_continuation(self, transcript: TranscriptView) -> bool:
         assert self._session is not None
         while True:
+            saw_complete = False
+            saw_error = False
             async with aclosing(
                 self._harness.stream(
                     self._session,
                     user_config_dir=self._user_config_dir,
                     include_user_global=self._include_user_global,
+                    inject_steering=self._inject_queued_steering,
                 )
             ) as events:
                 async for event in events:
+                    if isinstance(event, TurnComplete):
+                        saw_complete = True
+                    elif isinstance(event, TurnError):
+                        saw_error = True
                     await self._event_controller.handle_event(event)
             reason = self._event_controller.consume_pending_continuation()
             if reason is None or not self.is_running:
-                return
+                return saw_complete and not saw_error
             self._set_busy_activity(AWAITING_CONTINUATION_ACTIVITY_LABEL)
             should_continue = await self._overlays.request_continuation(
                 reason,
                 max_turns=self._harness.max_turns,
             )
             if not should_continue or not self.is_running:
-                return
+                return False
             self._set_busy_activity(DEFAULT_ACTIVITY_LABEL)
             if reason == "truncated":
                 await transcript.mount(UserMessage(CONTINUATION_PROMPT_TEXT))
                 transcript.follow_if_enabled(force=True)
                 self._session.add_user_message(CONTINUATION_PROMPT_TEXT)
 
+    def _finish_turn_worker(
+        self,
+        composer: PromptComposer,
+        *,
+        auto_dispatch: bool,
+    ) -> None:
+        self._turn_worker = None
+        if not self.is_running:
+            return
+        next_prompt = composer.pop_next_queued() if auto_dispatch else None
+        if next_prompt is not None:
+            self._pending_queued_dispatch = next_prompt
+            self.post_message(DispatchQueuedPrompt(next_prompt))
+            return
+        composer.set_busy(busy=False)
+        self._refresh_git_branch()
+
     def _cancel_active_turn(self) -> bool:
+        if self._pending_queued_dispatch is not None:
+            self._pending_queued_dispatch = None
+            with suppress(NoMatches):
+                composer = self.query_one("#composer", PromptComposer)
+                composer.clear_queue()
+                composer.set_busy(busy=False)
+            return True
         if self._turn_worker is None or self._turn_worker.is_finished:
             return False
         self._turn_worker.cancel()

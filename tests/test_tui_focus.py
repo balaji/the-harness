@@ -175,18 +175,12 @@ class TestComposerFocus:
                 prompt_input.insert("hi")
                 await pilot.press("enter")
                 await pilot.pause()
-                assert prompt_input.read_only is True
+                assert prompt_input.read_only is False
                 assert prompt_input.has_focus
 
                 await pilot.press("x")
                 await pilot.pause()
-                assert prompt_input.text == ""
-                await pilot.press("ctrl+z")
-                await pilot.pause()
-                assert prompt_input.text == ""
-                await pilot.press("ctrl+y")
-                await pilot.pause()
-                assert prompt_input.text == ""
+                assert prompt_input.text == "x"
                 await pilot.click("#transcript")
                 await pilot.pause()
                 assert prompt_input.has_focus

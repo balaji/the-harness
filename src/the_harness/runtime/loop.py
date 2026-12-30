@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -58,6 +59,8 @@ if TYPE_CHECKING:
     from the_harness.runtime.compaction import CompactionApplier
     from the_harness.tools import ToolContext, ToolRegistry
     from the_harness.tools.lsp import LSPTool
+
+SteeringCallback = Callable[[int, Session], Awaitable[bool]]
 
 DEFAULT_MAX_TURNS = 100
 CANCELLED_TOOL_RESULT = "Cancelled by user"
@@ -120,6 +123,7 @@ class AgentLoop:
         compaction_applier: CompactionApplier | None = None,
         hook_runner: HookRunner | None = None,
         enable_session_hooks: bool = True,
+        steering_callback: SteeringCallback | None = None,
     ) -> None:
         if context_safety_reserve is not None and (
             isinstance(context_safety_reserve, bool)
@@ -153,6 +157,7 @@ class AgentLoop:
         self._checkpoint_store = checkpoint_store
         self._include_usage = True
         self._enable_session_hooks = enable_session_hooks
+        self._steering_callback = steering_callback
         self._hook_runner = (
             hook_runner if hook_runner is not None else self._build_default_hook_runner()
         )
@@ -228,6 +233,7 @@ class AgentLoop:
     ) -> AsyncIterator[AgentEvent]:
         yield TurnStart(turn=turn)
         await _attach_new_diagnostics(session, self._ctx.lsp_tool)
+        await self._maybe_inject_steering(turn, session)
         async with aclosing(
             self._auto_compactor.maybe_compact(turn, session, tools_catalog)
         ) as compaction_events:
@@ -271,6 +277,10 @@ class AgentLoop:
                 yield event
                 if isinstance(event, TurnError):
                     return
+
+    async def _maybe_inject_steering(self, turn: int, session: Session) -> None:
+        if turn > 1 and self._steering_callback is not None:
+            await self._steering_callback(turn, session)
 
     def _record_turn_usage(
         self,

@@ -49,7 +49,9 @@ cat diff.txt | th -p "Review these changes" [options]
 
 The TUI provides a scrollable conversation transcript, a live status bar (model, provider, `cwd`, git branch, context usage, estimated cost, permission mode, reasoning effort), a rounded auto-expanding composer (1 line by default, up to 8 content lines with `↑`/`↓ N more lines` overflow indicators) with slash-command and `@file` autocomplete, collapsible reasoning blocks, one-line collapsed `ToolCard` widgets with two-level click/keyboard expansion (preview then full output/diff/content), slim right half-block vertical scrollbars, and terminal-adaptive light/dark text-only theming (transparent background; override with `THE_HARNESS_THEME=light|dark`).
 
-The composer always owns the text cursor: clicking the transcript, status bar, or a tool card, running a turn (the composer is locked read-only until it finishes), and returning from the background (`Cmd+Tab`/`Alt+Tab`) all keep or restore focus in the composer. Only interactive overlays (approval/continuation prompts, pickers, and dialogs) temporarily take keyboard focus until dismissed.
+The composer always owns the text cursor: clicking the transcript, status bar, or a tool card, running a turn (the composer stays editable so you can queue follow-up or steering prompts), and returning from the background (`Cmd+Tab`/`Alt+Tab`) all keep or restore focus in the composer. Only interactive overlays (approval/continuation prompts, pickers, and dialogs) temporarily take keyboard focus until dismissed.
+
+While a turn is active, submitting a normal prompt (including `@file` mentions and staged images) queues it visibly above the composer in FIFO order without cancelling the active turn. Queued prompts are injected at the next safe turn boundary in `AgentLoop` (after the current tool batch finishes, before the next LLM call) or dispatched automatically after `TurnComplete` (including for delegated CLI backends, `!command`, and `/compact`). Built-in slash commands (other than `/exit`) and `!command` inline shell submissions are rejected with a warning and restored to the draft while busy. Queued prompts are preserved on `TurnError`, cleared on `Esc` (before cancelling the active turn), cleared when cancelling a turn with `Ctrl+C` / a second `Esc`, and never leak across `/clear` or `/resume`.
 
 | Key | Action |
 | :--- | :--- |
@@ -62,8 +64,8 @@ The composer always owns the text cursor: clicking the transcript, status bar, o
 | `PageUp` / `PageDown` | Scroll the transcript when the composer is not scrollable. |
 | `Shift+Tab` | Cycle permission mode (`plan` → `ask` → `auto_edit` → `full_auto`). |
 | `Ctrl+T` | Cycle reasoning effort (`off` → `low` → `medium` → `high`). |
-| `Esc` | Cancel the active turn or dismiss active prompts. |
-| `Ctrl+C` | Interrupt the active turn; press twice within 1.5s while idle to exit. |
+| `Esc` | Dismiss active overlays/autocomplete, clear queued prompts, cancel the active turn, or clear staged attachments when idle. |
+| `Ctrl+C` | Interrupt the active turn (and clear queued prompts); press twice within 1.5s while idle to exit. |
 
 Prefix a prompt with `!` (e.g. `!git status`) to run a shell command asynchronously in the workspace root without sending an LLM turn or mutating the session transcript. Prompt history is persisted to `~/.config/the-harness/history.jsonl` (bounded, skipping empty entries and consecutive duplicates).
 

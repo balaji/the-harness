@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
 
     from the_harness.mcp import MCPManager
-    from the_harness.runtime import RetryPolicy
+    from the_harness.runtime import RetryPolicy, SteeringCallback
     from the_harness.skills.skill import AsyncSubagentRunner, Skill
 
 SUBAGENT_SYSTEM_PROMPT = (
@@ -393,12 +393,17 @@ class Harness:
         *,
         user_config_dir: Path | None = None,
         include_user_global: bool = True,
+        inject_steering: SteeringCallback | None = None,
     ) -> AsyncIterator[AgentEvent]:
-        """Yield typed runtime events while running ``AgentLoop`` or a CLI backend."""
+        """Yield typed runtime events while running ``AgentLoop`` or a CLI backend.
+
+        ``inject_steering`` is invoked only for ``AgentLoop``; delegated CLI backends ignore it.
+        """
         return self._executor.stream(
             session,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            inject_steering=inject_steering,
         )
 
     async def run(

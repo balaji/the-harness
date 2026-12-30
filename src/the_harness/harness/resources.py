@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import TYPE_CHECKING
 
 from the_harness.config import Config, ConfigError
@@ -34,21 +35,32 @@ def collect_known_secrets(config: object, client: object) -> tuple[str, ...]:
     if isinstance(client_key, str) and client_key.strip():
         secrets.append(client_key.strip())
     if isinstance(config, Config):
-        try:
-            resolved = config.resolve_api_key()
-        except ConfigError:
-            resolved = ""
-        if resolved:
-            secrets.append(resolved)
-        if config.web_search.is_configured():
-            try:
-                search_key = config.web_search.resolve_api_key()
-            except ConfigError:
-                search_key = None
-            if search_key:
-                secrets.append(search_key)
-        secrets.extend(config.mcp.resolve_secret_values())
+        secrets.extend(_collect_config_secrets(config))
     return tuple(dict.fromkeys(secrets))
+
+
+def _collect_config_secrets(config: Config) -> list[str]:
+    secrets: list[str] = []
+    try:
+        resolved = config.resolve_api_key()
+    except ConfigError:
+        resolved = ""
+    if resolved:
+        secrets.append(resolved)
+    for profile in config.providers.values():
+        if profile.api_key_env:
+            env_secret = os.environ.get(profile.api_key_env, "").strip()
+            if env_secret:
+                secrets.append(env_secret)
+    if config.web_search.is_configured():
+        try:
+            search_key = config.web_search.resolve_api_key()
+        except ConfigError:
+            search_key = None
+        if search_key:
+            secrets.append(search_key)
+    secrets.extend(config.mcp.resolve_secret_values())
+    return secrets
 
 
 class HarnessResources:

@@ -189,6 +189,10 @@ def _tool_guidance_lines(tool_set: set[str]) -> list[str]:
         lines.append(
             "- Use `Bash` for tests, builds, git, and commands not covered by dedicated tools; avoid destructive commands unless requested."
         )
+    if "TaskOutput" in tool_set or "TaskStop" in tool_set:
+        lines.append(
+            "- For long-running commands (dev servers, watchers, large test suites), pass `run_in_background: true` to `Bash`, inspect status and incremental logs with `TaskOutput`, and terminate them with `TaskStop`."
+        )
     if "Skill" in tool_set:
         lines.append("- Use `Skill` when a listed skill matches the user's request.")
     if "WebFetch" in tool_set:

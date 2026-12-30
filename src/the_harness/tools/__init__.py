@@ -1,11 +1,19 @@
 from typing import TYPE_CHECKING
 
+from the_harness.tools._background import (
+    BackgroundLogSlice,
+    BackgroundTaskError,
+    BackgroundTaskInfo,
+    BackgroundTaskManager,
+    BackgroundTaskStatus,
+)
 from the_harness.tools._web_search_providers import (
     SearchResult,
     WebSearchProvider,
     WebSearchUnavailableError,
     build_web_search_provider,
 )
+from the_harness.tools.background import TaskOutputTool, TaskStopTool
 from the_harness.tools.bash import BashTool
 from the_harness.tools.edit import EditTool
 from the_harness.tools.glob import GlobTool
@@ -42,6 +50,8 @@ def build_default_registry() -> ToolRegistry:
             GlobTool(),
             GrepTool(),
             BashTool(),
+            TaskOutputTool(),
+            TaskStopTool(),
             SkillTool(),
             LSPDispatchTool(),
             WebFetchTool(),
@@ -54,11 +64,18 @@ TOOLS_CATALOG: list[ChatCompletionToolUnionParam] = build_default_registry().cat
 
 __all__ = [
     "TOOLS_CATALOG",
+    "BackgroundLogSlice",
+    "BackgroundTaskError",
+    "BackgroundTaskInfo",
+    "BackgroundTaskManager",
+    "BackgroundTaskStatus",
     "FileSnapshot",
     "MCPTool",
     "RiskTier",
     "SearchResult",
     "SubagentRunner",
+    "TaskOutputTool",
+    "TaskStopTool",
     "Tool",
     "ToolContext",
     "ToolOutputCallback",

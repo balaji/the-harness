@@ -288,10 +288,11 @@ class TestBashOutputAndSchema:
         bash_entry = next(entry for entry in catalog if entry["function"]["name"] == "Bash")
         params = bash_entry["function"]["parameters"]
         assert params["required"] == ["command"]
-        assert set(params["properties"]) == {"command", "timeout", "cwd"}
+        assert set(params["properties"]) == {"command", "timeout", "cwd", "run_in_background"}
         assert params["properties"]["command"]["type"] == "string"
         assert params["properties"]["timeout"]["type"] == "integer"
         assert params["properties"]["cwd"]["type"] == "string"
+        assert params["properties"]["run_in_background"]["type"] == "boolean"
 
 
 def _python_cmd(script: str) -> str:

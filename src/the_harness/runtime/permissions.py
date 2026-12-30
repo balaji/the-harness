@@ -413,8 +413,16 @@ def _ask_reason(
     if tool.risk_tier == "write":
         return f"{tool.name} modifies workspace files"
     if tool.risk_tier == "execute":
-        return f"{tool.name} executes shell commands"
+        return _execute_ask_reason(tool.name, args)
     return f"{tool.name} requires approval"
+
+
+def _execute_ask_reason(tool_name: str, args: dict[str, Any]) -> str:
+    if tool_name == "TaskStop":
+        return "TaskStop terminates a background shell task"
+    if tool_name == "Bash" and args.get("run_in_background") is True:
+        return "Bash launches a background shell command"
+    return f"{tool_name} executes shell commands"
 
 
 def _mcp_ask_reason(tool_name: str) -> str | None:

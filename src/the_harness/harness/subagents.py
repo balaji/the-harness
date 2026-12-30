@@ -19,7 +19,12 @@ if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
 
     from the_harness.skills.skill import AsyncSubagentRunner, SubagentOptions
-    from the_harness.tools import FileSnapshot, ToolRegistry, WebSearchProvider
+    from the_harness.tools import (
+        BackgroundTaskManager,
+        FileSnapshot,
+        ToolRegistry,
+        WebSearchProvider,
+    )
     from the_harness.tools.lsp import LSPTool
 
 logger = logging.getLogger(__name__)
@@ -82,6 +87,7 @@ def build_subagent_runner(  # noqa: PLR0913
     resolve_config: Callable[[], Config],
     client_builder: Callable[[Config], AsyncOpenAI],
     get_web_search_provider: Callable[[], WebSearchProvider | None],
+    background_tasks: BackgroundTaskManager | None = None,
     build_messages: Callable[..., list[ChatCompletionMessageParam]],
     build_loop: Callable[..., AgentLoop],
     parent_registry: ToolRegistry,
@@ -119,6 +125,7 @@ def build_subagent_runner(  # noqa: PLR0913
             resolve_config=resolve_config,
             client_builder=client_builder,
             get_web_search_provider=get_web_search_provider,
+            background_tasks=background_tasks,
             build_messages=build_messages,
             build_loop=build_loop,
             parent_registry=sub_registry,
@@ -143,6 +150,7 @@ def build_subagent_runner(  # noqa: PLR0913
             workspace_root=workspace_root,
             lsp_tool=lsp_tool,
             web_search_provider=get_web_search_provider(),
+            background_tasks=background_tasks,
             subagent_runner=child_runner,
             file_snapshots=file_snapshots,
             allowed_read_paths=shared_read_paths,

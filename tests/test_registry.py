@@ -67,16 +67,20 @@ class TestToolRegistry:
             "Glob",
             "Grep",
             "Bash",
+            "TaskOutput",
+            "TaskStop",
             "Skill",
             "LSP",
             "WebFetch",
             "WebSearch",
         ]
-        assert len(registry) == 10
+        assert len(registry) == 12
         assert "Read" in registry
         assert "Edit" in registry
         assert "Glob" in registry
         assert "Grep" in registry
+        assert "TaskOutput" in registry
+        assert "TaskStop" in registry
         assert "WebFetch" in registry
         assert "WebSearch" in registry
         assert "Missing" not in registry
@@ -88,6 +92,8 @@ class TestToolRegistry:
             "Glob": "read_only",
             "Grep": "read_only",
             "Bash": "execute",
+            "TaskOutput": "read_only",
+            "TaskStop": "execute",
             "Skill": "read_only",
             "LSP": "read_only",
             "WebFetch": "read_only",

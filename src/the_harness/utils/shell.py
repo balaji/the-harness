@@ -5,6 +5,7 @@ import codecs
 import inspect
 import os
 import signal
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 DEFAULT_SHELL_TIMEOUT = 60
 READ_CHUNK_SIZE = 4096
 KILL_WAIT_SECONDS = 5.0
+SYNC_KILL_POLL_SECONDS = 0.05
 
 type ShellStreamName = Literal["stdout", "stderr"]
 type ShellOutputCallback = Callable[[ShellStreamName, str], Awaitable[None] | None]
@@ -85,6 +87,91 @@ def combine_shell_streams(stdout: str, stderr: str) -> str:
     return stdout or stderr
 
 
+async def terminate_process_group(
+    proc: asyncio.subprocess.Process,
+    *io_tasks: asyncio.Task[None],
+    grace_seconds: float = 0.0,
+) -> None:
+    """Terminate ``proc``'s process group, optionally escalating ``SIGTERM`` to ``SIGKILL``."""
+    pid = proc.pid
+    if pid is not None and (proc.returncode is None or is_process_group_alive(pid)):
+        if grace_seconds > 0:
+            _signal_process_group(proc, signal.SIGTERM)
+            await _wait_for_group_exit(proc, pid, grace_seconds)
+        if proc.returncode is None or is_process_group_alive(pid):
+            _signal_process_group(proc, signal.SIGKILL)
+
+    for task in io_tasks:
+        task.cancel()
+
+    try:
+        await asyncio.shield(
+            asyncio.wait_for(
+                asyncio.gather(*io_tasks, proc.wait(), return_exceptions=True),
+                timeout=KILL_WAIT_SECONDS,
+            )
+        )
+    except TimeoutError, asyncio.CancelledError:
+        pass
+    finally:
+        _close_process_transport(proc)
+
+
+def terminate_process_groups_sync(
+    pids: list[int],
+    *,
+    grace_seconds: float = 1.0,
+    reap: bool = False,
+) -> None:
+    """Synchronously send ``SIGTERM`` then ``SIGKILL`` to each live process group ID."""
+    live = [pid for pid in pids if is_process_group_alive(pid)]
+    if not live:
+        return
+    for pid in live:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(pid, signal.SIGTERM)
+
+    deadline = time.monotonic() + max(0.0, grace_seconds)
+    while live and time.monotonic() < deadline:
+        time.sleep(SYNC_KILL_POLL_SECONDS)
+        if reap:
+            _reap_pids_nonblocking(live)
+        live = [pid for pid in live if is_process_group_alive(pid)]
+
+    for pid in live:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(pid, signal.SIGKILL)
+
+    if reap and live:
+        reap_deadline = time.monotonic() + 0.5
+        remaining = list(live)
+        while remaining and time.monotonic() < reap_deadline:
+            reaped = _reap_pids_nonblocking(remaining)
+            remaining = [
+                pid for pid in remaining if pid not in reaped and is_process_group_alive(pid)
+            ]
+            if remaining:
+                time.sleep(SYNC_KILL_POLL_SECONDS)
+
+
+def close_process_transport(proc: asyncio.subprocess.Process) -> None:
+    """Close an asyncio subprocess transport if present."""
+    _close_process_transport(proc)
+
+
+def is_process_group_alive(pid: int) -> bool:
+    """Return ``True`` when the process group for ``pid`` still has a live member."""
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 async def _await_process(
     proc: asyncio.subprocess.Process,
     io_tasks: list[asyncio.Task[None]],
@@ -94,16 +181,16 @@ async def _await_process(
         async with asyncio.timeout(timeout_seconds):
             await asyncio.gather(*io_tasks, proc.wait())
     except TimeoutError:
-        await _terminate_process_group(proc, *io_tasks)
+        await terminate_process_group(proc, *io_tasks)
         return (f"command timed out after {timeout_seconds}s", True)
     except asyncio.CancelledError:
-        await _terminate_process_group(proc, *io_tasks)
+        await terminate_process_group(proc, *io_tasks)
         raise
     except OSError as exc:
-        await _terminate_process_group(proc, *io_tasks)
+        await terminate_process_group(proc, *io_tasks)
         return (str(exc), False)
     except BaseException:
-        await _terminate_process_group(proc, *io_tasks)
+        await terminate_process_group(proc, *io_tasks)
         raise
     return (None, False)
 
@@ -157,35 +244,50 @@ async def _emit_output(
         await result
 
 
-async def _terminate_process_group(
+async def _wait_for_group_exit(
     proc: asyncio.subprocess.Process,
-    *io_tasks: asyncio.Task[None],
+    pid: int,
+    grace_seconds: float,
 ) -> None:
-    if proc.pid is not None and proc.returncode is None:
+    deadline = time.monotonic() + max(0.0, grace_seconds)
+    if proc.returncode is None:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(proc.wait(), timeout=remaining)
+    while is_process_group_alive(pid):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(SYNC_KILL_POLL_SECONDS, remaining))
+
+
+def _reap_pids_nonblocking(pids: list[int]) -> set[int]:
+    reaped: set[int] = set()
+    for pid in pids:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError:
-            proc.kill()
+            done_pid, _ = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError, OSError:
+            reaped.add(pid)
+        else:
+            if done_pid == pid:
+                reaped.add(pid)
+    return reaped
 
-    for task in io_tasks:
-        task.cancel()
 
+def _signal_process_group(proc: asyncio.subprocess.Process, sig: signal.Signals) -> None:
     try:
-        await asyncio.shield(
-            asyncio.wait_for(
-                asyncio.gather(*io_tasks, proc.wait(), return_exceptions=True),
-                timeout=KILL_WAIT_SECONDS,
-            )
-        )
-    except TimeoutError, asyncio.CancelledError:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
         pass
-    finally:
-        _close_process_transport(proc)
+    except OSError:
+        if proc.returncode is None:
+            with suppress(ProcessLookupError, OSError):
+                proc.send_signal(sig)
 
 
 def _close_process_transport(proc: asyncio.subprocess.Process) -> None:
     transport = getattr(proc, "_transport", None)
     if transport is not None:
-        transport.close()
+        with suppress(RuntimeError, OSError):
+            transport.close()

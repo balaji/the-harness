@@ -183,6 +183,8 @@ _SINGLE_KEY_TARGETS: dict[str, str] = {
     "Write": "file_path",
     "Edit": "file_path",
     "Bash": "command",
+    "TaskOutput": "task_id",
+    "TaskStop": "task_id",
     "WebFetch": "url",
     "WebSearch": "query",
 }

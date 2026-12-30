@@ -40,6 +40,7 @@ from the_harness.session import (
 )
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools import (
+    BackgroundTaskManager,
     ToolContext,
     ToolRegistry,
     WebSearchProvider,
@@ -226,6 +227,7 @@ async def _run_eval_async(
         else PermissionPolicy(mode=PermissionMode.auto)
     )
     allowed_read_paths: set[Path] = set()
+    background_tasks = BackgroundTaskManager()
     subagent_runs: list[SubagentTrace] = []
     projected_requests: list[tuple[dict[str, Any], ...]] = []
 
@@ -260,6 +262,7 @@ async def _run_eval_async(
                 subagent_runs=subagent_runs,
                 permission_policy=active_policy,
                 allowed_read_paths=allowed_read_paths,
+                background_tasks=background_tasks,
                 reasoning_effort=reasoning_effort,
                 web_search_provider=active_search,
                 user_config_dir=user_config_dir,
@@ -286,6 +289,7 @@ async def _run_eval_async(
                 workspace_root=resolved_root,
                 lsp_tool=lsp_tool,
                 web_search_provider=active_search,
+                background_tasks=background_tasks,
                 subagent_runner=runner,
                 allowed_read_paths=allowed_read_paths,
                 supports_vision=model_spec.supports_vision,
@@ -305,6 +309,7 @@ async def _run_eval_async(
             )
             events = [event async for event in loop.run(session)]
     finally:
+        await background_tasks.aclose()
         for name in registered_mcp:
             active_registry.unregister(name)
         if owns_mcp and active_mcp is not None:
@@ -405,6 +410,7 @@ def _make_subagent_runner(
     subagent_runs: list[SubagentTrace],
     permission_policy: PermissionPolicy | None = None,
     allowed_read_paths: set[Path] | None = None,
+    background_tasks: BackgroundTaskManager | None = None,
     reasoning_effort: ReasoningEffort = ReasoningEffort.off,
     web_search_provider: WebSearchProvider | None = None,
     user_config_dir: Path | None = None,
@@ -453,6 +459,7 @@ def _make_subagent_runner(
             subagent_runs=subagent_runs,
             permission_policy=shared_policy,
             allowed_read_paths=shared_read_paths,
+            background_tasks=background_tasks,
             reasoning_effort=reasoning_effort,
             web_search_provider=web_search_provider,
             user_config_dir=user_config_dir,
@@ -469,6 +476,7 @@ def _make_subagent_runner(
         sub_ctx = ToolContext(
             workspace_root=workspace_root,
             web_search_provider=web_search_provider,
+            background_tasks=background_tasks,
             subagent_runner=child_runner,
             allowed_read_paths=shared_read_paths,
             user_config_dir=user_config_dir,

@@ -30,7 +30,13 @@ from the_harness.runtime import (
 )
 from the_harness.session import Message, Session, SessionStore
 from the_harness.skills.loader import identified_claude_skills
-from the_harness.tools import FileSnapshot, ToolRegistry, WebSearchProvider, build_default_registry
+from the_harness.tools import (
+    BackgroundTaskManager,
+    FileSnapshot,
+    ToolRegistry,
+    WebSearchProvider,
+    build_default_registry,
+)
 from the_harness.tools.lsp import LSPTool
 
 from .backends import (
@@ -116,6 +122,7 @@ class Harness:
         lsp_tool: LSPTool | None = None,
         mcp_manager: MCPManager | None = None,
         web_search_provider: WebSearchProvider | None = None,
+        background_tasks: BackgroundTaskManager | None = None,
         client: AsyncOpenAI | None = None,
         client_factory: Callable[[Config], AsyncOpenAI] | None = None,
         backend_factory: Callable[..., AgentBackend] | None = None,
@@ -160,6 +167,7 @@ class Harness:
             lsp_tool=lsp_tool,
             mcp_manager=mcp_manager,
             web_search_provider=web_search_provider,
+            background_tasks=background_tasks,
         )
         self._executor = HarnessExecutor(
             workspace_root=self.workspace_root,
@@ -196,6 +204,11 @@ class Harness:
     def session_store(self) -> SessionStore:
         """Return the session store used to persist workspace sessions."""
         return self._session_store
+
+    @property
+    def background_tasks(self) -> BackgroundTaskManager:
+        """Return the harness-scoped background shell task manager."""
+        return self._resources.background_tasks
 
     @property
     def checkpoint_depth(self) -> int:

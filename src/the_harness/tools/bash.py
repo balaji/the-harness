@@ -2,6 +2,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from the_harness.tools._background import BackgroundTaskError
 from the_harness.utils.shell import (
     DEFAULT_SHELL_TIMEOUT,
     combine_shell_streams,
@@ -52,6 +53,14 @@ class BashTool:
                     "or an absolute path (defaults to workspace root)"
                 ),
             },
+            "run_in_background": {
+                "type": "boolean",
+                "description": (
+                    "Optional boolean. When true, launch the command in the background "
+                    "without blocking and return a task ID. Inspect with TaskOutput "
+                    "and terminate with TaskStop."
+                ),
+            },
         },
     }
 
@@ -76,13 +85,43 @@ class BashTool:
             return timeout_error
         assert timeout is not None
 
+        run_in_background, bg_error = _resolve_run_in_background(args)
+        if bg_error is not None:
+            return bg_error
+
         cwd, cwd_error = self._resolve_cwd(args, ctx.workspace_root)
         if cwd_error is not None:
             return cwd_error
         assert cwd is not None
 
+        if run_in_background:
+            bg_timeout = timeout if args.get("timeout") is not None else None
+            return await self._start_background(command, cwd, bg_timeout, ctx)
+
         return await self._run_command(
             command, cwd, timeout, ctx.on_tool_output, ctx.allowed_read_paths
+        )
+
+    async def _start_background(
+        self,
+        command: str,
+        cwd: Path,
+        timeout_seconds: int | None,
+        ctx: ToolContext,
+    ) -> str:
+        manager = ctx.background_tasks
+        if manager is None:
+            return "Error: background tasks are not available in this context"
+        try:
+            info = await manager.start(command, cwd, timeout_seconds=timeout_seconds)
+        except BackgroundTaskError as exc:
+            return f"Error: {exc}"
+        return (
+            f"Started background task {info.task_id} (pid {info.pid}, status: {info.status})\n"
+            f"Command: {info.command}\n"
+            f'Use TaskOutput(task_id="{info.task_id}") to read incremental output '
+            "or TaskOutput() to list all tasks.\n"
+            f'Use TaskStop(task_id="{info.task_id}") to terminate it.'
         )
 
     def _resolve_timeout(self, args: dict[str, Any]) -> tuple[int | None, str | None]:
@@ -150,6 +189,15 @@ class BashTool:
                 else f"Command exited with code {returncode}"
             )
         return formatted or "(no output)"
+
+
+def _resolve_run_in_background(args: dict[str, Any]) -> tuple[bool, str | None]:
+    raw = args.get("run_in_background")
+    if raw is None:
+        return False, None
+    if not isinstance(raw, bool):
+        return False, "Error: run_in_background must be a boolean"
+    return raw, None
 
 
 def _spill_and_truncate(output: str, max_chars: int) -> tuple[str, Path | None]:

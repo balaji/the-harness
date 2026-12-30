@@ -35,6 +35,8 @@ _TOOL_VERBS: dict[str, str] = {
     "Write": "Writing",
     "Edit": "Editing",
     "Bash": "Running",
+    "TaskOutput": "Checking task",
+    "TaskStop": "Stopping task",
     "Glob": "Searching",
     "Grep": "Searching",
     "LSP": "Inspecting",

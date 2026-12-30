@@ -21,7 +21,7 @@ flowchart TD
     tui["tui (Textual UI, Rich)"]
     runtime["runtime (AgentLoop, permissions, retries, budget)"]
     prompt["prompt (system prompt, AGENTS.md/CLAUDE.md)"]
-    tools["tools (Read, Write, Edit, Glob, Grep, Bash, Skill, LSP, MCP, WebFetch, WebSearch)"]
+    tools["tools (Read, Write, Edit, Glob, Grep, Bash, TaskOutput, TaskStop, Skill, LSP, MCP, WebFetch, WebSearch)"]
     session["session (Session model, projection, JSONL store)"]
     skills["skills (SKILL.md loader, fork resolution)"]
     config["config (layered TOML, profiles, switching)"]
@@ -70,7 +70,7 @@ flowchart TD
 
 | Package | Responsibility | Allowed `the_harness.*` Imports |
 | :--- | :--- | :--- |
-| `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `images.py`, `search.py`, `shell.py`, `text.py`). | None |
+| `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `images.py`, `redaction.py`, `search.py`, `shell.py`, `text.py`). | None |
 | `config/` | Layered TOML config, provider/model registries, `[lsp]`, `[mcp]`, `[web_search]`, and `[hooks]` overrides (with project-hook trust settings restricted to user config), env-only key lookup, model switching. | None |
 | `lsp/` | Stdio JSON-RPC 2.0 transport, built-in/custom server specs, lazy multi-language `LSPManager`. | None |
 | `mcp/` | Stdlib MCP client supporting `stdio` (NDJSON JSON-RPC 2.0) and Streamable HTTP (`application/json` & SSE) transports via `MCPManager`. | None |
@@ -85,7 +85,7 @@ flowchart TD
 
 - `__init__.py` — `th` CLI entrypoint, `argparse` definition (`_build_parser`), logging setup, TTY check, dispatch to headless or TUI.
 - `app.py` — Wires `load_config()`, `PermissionPolicy`, `Harness`, and either `HeadlessEventTracker` (`the_loop`) or `HarnessTuiApp` (`run_tui`).
-- `harness/` — High-level `Harness` orchestrator package (`__init__.py` facade, `execution.py` turn/prompt/compaction runners, `resources.py` lazy LSP/MCP/WebSearch/hook lifecycle and secret redaction, `messages.py` prompt/skill/message assembly, `subagents.py` forked skill runner, and `backends.py` CLI backend lifecycle and model switching).
+- `harness/` — High-level `Harness` orchestrator package (`__init__.py` facade, `execution.py` turn/prompt/compaction runners, `resources.py` lazy LSP/MCP/WebSearch/hook and harness-scoped `BackgroundTaskManager` lifecycle plus secret redaction, `messages.py` prompt/skill/message assembly, `subagents.py` forked skill runner, and `backends.py` CLI backend lifecycle and model switching).
 - `headless.py` — Headless `-p` prompt resolution (including stdin), output rendering (`text`, `json`, `stream-json`), and deterministic exit codes.
 - `logging.py` — `configure_logging()`, `suppress_stderr_logging()`, `SecretRedactionFilter`, quiet defaults for `the_harness` and third-party HTTP/SDK loggers.
 

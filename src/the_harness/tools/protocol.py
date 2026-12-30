@@ -10,6 +10,7 @@ from the_harness.utils.files import FileSnapshot
 from the_harness.utils.images import DEFAULT_MAX_IMAGE_BYTES, ImagePayload
 
 if TYPE_CHECKING:
+    from the_harness.tools._background import BackgroundTaskManager
     from the_harness.tools._web_search_providers import WebSearchProvider
     from the_harness.tools.lsp import LSPTool
 
@@ -35,6 +36,7 @@ class ToolContext:
     workspace_root: Path = field(default_factory=Path.cwd)
     lsp_tool: LSPTool | None = None
     web_search_provider: WebSearchProvider | None = None
+    background_tasks: BackgroundTaskManager | None = None
     subagent_runner: SubagentRunner | None = None
     on_tool_output: ToolOutputCallback | None = None
     file_snapshots: dict[Path, FileSnapshot] = field(default_factory=dict)

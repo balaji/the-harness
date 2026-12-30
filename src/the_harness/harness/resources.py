@@ -10,6 +10,7 @@ from the_harness.mcp import MCPManager
 from the_harness.mcp import build_server_specs as build_mcp_server_specs
 from the_harness.runtime import HookRunner, PermissionPolicy
 from the_harness.tools import (
+    BackgroundTaskManager,
     ToolRegistry,
     WebSearchProvider,
     build_mcp_tools,
@@ -66,6 +67,7 @@ class HarnessResources:
         lsp_tool: LSPTool | None = None,
         mcp_manager: MCPManager | None = None,
         web_search_provider: WebSearchProvider | None = None,
+        background_tasks: BackgroundTaskManager | None = None,
     ) -> None:
         self._workspace_root = workspace_root
         self._default_registry = default_registry
@@ -83,7 +85,18 @@ class HarnessResources:
         self._registered_mcp_tools: list[str] = []
         self._web_search_provider = web_search_provider
         self._web_search_initialized = web_search_provider is not None
+        self._background_tasks = (
+            background_tasks
+            if background_tasks is not None
+            else BackgroundTaskManager(get_secrets=get_secrets)
+        )
+        self._owns_background_tasks = background_tasks is None
         self._hook_runner: HookRunner | None = None
+
+    @property
+    def background_tasks(self) -> BackgroundTaskManager:
+        """Return the harness-scoped ``BackgroundTaskManager``."""
+        return self._background_tasks
 
     @property
     def lsp_tool_if_initialized(self) -> LSPTool | None:
@@ -172,24 +185,32 @@ class HarnessResources:
             return registry
 
     def close(self, registry: ToolRegistry) -> None:
-        """Synchronously unregister MCP tools and close owned MCP and LSP resources."""
+        """Synchronously unregister MCP tools and close owned MCP, background, and LSP resources."""
         try:
             self._unregister_mcp_tools(registry)
             if self._owns_mcp_manager and self._mcp_manager is not None:
                 self._mcp_manager.close()
             self._reset_mcp_state()
         finally:
-            self._close_lsp_if_owned()
+            try:
+                if self._owns_background_tasks:
+                    self._background_tasks.close()
+            finally:
+                self._close_lsp_if_owned()
 
     async def aclose(self, registry: ToolRegistry) -> None:
-        """Asynchronously unregister MCP tools and close owned MCP and LSP resources."""
+        """Asynchronously unregister MCP tools and close owned MCP, background, and LSP resources."""
         try:
             self._unregister_mcp_tools(registry)
             if self._owns_mcp_manager and self._mcp_manager is not None:
                 await asyncio.to_thread(self._mcp_manager.close)
             self._reset_mcp_state()
         finally:
-            self._close_lsp_if_owned()
+            try:
+                if self._owns_background_tasks:
+                    await self._background_tasks.aclose()
+            finally:
+                self._close_lsp_if_owned()
 
     def _get_or_create_mcp_manager(self, config: Config) -> MCPManager | None:
         if self._mcp_manager is not None:

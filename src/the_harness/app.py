@@ -140,7 +140,9 @@ def the_loop(  # noqa: PLR0913
         on_complete(session)
 
     try:
-        result = asyncio.run(harness.run_prompt(prompt, on_event=on_event, on_complete=_finish))
+        result = asyncio.run(
+            _run_headless_prompt(harness, prompt, on_event=on_event, on_complete=_finish)
+        )
     except KeyboardInterrupt:
         tracker.mark_interrupted()
         result = tracker.content
@@ -277,6 +279,19 @@ def subagent_messages(
 ) -> list[ChatCompletionMessageParam]:
     """Build the initial, isolated conversation for a forked skill subagent."""
     return Harness(workspace_root=workspace_root).subagent_messages(body)
+
+
+async def _run_headless_prompt(
+    harness: Harness,
+    prompt: str,
+    *,
+    on_event: Any,
+    on_complete: Any,
+) -> str | None:
+    try:
+        return await harness.run_prompt(prompt, on_event=on_event, on_complete=on_complete)
+    finally:
+        await harness.aclose()
 
 
 def _bind_resumed_or_exit(harness: Harness, session: Session) -> None:

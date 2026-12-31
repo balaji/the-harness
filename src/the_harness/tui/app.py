@@ -34,6 +34,7 @@ from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.continuation import CONTINUATION_PROMPT_TEXT
 from the_harness.tui.event_controller import TranscriptEventController
 from the_harness.tui.exit_guard import ExitConfirmGuard
+from the_harness.tui.export import run_export_command
 from the_harness.tui.help import render_help_content
 from the_harness.tui.hydration import hydrate_transcript, status_updates_for_session
 from the_harness.tui.notices import mount_notice
@@ -375,6 +376,8 @@ class HarnessTuiApp(App[None]):
             self._turn_worker = self._run_compact(args)
         elif command == "diff":
             self._run_diff()
+        elif command == "export":
+            self._run_export(args)
         elif command == "help":
             await self._run_help()
         elif command == "resume":
@@ -638,6 +641,18 @@ class HarnessTuiApp(App[None]):
             report,
             transcript=self.query_one("#transcript", TranscriptView),
             composer=self.query_one("#composer", PromptComposer),
+        )
+
+    @work(exclusive=True, group="turn")
+    async def _run_export(self, args: str) -> None:
+        await run_export_command(
+            self._harness,
+            args,
+            ensure_session=self._ensure_session,
+            turn_errors=self._event_controller.turn_errors,
+            transcript=self.query_one("#transcript", TranscriptView),
+            composer=self.query_one("#composer", PromptComposer),
+            is_mounted=lambda: self.is_running,
         )
 
     @work(exclusive=True, group="turn")

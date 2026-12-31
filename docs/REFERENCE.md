@@ -86,6 +86,7 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | `/cost` | Open a dismissible overlay dialog above the composer showing session token usage and estimated USD cost breakdown (including per-model totals after switches; `Esc`/`Enter`/`q`/click hint to dismiss). |
 | `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
 | `/exit` | Exit `the-harness`. |
+| `/export` | Export the active transcript as redacted Markdown or JSON (`/export [md\|json] [path]`, defaulting to `md` and `<session-id>.<ext>` in `workspace_root`). Writes atomically with mode `0600` and rejects unsafe overwrites, symlinks, directories, sensitive paths, `.git/`, and internal session storage paths. |
 | `/help` | Open a scrollable, dismissible overlay dialog displaying built-in slash commands, loaded skills, `!command` usage, and active keybindings (`↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `Esc`/`Enter`/`q`) without starting an LLM turn. |
 | `/model` | Open the interactive filterable model picker (`/model`, `/model <query>` — `↑`/`↓`, `PgUp`/`PgDn`, live filter, `Enter` select, `Esc` cancel), or switch directly with `/model <id>`, `/model <provider>:<id>` (including unlisted models), or `/model <#>`. |
 | `/reasoning` | Open the interactive reasoning picker (`/reasoning` — `↑`/`↓`, `Enter` select, `Esc` cancel), or set explicitly with `/reasoning off\|minimal\|low\|medium\|high\|xhigh\|max`. |

@@ -101,10 +101,13 @@ from the_harness.runtime.permissions import (
     next_permission_mode,
 )
 from the_harness.runtime.pricing import (
+    display_model_key,
     format_cost_report,
     format_usage_summary,
     format_usd,
     is_model_priced,
+    resolve_model_billing_mode,
+    resolve_spec_for_key,
 )
 from the_harness.runtime.reasoning import (
     REASONING_EFFORT_CYCLE,
@@ -191,6 +194,7 @@ __all__ = [
     "clamp_reasoning_effort",
     "classify_execution_result",
     "create_cli_backend",
+    "display_model_key",
     "estimate_assistant_output_tokens",
     "estimate_message_tokens",
     "estimate_request_tokens",
@@ -215,6 +219,8 @@ __all__ = [
     "prepare_request_messages",
     "redact_secrets",
     "resolve_context_budget",
+    "resolve_model_billing_mode",
+    "resolve_spec_for_key",
     "session_has_images",
     "session_has_pending_images",
 ]

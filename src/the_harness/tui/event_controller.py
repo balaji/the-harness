@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from the_harness.runtime import (
@@ -47,6 +49,16 @@ if TYPE_CHECKING:
 CANCELLED_TOOL_RESULT = "Cancelled by user"
 
 
+@dataclass(frozen=True)
+class RecordedTurnError:
+    """Captured runtime turn error recorded for transcript export."""
+
+    turn: int
+    cause: str
+    message: str
+    timestamp: str
+
+
 class TranscriptEventController:
     """Projects runtime ``AgentEvent`` updates onto transcript and status bar widgets."""
 
@@ -73,7 +85,13 @@ class TranscriptEventController:
         self._tool_cards: dict[str, ToolCard] = {}
         self._pending_tool_args: dict[str, str] = {}
         self._session_created_files: dict[Path, None] = {}
+        self._turn_errors: list[RecordedTurnError] = []
         self._pending_continuation: ContinuationReason | None = None
+
+    @property
+    def turn_errors(self) -> tuple[RecordedTurnError, ...]:
+        """Return runtime turn errors captured during the current session."""
+        return tuple(self._turn_errors)
 
     def consume_pending_continuation(self) -> ContinuationReason | None:
         """Return and clear any pending continuation reason from the finished stream."""
@@ -111,6 +129,7 @@ class TranscriptEventController:
         self._tool_cards.clear()
         self._pending_tool_args.clear()
         self._session_created_files.clear()
+        self._turn_errors.clear()
         self._pending_continuation = None
         self._activity.reset()
 
@@ -266,6 +285,14 @@ class TranscriptEventController:
         event: TurnError,
     ) -> None:
         await self.finalize_assistant()
+        self._turn_errors.append(
+            RecordedTurnError(
+                turn=event.turn,
+                cause=event.cause,
+                message=event.message,
+                timestamp=datetime.now(UTC).isoformat(),
+            )
+        )
         if event.cause == "max_turns":
             self._pending_continuation = "max_turns"
             await transcript.mount(TranscriptNotice(event.message, classes="notice-warning"))

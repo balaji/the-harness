@@ -270,6 +270,7 @@ class HarnessExecutor:
             web_search_provider=self._resources.get_web_search_provider(),
             background_tasks=self._resources.background_tasks,
             subagent_runner=runner,
+            user_input_callback=self._backends.user_input_callback,
             file_snapshots=self._file_snapshots,
             allowed_read_paths=allowed_read_paths,
             supports_vision=config.active_model_spec().supports_vision,

@@ -12,6 +12,7 @@ from the_harness.tui.model_picker import ModelPicker
 from the_harness.tui.reasoning_picker import ReasoningPicker
 from the_harness.tui.rewind_picker import RewindPicker
 from the_harness.tui.session_picker import SessionPicker
+from the_harness.tui.user_input import UserInputPrompt
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
         ApprovalDecision,
         ApprovalRequest,
         ReasoningEffort,
+        UserInputRequest,
+        UserInputResponse,
         UserTurnEntry,
     )
     from the_harness.session import SessionSummary
@@ -52,7 +55,9 @@ class OverlayController:
         self._refocus_composer = refocus_composer
         self._on_overlay_change = on_overlay_change
         self._approval_lock = asyncio.Lock()
+        self._user_input_lock = asyncio.Lock()
         self._active_approval: ApprovalPrompt | None = None
+        self._active_user_input: UserInputPrompt | None = None
         self._active_continuation: ContinuationPrompt | None = None
         self._active_model_picker: ModelPicker | None = None
         self._active_reasoning_picker: ReasoningPicker | None = None
@@ -65,6 +70,7 @@ class OverlayController:
         """Return whether an approval prompt, continuation prompt, or picker overlay is open."""
         return (
             self._active_approval is not None
+            or self._active_user_input is not None
             or self._active_continuation is not None
             or self._active_model_picker is not None
             or self._active_reasoning_picker is not None
@@ -74,16 +80,19 @@ class OverlayController:
         )
 
     def cancel_approval(self) -> None:
-        """Deny the active approval prompt or stop an active continuation prompt."""
+        """Deny the active approval prompt or cancel active user-input/continuation prompts."""
         if self._active_approval is not None:
             self._active_approval.cancel()
+        if self._active_user_input is not None:
+            self._active_user_input.cancel()
         if self._active_continuation is not None:
             self._active_continuation.cancel()
 
     def cancel_active(self) -> bool:
-        """Deny an open approval/continuation prompt or dismiss any active picker overlay."""
+        """Deny an open approval/input/continuation prompt or dismiss any active picker overlay."""
         for overlay in (
             self._active_approval,
+            self._active_user_input,
             self._active_continuation,
             self._active_model_picker,
             self._active_reasoning_picker,
@@ -121,6 +130,27 @@ class OverlayController:
             if decision.action in {"allow_once", "allow_session"}:
                 self._on_tool_approved(request.tool_call_id)
             return decision
+
+    async def request_user_input(self, request: UserInputRequest) -> UserInputResponse:
+        """Mount an inline user-input prompt serially and return the user's answers."""
+        async with self._user_input_lock:
+            transcript = self._get_transcript()
+            prompt = UserInputPrompt(request)
+            self._active_user_input = prompt
+            self._on_overlay_change()
+            await transcript.mount(prompt)
+            transcript.follow_if_enabled(force=True)
+            try:
+                response = await prompt.wait_for_response()
+            finally:
+                self._active_user_input = None
+                if prompt.is_mounted:
+                    await prompt.remove()
+                self._on_overlay_change()
+                self._refocus_composer()
+            if request.tool_call_id is not None:
+                self._on_tool_approved(request.tool_call_id)
+            return response
 
     async def request_continuation(
         self,

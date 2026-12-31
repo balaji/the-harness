@@ -195,9 +195,19 @@ def _tool_guidance_lines(tool_set: set[str]) -> list[str]:
         )
     if "Skill" in tool_set:
         lines.append("- Use `Skill` when a listed skill matches the user's request.")
+    lines.extend(_extra_tool_guidance(tool_set))
+    return lines
+
+
+def _extra_tool_guidance(tool_set: set[str]) -> list[str]:
+    lines: list[str] = []
     if "Subagent" in tool_set:
         lines.append(
             '- Use `Subagent` to delegate focused research or bounded subtasks in an isolated context when you want a concise answer without filling the main conversation; pass `allowed_tools` (e.g. `["Read", "Glob", "Grep", "LSP"]`) for read-only exploration.'
+        )
+    if "AskQuestion" in tool_set:
+        lines.append(
+            "- Use `AskQuestion` when requirements are genuinely ambiguous and you need the user to choose among options or supply missing details before proceeding."
         )
     if "WebFetch" in tool_set:
         lines.append(

@@ -8,6 +8,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from the_harness.runtime.backends._acp_elicitation import (
+    encode_elicitation_response,
+    parse_elicitation_request,
+)
 from the_harness.runtime.backends._acp_protocol import (
     AcpConfigOption,
     AcpEffortState,
@@ -56,7 +60,9 @@ from the_harness.runtime.events import (
     TurnError,
     TurnStart,
     TurnUsage,
+    UserInputRequired,
 )
+from the_harness.runtime.user_input import UserInputResponse
 from the_harness.session import Session, TokenUsage, ToolCallRecord
 from the_harness.tools.protocol import ToolContext
 
@@ -67,6 +73,7 @@ if TYPE_CHECKING:
     from the_harness.config import Config, ProviderProfile, TransportKind
     from the_harness.runtime.permissions import PermissionMode, PermissionPolicy
     from the_harness.runtime.reasoning import ReasoningEffort
+    from the_harness.runtime.user_input import UserInputCallback
 
 HANDSHAKE_TIMEOUT_SECONDS = 20.0
 CANCEL_WAIT_TIMEOUT_SECONDS = 2.0
@@ -97,18 +104,20 @@ class _AcpTurnState:
 class AgyAcpBackend:
     """Zero-SDK JSON-RPC 2.0 ACP backend driving ``agy acp`` over stdio."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         config: Config,
         *,
         workspace_root: Path,
         permission_policy: PermissionPolicy,
+        user_input_callback: UserInputCallback | None = None,
         max_turns: int | None = None,
         skip_preflight: bool = False,
     ) -> None:
         self._config = config
         self._workspace_root = workspace_root.resolve()
         self._permission_policy = permission_policy
+        self._user_input_callback = user_input_callback
         self._max_turns = max_turns
         self._proc: StdioJsonProcess | None = None
         self._active_session_id: str | None = None
@@ -162,6 +171,10 @@ class AgyAcpBackend:
         """Record the desired effort override to sync before the next prompt."""
         self._desired_effort = effort
         self._last_synced_effort = None
+
+    def set_user_input_callback(self, callback: UserInputCallback | None) -> None:
+        """Attach or clear the async callback used for ACP ``elicitation/create`` prompts."""
+        self._user_input_callback = callback
 
     async def preflight(self) -> None:
         """Verify ``agy`` binary availability and authentication status."""
@@ -263,7 +276,13 @@ class AgyAcpBackend:
         proc = await StdioJsonProcess.spawn(cmd, self._workspace_root, env=env)
         self._proc = proc
         try:
-            init_resp = await self._send_request(proc, encode_initialize_request(self._alloc_id()))
+            init_resp = await self._send_request(
+                proc,
+                encode_initialize_request(
+                    self._alloc_id(),
+                    enable_elicitation=self._user_input_callback is not None,
+                ),
+            )
             agent_caps = init_resp.get("agentCapabilities")
             self._supports_load_session = bool(
                 isinstance(agent_caps, Mapping) and agent_caps.get("loadSession")
@@ -478,6 +497,9 @@ class AgyAcpBackend:
         elif method == "session/request_permission" and "id" in msg:
             async for event in self._handle_permission_request(proc, msg, state):
                 yield event
+        elif method == "elicitation/create" and "id" in msg:
+            async for event in self._handle_elicitation_request(proc, msg, state):
+                yield event
         elif method and "id" in msg:
             await proc.write_json(encode_method_not_found_error(msg["id"], str(method)))
 
@@ -532,6 +554,35 @@ class AgyAcpBackend:
             options, allowed=decision.allowed, allow_session=decision.allow_session
         )
         await proc.write_json(encode_permission_response(req_id, option_id=option_id))
+
+    async def _handle_elicitation_request(
+        self,
+        proc: StdioJsonProcess,
+        msg: Mapping[str, Any],
+        state: _AcpTurnState,
+    ) -> AsyncIterator[AgentEvent]:
+        req_id = msg["id"]
+        request = parse_elicitation_request(msg)
+        if request is None:
+            await proc.write_json(encode_elicitation_response(req_id, UserInputResponse.decline()))
+            return
+        callback = self._user_input_callback
+        if callback is None:
+            await proc.write_json(encode_elicitation_response(req_id, UserInputResponse.cancel()))
+            return
+        yield UserInputRequired(
+            turn=state.turn,
+            request_id=request.request_id,
+            tool_call_id=request.tool_call_id,
+            message=request.message,
+            question_count=len(request.questions),
+        )
+        try:
+            response = await callback(request)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("User input callback failed for %s: %s", req_id, exc)
+            response = UserInputResponse.cancel()
+        await proc.write_json(encode_elicitation_response(req_id, response))
 
     async def _cancel_turn_proc(
         self,

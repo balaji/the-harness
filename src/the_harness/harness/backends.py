@@ -13,6 +13,7 @@ from the_harness.runtime import (
     AgentEvent,
     PermissionPolicy,
     ReasoningEffort,
+    UserInputCallback,
     create_cli_backend,
 )
 from the_harness.session import ImageBlock, Session
@@ -115,7 +116,20 @@ class CliBackendManager:
         self._backend_factory = backend_factory
         self._backend: AgentBackend | None = None
         self._desired_effort: ReasoningEffort | None = None
+        self._user_input_callback: UserInputCallback | None = None
         self.preflight_verified_provider: str | None = None
+
+    @property
+    def user_input_callback(self) -> UserInputCallback | None:
+        """Return the async callback used for delegated CLI user-input prompts."""
+        return self._user_input_callback
+
+    def set_user_input_callback(self, callback: UserInputCallback | None) -> None:
+        """Store ``callback`` and forward it to the active CLI backend if supported."""
+        self._user_input_callback = callback
+        setter = getattr(self._backend, "set_user_input_callback", None)
+        if callable(setter):
+            setter(callback)
 
     @property
     def desired_effort(self) -> ReasoningEffort | None:
@@ -198,17 +212,26 @@ class CliBackendManager:
                 max_turns=max_turns,
             )
             self._apply_desired_effort()
+            self._apply_user_input_callback()
             return self._backend
         skip_preflight = self.preflight_verified_provider == config.provider
         self._backend = create_cli_backend(
             config,
             workspace_root=workspace_root,
             permission_policy=permission_policy,
+            user_input_callback=self._user_input_callback,
             max_turns=max_turns,
             skip_preflight=skip_preflight,
         )
         self._apply_desired_effort()
         return self._backend
+
+    def _apply_user_input_callback(self) -> None:
+        if self._user_input_callback is None:
+            return
+        setter = getattr(self._backend, "set_user_input_callback", None)
+        if callable(setter):
+            setter(self._user_input_callback)
 
     def _apply_desired_effort(self) -> None:
         if self._desired_effort is None:

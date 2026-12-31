@@ -201,7 +201,20 @@ def _extract_known_target(name: str, args: dict[str, Any]) -> str:
         return _format_lsp_target(args)
     if name == "Skill":
         return _format_skill_target(args)
+    if name in {"AskQuestion", "ask_question"}:
+        return _format_ask_question_target(args)
     return ""
+
+
+def _format_ask_question_target(args: dict[str, Any]) -> str:
+    questions = args.get("questions")
+    if not isinstance(questions, list) or not questions:
+        return ""
+    first = questions[0]
+    prompt = _non_empty_str(first.get("question")) if isinstance(first, dict) else ""
+    if len(questions) == 1:
+        return prompt
+    return f"{prompt} (+{len(questions) - 1} more)" if prompt else f"{len(questions)} questions"
 
 
 def _format_search_target(args: dict[str, Any]) -> str:

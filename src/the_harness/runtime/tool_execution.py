@@ -11,6 +11,7 @@ from the_harness.runtime.events import (
     ApprovalRequired,
     ToolCallStatus,
     ToolOutputDelta,
+    UserInputRequired,
 )
 from the_harness.runtime.permissions import (
     ApprovalRequest,
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools import Tool, ToolContext, ToolRegistry
     from the_harness.tools.protocol import ToolOutputStream
+    from the_harness.tools.user_input import UserInputRequest, UserInputResponse
     from the_harness.utils.images import ImagePayload
 
 
@@ -206,6 +208,7 @@ async def execute_prepared_to_queue(  # noqa: PLR0913
 ) -> tuple[str, tuple[ImagePayload, ...]]:
     """Execute a prepared tool call, forwarding output chunks as ``ToolOutputDelta`` events."""
     prior_callback = exec_ctx.ctx.on_tool_output
+    prior_user_input = exec_ctx.ctx.user_input_callback
     call_images: list[ImagePayload] = []
 
     async def _on_output(stream: ToolOutputStream, chunk: str) -> None:
@@ -223,6 +226,29 @@ async def execute_prepared_to_queue(  # noqa: PLR0913
             if inspect.isawaitable(result):
                 await result
 
-    call_ctx = replace(exec_ctx.ctx, on_tool_output=_on_output, result_images=call_images)
+    async def _on_user_input(request: UserInputRequest) -> UserInputResponse:
+        assert prior_user_input is not None
+        scoped = (
+            request
+            if request.tool_call_id == tool_call.id
+            else replace(request, tool_call_id=tool_call.id)
+        )
+        queue.put_nowait(
+            UserInputRequired(
+                turn=turn,
+                request_id=scoped.request_id,
+                tool_call_id=scoped.tool_call_id,
+                message=scoped.message,
+                question_count=len(scoped.questions),
+            )
+        )
+        return await prior_user_input(scoped)
+
+    call_ctx = replace(
+        exec_ctx.ctx,
+        on_tool_output=_on_output,
+        user_input_callback=_on_user_input if prior_user_input is not None else None,
+        result_images=call_images,
+    )
     result = await exec_ctx.registry.execute_prepared(tool, args, call_ctx)
     return result, tuple(call_images)

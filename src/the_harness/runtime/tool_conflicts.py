@@ -18,7 +18,7 @@ AccessMode = Literal["read", "write", "barrier"]
 
 _PATH_WRITE_TOOLS: frozenset[str] = frozenset({"Write", "Edit"})
 _DEFAULT_ROOT_READ_TOOLS: frozenset[str] = frozenset({"Glob", "Grep"})
-_BARRIER_READ_TOOLS: frozenset[str] = frozenset({"Skill", "Subagent"})
+_BARRIER_READ_TOOLS: frozenset[str] = frozenset({"Skill", "Subagent", "AskQuestion"})
 
 
 @dataclass(frozen=True)

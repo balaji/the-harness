@@ -80,7 +80,7 @@ if TYPE_CHECKING:
 
     from the_harness.config import ConfiguredModel
     from the_harness.harness import Harness
-    from the_harness.runtime import ApprovalCallback
+    from the_harness.runtime import ApprovalCallback, UserInputCallback
     from the_harness.session import Session
     from the_harness.tui.clipboard import ClipboardImageReader
     from the_harness.tui.info_dialog import InfoDialog
@@ -142,6 +142,7 @@ class HarnessTuiApp(App[None]):
         self._clipboard_reader = clipboard_reader
         self._clock = clock
         self._previous_approval_callback: ApprovalCallback | None = None
+        self._previous_user_input_callback: UserInputCallback | None = None
         self._turn_worker: Worker[None] | None = None
         self._pending_queued_dispatch: QueuedPrompt | None = None
         self._last_listed_models: tuple[ConfiguredModel, ...] | None = None
@@ -192,6 +193,8 @@ class HarnessTuiApp(App[None]):
         policy = self._harness.permission_policy
         self._previous_approval_callback = policy.approval_callback
         policy.approval_callback = self._overlays.request_approval
+        self._previous_user_input_callback = self._harness.user_input_callback
+        self._harness.user_input_callback = self._overlays.request_user_input
         self.query_one("#composer", PromptComposer).focus_input()
         was_resumed = self._session is not None
         if self._session is None:
@@ -226,6 +229,7 @@ class HarnessTuiApp(App[None]):
         finally:
             self._harness.reset_turn_state()
             self._harness.permission_policy.approval_callback = self._previous_approval_callback
+            self._harness.user_input_callback = self._previous_user_input_callback
             self._logging_stack.close()
 
     def action_cancel_active(self) -> None:

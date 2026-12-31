@@ -252,6 +252,7 @@ ToolCard:focus .tool-card-header {
 }
 ToolCard.status-running { border-left: outer $accent; }
 ToolCard.status-awaiting-approval { border-left: outer $warning; }
+ToolCard.status-awaiting-input { border-left: outer $primary; }
 ToolCard.status-success { border-left: outer $success; }
 ToolCard.status-error { border-left: outer $error; }
 ToolCard.status-timeout { border-left: outer $warning; }
@@ -499,6 +500,76 @@ ContinuationPrompt {
 .continuation-option { height: 1; padding: 0 1; color: $text; }
 .continuation-option.selected { background: transparent; color: $primary; text-style: bold; }
 .continuation-hint { height: 1; margin: 1 0 0 0; color: $text-muted; }
+"""
+
+USER_INPUT_PROMPT_CSS = """
+UserInputPrompt {
+    height: auto;
+    margin: 1 0 0 0;
+    padding: 1;
+    border: round $primary;
+    background: $surface;
+}
+#user-input-header {
+    height: auto;
+    text-style: bold;
+    color: $primary;
+}
+.user-input-message {
+    height: auto;
+    color: $text-muted;
+    margin: 0 0 1 0;
+}
+.user-input-question {
+    height: auto;
+    color: $text;
+    text-style: bold;
+    margin: 0 0 1 0;
+}
+.user-input-panel.hidden {
+    display: none;
+}
+.user-input-options {
+    height: auto;
+}
+.user-input-option {
+    height: 1;
+    padding: 0 1;
+    color: $text;
+}
+.user-input-option.selected {
+    background: transparent;
+    color: $primary;
+    text-style: bold;
+}
+.user-input-other-row {
+    height: 1;
+    layout: horizontal;
+}
+.user-input-other-prefix {
+    width: auto;
+    height: 1;
+    color: $text;
+}
+.user-input-option.selected .user-input-other-prefix {
+    text-style: bold;
+}
+.user-input-other-input {
+    width: 1fr;
+    height: 1;
+    border: none;
+    padding: 0;
+    background: transparent;
+}
+.user-input-other-input:focus {
+    border: none;
+    background: transparent;
+}
+#user-input-hint {
+    height: 1;
+    margin: 1 0 0 0;
+    color: $text-muted;
+}
 """
 
 REWIND_PICKER_CSS = """

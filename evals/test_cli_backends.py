@@ -14,6 +14,9 @@ from the_harness.runtime import (
     ReasoningEffort,
     TurnComplete,
     TurnError,
+    UserInputRequest,
+    UserInputRequired,
+    UserInputResponse,
     preflight_cli_backend_sync,
 )
 
@@ -79,6 +82,52 @@ def test_agy_acp_effort_config_options(tmp_path: Path) -> None:
             assert supported is True
             assert ReasoningEffort.low in allowed
             assert label == "low"
+        finally:
+            await harness.aclose()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.eval
+def test_agy_acp_elicitation_roundtrip(tmp_path: Path) -> None:
+    config = _load_cli_config("agy", tmp_path)
+    received: list[UserInputRequest] = []
+
+    async def _answer(request: UserInputRequest) -> UserInputResponse:
+        received.append(request)
+        answers = {}
+        for question in request.questions:
+            if question.multi_select and len(question.options) >= 2:
+                answers[question.key] = (question.options[0].value, question.options[1].value)
+            elif question.options:
+                answers[question.key] = question.options[0].value
+            else:
+                answers[question.key] = "confirmed"
+        return UserInputResponse.accept(answers)
+
+    async def _run() -> None:
+        harness = Harness(
+            config=config,
+            workspace_root=tmp_path,
+            permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+        )
+        harness.user_input_callback = _answer
+        try:
+            session = harness.create_session()
+            session.add_user_message(
+                "Ask me a single interactive multiple-choice question allowing multiple "
+                "selections from Red, Green, and Blue, then repeat the options I picked."
+            )
+            events = [e async for e in harness.stream(session)]
+            errors = [e for e in events if isinstance(e, TurnError)]
+            assert not errors, f"Unexpected errors: {errors}"
+            assert received, "Expected an ACP elicitation/create request"
+            assert any(isinstance(e, UserInputRequired) for e in events)
+            done = next(e for e in events if isinstance(e, TurnComplete))
+            assert done.content
+            lowered = done.content.lower()
+            assert "red" in lowered
+            assert "green" in lowered
         finally:
             await harness.aclose()
 

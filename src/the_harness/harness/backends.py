@@ -7,7 +7,14 @@ from typing import TYPE_CHECKING
 
 from the_harness.config import Config, ConfigError, switch_config_model
 from the_harness.prompt import resolve_prompt_mentions
-from the_harness.runtime import AgentBackend, AgentEvent, PermissionPolicy, create_cli_backend
+from the_harness.runtime import (
+    AcpEffortState,
+    AgentBackend,
+    AgentEvent,
+    PermissionPolicy,
+    ReasoningEffort,
+    create_cli_backend,
+)
 from the_harness.session import ImageBlock, Session
 
 from .subagents import drain_events
@@ -107,7 +114,57 @@ class CliBackendManager:
     def __init__(self, *, backend_factory: Callable[..., AgentBackend] | None = None) -> None:
         self._backend_factory = backend_factory
         self._backend: AgentBackend | None = None
+        self._desired_effort: ReasoningEffort | None = None
         self.preflight_verified_provider: str | None = None
+
+    @property
+    def desired_effort(self) -> ReasoningEffort | None:
+        """Return the pending or active user-selected effort override for CLI backends."""
+        return self._desired_effort
+
+    @property
+    def has_config_options(self) -> bool:
+        """Return ``True`` when the active CLI backend has reported ACP ``configOptions``."""
+        return bool(getattr(self._backend, "has_config_options", False))
+
+    @property
+    def has_pending_effort(self) -> bool:
+        """Return ``True`` when the active CLI backend has an unsynced user effort override."""
+        return bool(getattr(self._backend, "has_pending_effort", False))
+
+    def effort_state(self) -> AcpEffortState | None:
+        """Return the active CLI backend's reported effort state, if any."""
+        state = getattr(self._backend, "effort_state", None)
+        return state if isinstance(state, AcpEffortState) else None
+
+    async def ensure_connected(
+        self,
+        config: Config,
+        session: Session,
+        *,
+        workspace_root: Path,
+        permission_policy: PermissionPolicy,
+        max_turns: int,
+    ) -> bool:
+        """Start or reuse the active CLI backend session so ``configOptions`` are loaded."""
+        backend = self.get_or_create(
+            config,
+            workspace_root=workspace_root,
+            permission_policy=permission_policy,
+            max_turns=max_turns,
+        )
+        connector = getattr(backend, "ensure_connected", None)
+        if not callable(connector):
+            return self.has_config_options
+        await connector(session)
+        return self.has_config_options
+
+    def set_reasoning_effort(self, effort: ReasoningEffort | None) -> None:
+        """Store ``effort`` and forward it to the active CLI backend if supported."""
+        self._desired_effort = effort
+        setter = getattr(self._backend, "set_reasoning_effort", None)
+        if callable(setter):
+            setter(effort)
 
     def preflight_sync(
         self,
@@ -140,6 +197,7 @@ class CliBackendManager:
                 permission_policy=permission_policy,
                 max_turns=max_turns,
             )
+            self._apply_desired_effort()
             return self._backend
         skip_preflight = self.preflight_verified_provider == config.provider
         self._backend = create_cli_backend(
@@ -149,7 +207,15 @@ class CliBackendManager:
             max_turns=max_turns,
             skip_preflight=skip_preflight,
         )
+        self._apply_desired_effort()
         return self._backend
+
+    def _apply_desired_effort(self) -> None:
+        if self._desired_effort is None:
+            return
+        setter = getattr(self._backend, "set_reasoning_effort", None)
+        if callable(setter):
+            setter(self._desired_effort)
 
     def close_sync(self) -> None:
         """Synchronously close and clear the active CLI backend if one is running."""

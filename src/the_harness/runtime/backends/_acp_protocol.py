@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.permissions import PermissionMode
+from the_harness.runtime.reasoning import ReasoningEffort
 from the_harness.session import ImageBlock, TokenUsage
 
 if TYPE_CHECKING:
@@ -23,6 +26,56 @@ _MODE_CANDIDATES: dict[PermissionMode, tuple[str, ...]] = {
     PermissionMode.auto_edit: ("accept-edits", "accept_edits", "auto_edit", "auto-edit", "code"),
     PermissionMode.auto: ("auto", "full_auto", "yolo", "default"),
 }
+_ACP_EFFORT_TO_ENUM: dict[str, ReasoningEffort] = {
+    "none": ReasoningEffort.off,
+    "minimal": ReasoningEffort.minimal,
+    "low": ReasoningEffort.low,
+    "medium": ReasoningEffort.medium,
+    "high": ReasoningEffort.high,
+    "xhigh": ReasoningEffort.xhigh,
+    "max": ReasoningEffort.max,
+}
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class AcpConfigOption:
+    """Single select-style option advertised in ACP ``configOptions``."""
+
+    id: str
+    category: str | None
+    current_value: str | None
+    option_values: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AcpEffortState:
+    """Live effort (``thought_level``) state reported by an ACP backend session."""
+
+    config_id: str
+    available: tuple[str, ...] = ()
+    current: str | None = None
+    default: str | None = None
+
+    @property
+    def enum_options(self) -> tuple[ReasoningEffort, ...]:
+        """Return advertised effort values mapped to ``ReasoningEffort`` in server order."""
+        return effort_values_to_enum(self.available)
+
+    @property
+    def current_enum(self) -> ReasoningEffort | None:
+        """Return the active backend value mapped to ``ReasoningEffort``, if recognized."""
+        if not self.current:
+            return None
+        return _ACP_EFFORT_TO_ENUM.get(self.current.strip().lower())
+
+    @property
+    def default_enum(self) -> ReasoningEffort | None:
+        """Return the model's initial backend default mapped to ``ReasoningEffort``."""
+        if not self.default:
+            return None
+        return _ACP_EFFORT_TO_ENUM.get(self.default.strip().lower())
 
 
 def build_agy_acp_command(profile: ProviderProfile) -> tuple[str, ...]:
@@ -90,6 +143,21 @@ def encode_session_set_model_request(req_id: int, session_id: str, model_id: str
         "id": req_id,
         "method": "session/set_model",
         "params": {"sessionId": session_id, "modelId": model_id},
+    }
+
+
+def encode_session_set_config_option_request(
+    req_id: int,
+    session_id: str,
+    config_id: str,
+    value: str,
+) -> dict[str, Any]:
+    """Encode an ACP ``session/set_config_option`` request."""
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": "session/set_config_option",
+        "params": {"sessionId": session_id, "configId": config_id, "value": value},
     }
 
 
@@ -206,6 +274,26 @@ def extract_acp_usage(payload: Mapping[str, Any] | None) -> TokenUsage | None:
     )
 
 
+def extract_acp_context_used(payload: Mapping[str, Any] | None) -> int | None:
+    """Extract current context occupancy (``used``) from an ACP ``usage_update`` payload."""
+    return _optional_non_negative_int(payload, "used")
+
+
+def extract_acp_context_window(payload: Mapping[str, Any] | None) -> int | None:
+    """Extract context window capacity (``size``) from an ACP ``usage_update`` payload."""
+    value = _optional_non_negative_int(payload, "size")
+    return value if value is not None and value > 0 else None
+
+
+def _optional_non_negative_int(payload: Mapping[str, Any] | None, key: str) -> int | None:
+    if not isinstance(payload, Mapping):
+        return None
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return max(int(value), 0)
+
+
 def extract_acp_content_text(content: Any) -> str:
     """Extract displayable text from ACP tool call or message content payloads."""
     if content is None:
@@ -225,6 +313,96 @@ def extract_acp_content_text(content: Any) -> str:
     if isinstance(content, list):
         return "\n".join(part for item in content if (part := extract_acp_content_text(item)))
     return str(content)
+
+
+def parse_acp_config_options(payload: Mapping[str, Any] | None) -> tuple[AcpConfigOption, ...]:
+    """Parse ``configOptions`` from an ACP session response."""
+    if not isinstance(payload, Mapping):
+        return ()
+    raw_options = payload.get("configOptions")
+    if not isinstance(raw_options, list):
+        return ()
+    parsed: list[AcpConfigOption] = []
+    for entry in raw_options:
+        if not isinstance(entry, Mapping):
+            continue
+        opt_id = entry.get("id")
+        if not isinstance(opt_id, str) or not opt_id:
+            continue
+        raw_cat = entry.get("category")
+        category = raw_cat if isinstance(raw_cat, str) and raw_cat else None
+        raw_val = entry.get("currentValue")
+        current = raw_val if isinstance(raw_val, str) and raw_val else None
+        values = _extract_option_values(entry.get("options"))
+        parsed.append(
+            AcpConfigOption(
+                id=opt_id,
+                category=category,
+                current_value=current,
+                option_values=values,
+            )
+        )
+    return tuple(parsed)
+
+
+def find_acp_model_option(options: Sequence[AcpConfigOption]) -> AcpConfigOption | None:
+    """Return the ACP ``model`` config option if advertised."""
+    return _find_config_option(options, "model")
+
+
+def extract_acp_effort_state(options: Sequence[AcpConfigOption]) -> AcpEffortState | None:
+    """Extract ``thought_level`` state from parsed ACP config options."""
+    opt = _find_config_option(options, "thought_level")
+    if opt is None:
+        return None
+    return AcpEffortState(
+        config_id=opt.id,
+        available=opt.option_values,
+        current=opt.current_value,
+    )
+
+
+def effort_values_to_enum(values: Sequence[str]) -> tuple[ReasoningEffort, ...]:
+    """Map ACP effort strings to ``ReasoningEffort``, skipping unrecognized values."""
+    mapped: list[ReasoningEffort] = []
+    seen: set[ReasoningEffort] = set()
+    for raw in values:
+        normalized = raw.strip().lower()
+        enum_val = _ACP_EFFORT_TO_ENUM.get(normalized)
+        if enum_val is None:
+            logger.debug("Ignoring unrecognized ACP effort option %r", raw)
+            continue
+        if enum_val not in seen:
+            seen.add(enum_val)
+            mapped.append(enum_val)
+    return tuple(mapped)
+
+
+def effort_to_acp_value(effort: ReasoningEffort, available: Sequence[str]) -> str | None:
+    """Map ``effort`` to an advertised ACP ``thought_level`` wire value, or ``None`` if unsupported."""
+    lookup = {value.strip().lower(): value for value in available}
+    target = "none" if effort is ReasoningEffort.off else effort.value
+    return lookup.get(target)
+
+
+def _find_config_option(options: Sequence[AcpConfigOption], target: str) -> AcpConfigOption | None:
+    for opt in options:
+        if target in {opt.category, opt.id}:
+            return opt
+    return None
+
+
+def _extract_option_values(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    values: list[str] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        value = item.get("value")
+        if isinstance(value, str) and value:
+            values.append(value)
+    return tuple(values)
 
 
 def _first_int(payload: Mapping[str, Any], *keys: str) -> int:

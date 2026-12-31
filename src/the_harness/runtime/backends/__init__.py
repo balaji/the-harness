@@ -1,3 +1,4 @@
+from the_harness.runtime.backends._acp_protocol import AcpConfigOption, AcpEffortState
 from the_harness.runtime.backends.agy_acp import AgyAcpBackend
 from the_harness.runtime.backends.factory import create_cli_backend
 from the_harness.runtime.backends.permissions import (
@@ -27,6 +28,8 @@ from the_harness.runtime.backends.protocol import (
 
 __all__ = [
     "DEFAULT_STREAM_LIMIT",
+    "AcpConfigOption",
+    "AcpEffortState",
     "AgentBackend",
     "AgyAcpBackend",
     "BackendError",

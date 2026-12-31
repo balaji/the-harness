@@ -71,6 +71,7 @@ class TranscriptEventController:
         get_status_bar: Callable[[], StatusBar],
         get_secrets: Callable[[], Iterable[str]] = tuple,
         set_activity: Callable[[str], None] = lambda _label: None,
+        on_effort_sync: Callable[[], None] = lambda: None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._workspace_root = workspace_root
@@ -79,6 +80,7 @@ class TranscriptEventController:
         self._get_status_bar = get_status_bar
         self._get_secrets = get_secrets
         self._set_activity = set_activity
+        self._on_effort_sync = on_effort_sync
         self._clock = clock
         self._activity = TurnActivityTracker(get_secrets=get_secrets)
         self._active_assistant: AssistantMessage | None = None
@@ -192,8 +194,10 @@ class TranscriptEventController:
         await self.finalize_assistant()
         if isinstance(event, TurnStart):
             self._pending_continuation = None
+            self._on_effort_sync()
             self._set_activity(self._activity.on_turn_start())
             return
+        self._on_effort_sync()
         if event.truncated:
             self._pending_continuation = "truncated"
             await transcript.mount(TranscriptNotice(TRUNCATED_NOTICE, classes="notice-warning"))
@@ -331,10 +335,15 @@ class TranscriptEventController:
             if event.cumulative is not None
             else (session.usage.estimated_cost if session is not None else None)
         )
-        self._get_status_bar().update_fields(
-            context_tokens=event.usage.input_tokens,
-            estimated_cost=cumulative_cost,
-        )
+        updates: dict[str, int | float | None] = {"estimated_cost": cumulative_cost}
+        if event.context_tokens is not None:
+            updates["context_tokens"] = event.context_tokens
+        elif event.usage.input_tokens > 0 or event.context_window is None:
+            updates["context_tokens"] = event.usage.input_tokens
+        if event.context_window is not None:
+            updates["context_window"] = event.context_window
+        self._get_status_bar().update_fields(**updates)
+        self._on_effort_sync()
 
     async def _ensure_active_assistant(self, transcript: TranscriptView) -> AssistantMessage:
         if self._active_assistant is None:

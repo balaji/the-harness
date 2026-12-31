@@ -5,11 +5,14 @@ import contextlib
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.backends._acp_protocol import (
+    AcpConfigOption,
+    AcpEffortState,
     build_agy_acp_command,
+    effort_to_acp_value,
     encode_initialize_request,
     encode_method_not_found_error,
     encode_permission_response,
@@ -17,10 +20,16 @@ from the_harness.runtime.backends._acp_protocol import (
     encode_session_load_request,
     encode_session_new_request,
     encode_session_prompt_request,
+    encode_session_set_config_option_request,
     encode_session_set_mode_request,
     encode_session_set_model_request,
     extract_acp_content_text,
+    extract_acp_context_used,
+    extract_acp_context_window,
+    extract_acp_effort_state,
     extract_acp_usage,
+    find_acp_model_option,
+    parse_acp_config_options,
     select_acp_mode_id,
     select_acp_permission_option,
 )
@@ -57,6 +66,7 @@ if TYPE_CHECKING:
 
     from the_harness.config import Config, ProviderProfile, TransportKind
     from the_harness.runtime.permissions import PermissionMode, PermissionPolicy
+    from the_harness.runtime.reasoning import ReasoningEffort
 
 HANDSHAKE_TIMEOUT_SECONDS = 20.0
 CANCEL_WAIT_TIMEOUT_SECONDS = 2.0
@@ -74,6 +84,8 @@ class _AcpTurnState:
     completed_tools: set[str] = field(default_factory=set)
     denied_tools: dict[str, str] = field(default_factory=dict)
     usage: TokenUsage | None = None
+    context_used: int | None = None
+    context_window: int | None = None
 
     def full_text(self) -> str:
         return "".join(self.text_parts)
@@ -101,6 +113,12 @@ class AgyAcpBackend:
         self._proc: StdioJsonProcess | None = None
         self._active_session_id: str | None = None
         self._available_modes: list[dict[str, Any]] = []
+        self._config_options: tuple[AcpConfigOption, ...] = ()
+        self._has_config_options = False
+        self._effort_state: AcpEffortState | None = None
+        self._desired_effort: ReasoningEffort | None = None
+        self._last_synced_effort: str | None = None
+        self._context_window: int | None = None
         self._supports_load_session = False
         self._last_mode: PermissionMode | None = None
         self._next_id = 1
@@ -125,12 +143,38 @@ class AgyAcpBackend:
             return self._proc.pid
         return None
 
+    @property
+    def has_config_options(self) -> bool:
+        """Return ``True`` once the session has reported ACP ``configOptions``."""
+        return self._has_config_options
+
+    @property
+    def effort_state(self) -> AcpEffortState | None:
+        """Return the active session's reported ``thought_level`` state, if any."""
+        return self._effort_state
+
+    @property
+    def has_pending_effort(self) -> bool:
+        """Return ``True`` when a user effort override has not yet been synced or superseded."""
+        return self._desired_effort is not None
+
+    def set_reasoning_effort(self, effort: ReasoningEffort | None) -> None:
+        """Record the desired effort override to sync before the next prompt."""
+        self._desired_effort = effort
+        self._last_synced_effort = None
+
     async def preflight(self) -> None:
         """Verify ``agy`` binary availability and authentication status."""
         if self._preflight_done:
             return
         await preflight_cli_backend(self._profile())
         self._preflight_done = True
+
+    async def ensure_connected(self, session: Session) -> None:
+        """Start/resume the persistent ``agy acp`` session so live ``configOptions`` are loaded."""
+        proc, session_id = await self._ensure_session(session)
+        await self._sync_mode(proc, session_id)
+        await self._sync_thought_level(proc, session_id)
 
     async def run(
         self,
@@ -148,9 +192,10 @@ class AgyAcpBackend:
             return
 
         self._turn_counter += 1
-        state = _AcpTurnState(turn=self._turn_counter)
-        yield TurnStart(turn=state.turn)
+        state = _AcpTurnState(turn=self._turn_counter, context_window=self._context_window)
         await self._sync_mode(proc, session_id)
+        await self._sync_thought_level(proc, session_id)
+        yield TurnStart(turn=state.turn)
 
         prompt_req_id = self._alloc_id()
         user_text, user_images = latest_user_payload(session)
@@ -172,23 +217,28 @@ class AgyAcpBackend:
 
     async def aclose(self) -> None:
         """Terminate the persistent ``agy acp`` subprocess group cleanly."""
-        proc = self._proc
-        self._proc = None
-        self._active_session_id = None
-        self._last_mode = None
-        self._available_modes = []
+        proc = self._reset_session_state()
         if proc is not None:
             await proc.aclose()
 
     def close(self) -> None:
         """Synchronously terminate the persistent ``agy acp`` subprocess group."""
+        proc = self._reset_session_state()
+        if proc is not None:
+            proc.close_sync()
+
+    def _reset_session_state(self) -> StdioJsonProcess | None:
         proc = self._proc
         self._proc = None
         self._active_session_id = None
         self._last_mode = None
         self._available_modes = []
-        if proc is not None:
-            proc.close_sync()
+        self._config_options = ()
+        self._has_config_options = False
+        self._effort_state = None
+        self._last_synced_effort = None
+        self._context_window = None
+        return proc
 
     def _profile(self) -> ProviderProfile:
         return self._config.active_provider()
@@ -227,12 +277,8 @@ class AgyAcpBackend:
             session.backend_session_id = sid
             session.backend_transport = "agy_acp"
             session.backend_provider = self._config.provider
-            if self._config.model and self._config.model != "default":
-                with contextlib.suppress(BackendError, TimeoutError, OSError):
-                    await self._send_request(
-                        proc,
-                        encode_session_set_model_request(self._alloc_id(), sid, self._config.model),
-                    )
+            await self._sync_model(proc, sid)
+            await self._sync_thought_level(proc, sid)
         except Exception:
             await self.aclose()
             raise
@@ -258,7 +304,95 @@ class AgyAcpBackend:
         modes: list[dict[str, Any]] = []
         if isinstance(raw_modes, Mapping) and isinstance(raw_modes.get("availableModes"), list):
             modes = [m for m in raw_modes["availableModes"] if isinstance(m, dict)]
+        self._update_config_options(result)
         return sid, modes
+
+    def _update_config_options(
+        self,
+        result: Mapping[str, Any],
+        *,
+        reset_default: bool = False,
+    ) -> None:
+        if "configOptions" not in result:
+            return
+        parsed = parse_acp_config_options(result)
+        self._has_config_options = True
+        self._config_options = parsed
+        extracted = extract_acp_effort_state(parsed)
+        if extracted is None:
+            self._effort_state = None
+            return
+        prev_default = (
+            None if reset_default or self._effort_state is None else self._effort_state.default
+        )
+        default_val = prev_default if prev_default is not None else extracted.current
+        self._effort_state = AcpEffortState(
+            config_id=extracted.config_id,
+            available=extracted.available,
+            current=extracted.current,
+            default=default_val,
+        )
+
+    async def _sync_model(self, proc: StdioJsonProcess, session_id: str) -> None:
+        model = self._config.model
+        if not model or model == "default":
+            return
+        model_opt = find_acp_model_option(self._config_options)
+        if model_opt is not None and model in model_opt.option_values:
+            try:
+                resp = await self._send_request(
+                    proc,
+                    encode_session_set_config_option_request(
+                        self._alloc_id(), session_id, model_opt.id, model
+                    ),
+                )
+            except (BackendError, TimeoutError, OSError) as exc:
+                logger.warning("Failed to set ACP model config option to %s: %s", model, exc)
+                return
+            self._update_config_options(resp, reset_default=True)
+            return
+        try:
+            await self._send_request(
+                proc,
+                encode_session_set_model_request(self._alloc_id(), session_id, model),
+            )
+        except (BackendError, TimeoutError, OSError) as exc:
+            logger.warning("Failed to set ACP model to %s: %s", model, exc)
+
+    async def _sync_thought_level(self, proc: StdioJsonProcess, session_id: str) -> None:
+        desired = self._desired_effort
+        state = self._effort_state
+        if desired is None or state is None:
+            return
+        target = effort_to_acp_value(desired, state.available)
+        if target is None:
+            logger.warning(
+                "Ignoring unsupported ACP thought_level %s (available: %s)",
+                desired.value,
+                ", ".join(state.available),
+            )
+            self._desired_effort = None
+            return
+        if target in {self._last_synced_effort, state.current}:
+            self._last_synced_effort = target
+            self._desired_effort = None
+            return
+        try:
+            resp = await self._send_request(
+                proc,
+                encode_session_set_config_option_request(
+                    self._alloc_id(), session_id, state.config_id, target
+                ),
+            )
+        except (BackendError, TimeoutError, OSError) as exc:
+            logger.warning("Failed to set ACP thought_level to %s: %s", target, exc)
+            return
+        self._last_synced_effort = target
+        self._desired_effort = None
+        if "configOptions" in resp:
+            self._update_config_options(resp)
+        else:
+            self._effort_state = replace(state, current=target)
 
     async def _sync_mode(self, proc: StdioJsonProcess, session_id: str) -> None:
         current = self._permission_policy.mode
@@ -331,8 +465,16 @@ class AgyAcpBackend:
     ) -> AsyncIterator[AgentEvent]:
         method = msg.get("method")
         if method == "session/update":
+            params = msg.get("params") if isinstance(msg.get("params"), Mapping) else {}
+            update = params.get("update") if isinstance(params.get("update"), Mapping) else {}
+            if update.get("sessionUpdate") == "config_option_update":
+                self._desired_effort = None
+                self._last_synced_effort = None
+                self._update_config_options(update)
+                return
             for event in _handle_session_update(msg, session, state):
                 yield event
+            self._context_window = state.context_window
         elif method == "session/request_permission" and "id" in msg:
             async for event in self._handle_permission_request(proc, msg, state):
                 yield event
@@ -446,10 +588,37 @@ def _handle_session_update(
     elif kind == "tool_call_update":
         return _handle_tool_call_update(update, session, state)
     elif kind == "usage_update":
-        parsed = extract_acp_usage(update)
-        if parsed is not None:
-            state.usage = parsed
+        return _handle_usage_update(update, session, state)
     return []
+
+
+def _handle_usage_update(
+    update: Mapping[str, Any],
+    session: Session,
+    state: _AcpTurnState,
+) -> list[AgentEvent]:
+    parsed = extract_acp_usage(update)
+    if parsed is not None:
+        state.usage = parsed
+    size = extract_acp_context_window(update)
+    size_changed = size is not None and size != state.context_window
+    if size is not None:
+        state.context_window = size
+    used = extract_acp_context_used(update)
+    live_used = used if used is not None and used > 0 else None
+    if live_used is not None:
+        state.context_used = live_used
+    if live_used is None and not size_changed:
+        return []
+    return [
+        TurnUsage(
+            turn=state.turn,
+            usage=parsed or TokenUsage(),
+            cumulative=session.usage,
+            context_tokens=live_used,
+            context_window=state.context_window,
+        )
+    ]
 
 
 def _handle_tool_call_event(update: Mapping[str, Any], state: _AcpTurnState) -> list[AgentEvent]:
@@ -546,7 +715,15 @@ def _handle_prompt_response(
     final_usage = usage or state.usage
     if final_usage is not None:
         session.record_usage(final_usage, model_key=f"{provider}:agy_acp")
-        events.append(TurnUsage(turn=state.turn, usage=final_usage, cumulative=session.usage))
+        events.append(
+            TurnUsage(
+                turn=state.turn,
+                usage=final_usage,
+                cumulative=session.usage,
+                context_tokens=state.context_used,
+                context_window=state.context_window,
+            )
+        )
 
     stop_reason = str(result.get("stopReason") or "end_turn")
     if stop_reason == "max_turn_requests":

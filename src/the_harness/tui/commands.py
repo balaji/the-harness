@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 _EXACT_COMMANDS: frozenset[str] = frozenset(
     {"/clear", "/diff", "/exit", "/help", "/resume", "/undo"}
 )
-_ARG_COMMANDS: frozenset[str] = frozenset({"/compact", "/cost", "/export", "/model", "/reasoning"})
+_ARG_COMMANDS: frozenset[str] = frozenset({"/compact", "/cost", "/effort", "/export", "/model"})
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,7 @@ def execute_slash_command(
     session: Session | None,
     listed_models: Sequence[ConfiguredModel] | None = None,
 ) -> SlashCommandResult:
-    """Execute ``/model``, ``/cost``, or ``/reasoning`` and return notice and status updates."""
+    """Execute ``/model``, ``/cost``, or ``/effort`` and return notice and status updates."""
     if command == "model":
         return _handle_model_command(
             args,
@@ -80,8 +80,8 @@ def execute_slash_command(
         )
     if command == "cost":
         return _handle_cost_command(args, harness=harness, session=session)
-    if command == "reasoning":
-        return _handle_reasoning_command(args, harness=harness)
+    if command == "effort":
+        return _handle_effort_command(args, harness=harness)
     return SlashCommandResult(
         notice=f"[error] Unknown command: /{command}", notice_class="notice-error"
     )
@@ -200,20 +200,27 @@ def _switch_to_target(
         lines[0] += f" (ctx: {context_window:,})"
     elif spec.is_fallback:
         lines[0] += " (unlisted; fallback metadata)"
+    effort_label, _, effort_supported = harness.effort_status()
     status_updates: dict[str, Any] = {
         "model": new_config.model,
         "provider": new_config.provider,
         "context_window": context_window,
         "is_cli_backend": new_config.is_cli_backend,
         "billing_label": new_config.billing_label,
+        "effort_label": effort_label,
+        "effort_supported": effort_supported,
     }
-    if harness.reasoning_effort is not previous_effort:
+    if not new_config.is_cli_backend and harness.reasoning_effort is not previous_effort:
         lines.append(
-            f"Reasoning effort adjusted from {previous_effort.value} to "
+            f"Effort adjusted from {previous_effort.value} to "
             f"{harness.reasoning_effort.value} for {new_config.provider}/{new_config.model}."
         )
         status_updates["reasoning_effort"] = harness.reasoning_effort
-    warning = _unsupported_reasoning_note(new_config, harness.reasoning_effort)
+    warning = (
+        None
+        if new_config.is_cli_backend
+        else _unsupported_reasoning_note(new_config, harness.reasoning_effort)
+    )
     if warning is not None:
         lines.append(warning)
     if not spec.supports_vision and session is not None and session_has_images(session):
@@ -243,7 +250,9 @@ def _handle_cost_command(
     )
 
 
-def _handle_reasoning_command(args: str, *, harness: Harness) -> SlashCommandResult:
+def _handle_effort_command(args: str, *, harness: Harness) -> SlashCommandResult:
+    if harness.config.is_cli_backend:
+        return _handle_cli_effort_command(args, harness=harness)
     if not args:
         return SlashCommandResult(open_reasoning_picker=True)
     try:
@@ -256,14 +265,14 @@ def _handle_reasoning_command(args: str, *, harness: Harness) -> SlashCommandRes
         valid = ", ".join(level.value for level in allowed)
         return SlashCommandResult(
             notice=(
-                f"[error] Reasoning effort '{effort.value}' is not supported by "
+                f"[error] Effort '{effort.value}' is not supported by "
                 f"{harness.config.provider}/{harness.config.model}. Choose from: {valid}"
             ),
             notice_class="notice-error",
         )
     harness.set_reasoning_effort(effort)
 
-    lines = [f"Reasoning effort set to {effort.value}"]
+    lines = [f"Effort set to {effort.value}"]
     warning = _unsupported_reasoning_note(harness.config, effort)
     if warning is not None:
         lines.append(warning)
@@ -271,6 +280,39 @@ def _handle_reasoning_command(args: str, *, harness: Harness) -> SlashCommandRes
         notice="\n".join(lines),
         notice_class="notice-info",
         status_updates={"reasoning_effort": effort},
+    )
+
+
+def _handle_cli_effort_command(args: str, *, harness: Harness) -> SlashCommandResult:
+    _label, allowed, supported = harness.effort_status()
+    if not supported:
+        return SlashCommandResult(
+            notice=(
+                f"{harness.config.provider}/{harness.config.model} does not expose "
+                "a configurable effort setting."
+            ),
+            notice_class="notice-info",
+        )
+    if not args:
+        return SlashCommandResult(open_reasoning_picker=True)
+    try:
+        effort = parse_reasoning_effort(args)
+    except ValueError as exc:
+        return SlashCommandResult(notice=f"[error] {exc}", notice_class="notice-error")
+    if allowed and effort not in allowed:
+        valid = ", ".join(level.value for level in allowed)
+        return SlashCommandResult(
+            notice=(
+                f"[error] Effort '{effort.value}' is not supported by "
+                f"{harness.config.provider}/{harness.config.model}. Choose from: {valid}"
+            ),
+            notice_class="notice-error",
+        )
+    harness.set_reasoning_effort(effort)
+    return SlashCommandResult(
+        notice=f"Effort set to {effort.value}",
+        notice_class="notice-info",
+        status_updates={"reasoning_effort": effort, "effort_label": effort.value},
     )
 
 

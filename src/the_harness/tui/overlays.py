@@ -156,26 +156,38 @@ class OverlayController:
                 await picker.remove()
             self._on_overlay_change()
 
-    async def open_reasoning_picker(
+    async def open_reasoning_picker(  # noqa: PLR0913
         self,
-        current: ReasoningEffort,
+        current: ReasoningEffort | None,
         *,
         options: Sequence[ReasoningEffort] | None = None,
         supports_reasoning: bool | None = None,
+        default_effort: ReasoningEffort | None = None,
+        off_description: str | None = None,
+        model_label: str | None = None,
+        header_note: str | None = None,
     ) -> None:
-        """Replace any open picker with a new reasoning picker mounted above the composer."""
+        """Replace any open picker with a new effort picker mounted above the composer."""
         await self._close_dismissible_overlays()
         picker = (
             ReasoningPicker(
                 current,
                 options=options,
                 supports_reasoning=supports_reasoning,
+                default_effort=default_effort,
+                off_description=off_description,
+                model_label=model_label,
+                header_note=header_note,
                 id="reasoning-picker",
             )
             if options is not None
             else ReasoningPicker(
                 current,
                 supports_reasoning=supports_reasoning,
+                default_effort=default_effort,
+                off_description=off_description,
+                model_label=model_label,
+                header_note=header_note,
                 id="reasoning-picker",
             )
         )

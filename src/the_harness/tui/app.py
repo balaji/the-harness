@@ -15,6 +15,7 @@ from the_harness.config import ConfigError
 from the_harness.logging import suppress_stderr_logging
 from the_harness.prompt import resolve_prompt_mentions
 from the_harness.runtime import (
+    BackendError,
     TurnComplete,
     TurnError,
     allowed_reasoning_efforts,
@@ -39,6 +40,7 @@ from the_harness.tui.help import render_help_content
 from the_harness.tui.hydration import hydrate_transcript, status_updates_for_session
 from the_harness.tui.notices import mount_notice
 from the_harness.tui.overlays import OverlayController
+from the_harness.tui.reasoning_picker import off_effort_description
 from the_harness.tui.resume import list_saved_sessions, load_picked_session
 from the_harness.tui.scrollbar import use_slim_scrollbars
 from the_harness.tui.session_diff import collect_session_diff, present_session_diff
@@ -97,7 +99,7 @@ class HarnessTuiApp(App[None]):
     TITLE = "the-harness"
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("shift+tab", "cycle_permission_mode", "Cycle mode", priority=True),
-        Binding("ctrl+t", "cycle_reasoning_effort", "Cycle reasoning", priority=True),
+        Binding("ctrl+t", "cycle_reasoning_effort", "Cycle effort", priority=True),
         Binding("escape", "cancel_active", "Cancel", show=False, priority=True),
         Binding("ctrl+c", "handle_ctrl_c", "Interrupt / Exit", show=False, priority=True),
     ]
@@ -146,6 +148,7 @@ class HarnessTuiApp(App[None]):
             get_status_bar=lambda: self.query_one("#status-bar", StatusBar),
             get_secrets=harness.known_secrets,
             set_activity=self._set_busy_activity,
+            on_effort_sync=self._sync_effort_status,
             clock=clock,
         )
         self._overlays = OverlayController(
@@ -251,11 +254,16 @@ class HarnessTuiApp(App[None]):
         self.query_one("#status-bar", StatusBar).update_fields(permission_mode=new_mode)
 
     def action_cycle_reasoning_effort(self) -> None:
-        """Cycle reasoning effort across ``off``, ``low``, ``medium``, and ``high``."""
+        """Cycle effort across allowed levels for the active model."""
         if self._overlays.has_active:
             return
         effort = self._harness.cycle_reasoning_effort()
-        self.query_one("#status-bar", StatusBar).update_fields(reasoning_effort=effort)
+        if effort is None:
+            return
+        self.query_one("#status-bar", StatusBar).update_fields(
+            reasoning_effort=effort,
+            effort_label=effort.value,
+        )
 
     def action_focus_next(self) -> None:
         """Block Tab focus traversal while an interactive overlay owns focus."""
@@ -427,10 +435,10 @@ class HarnessTuiApp(App[None]):
         self.query_one("#composer", PromptComposer).focus_input()
 
     async def on_reasoning_picker_selected(self, event: ReasoningPicker.Selected) -> None:
-        """Apply the reasoning effort selected from the interactive picker and refocus composer."""
+        """Apply the effort selected from the interactive picker and refocus composer."""
         event.stop()
         await self._overlays.close_reasoning_picker()
-        await self._apply_builtin_command("reasoning", event.effort.value)
+        await self._apply_builtin_command("effort", event.effort.value)
 
     async def on_reasoning_picker_cancelled(self, event: ReasoningPicker.Cancelled) -> None:
         """Dismiss the interactive reasoning picker and return focus to the composer."""
@@ -489,6 +497,7 @@ class HarnessTuiApp(App[None]):
 
     def _build_initial_snapshot(self) -> StatusSnapshot:
         config = self._harness.config
+        effort_label, _, effort_supported = self._harness.effort_status()
         return StatusSnapshot(
             model=config.model,
             provider=config.provider,
@@ -498,12 +507,25 @@ class HarnessTuiApp(App[None]):
             reasoning_effort=self._harness.reasoning_effort,
             is_cli_backend=config.is_cli_backend,
             billing_label=config.billing_label,
+            effort_label=effort_label,
+            effort_supported=effort_supported,
         )
+
+    def _sync_effort_status(self) -> None:
+        if not self.is_mounted:
+            return
+        effort_label, _, effort_supported = self._harness.effort_status()
+        with suppress(NoMatches):
+            self.query_one("#status-bar", StatusBar).update_fields(
+                effort_label=effort_label,
+                effort_supported=effort_supported,
+            )
 
     def _sync_model_status(self) -> None:
         if not self.is_mounted:
             return
         config = self._harness.config
+        effort_label, _, effort_supported = self._harness.effort_status()
         with suppress(NoMatches):
             self.query_one("#status-bar", StatusBar).update_fields(
                 model=config.model,
@@ -512,6 +534,8 @@ class HarnessTuiApp(App[None]):
                 reasoning_effort=self._harness.reasoning_effort,
                 is_cli_backend=config.is_cli_backend,
                 billing_label=config.billing_label,
+                effort_label=effort_label,
+                effort_supported=effort_supported,
             )
 
     def _create_session(self) -> Session:
@@ -542,6 +566,16 @@ class HarnessTuiApp(App[None]):
         await self.mount(widget, before=composer)
 
     async def _apply_builtin_command(self, command: str, args: str) -> None:
+        config = self._harness.config
+        if (
+            command == "effort"
+            and args.strip()
+            and config.is_cli_backend
+            and not self._harness.effort_options_loaded()
+        ):
+            model_label = f"{config.provider}/{config.model}"
+            if not await self._ensure_cli_effort_loaded(model_label):
+                return
         result = execute_slash_command(
             command,
             args,
@@ -555,13 +589,7 @@ class HarnessTuiApp(App[None]):
             await self._overlays.open_model_picker(result.displayed_models, result.picker_query)
             return
         if result.open_reasoning_picker:
-            spec = self._harness.config.active_model_spec()
-            supports_reasoning = None if spec.is_fallback else spec.supports_reasoning
-            await self._overlays.open_reasoning_picker(
-                self._harness.reasoning_effort,
-                options=allowed_reasoning_efforts(spec),
-                supports_reasoning=supports_reasoning,
-            )
+            await self._open_effort_picker()
             return
         if result.open_cost_dialog and result.cost_report is not None:
             await self._overlays.open_cost_dialog(result.cost_report)
@@ -572,6 +600,67 @@ class HarnessTuiApp(App[None]):
             transcript = self.query_one("#transcript", TranscriptView)
             await mount_notice(transcript, result.notice, result.notice_class)
         self.query_one("#composer", PromptComposer).focus_input()
+
+    async def _ensure_cli_effort_loaded(self, model_label: str) -> bool:
+        if self._harness.effort_options_loaded() or self._session is None:
+            return True
+        try:
+            await self._harness.ensure_cli_effort_options(self._session)
+        except (BackendError, TimeoutError, OSError) as exc:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await mount_notice(
+                transcript,
+                f"[error] Failed to load effort options for {model_label}: {exc}",
+                "notice-error",
+            )
+            self.query_one("#composer", PromptComposer).focus_input()
+            return False
+        self._sync_effort_status()
+        return True
+
+    async def _open_cli_effort_picker(self, model_label: str) -> None:
+        if not await self._ensure_cli_effort_loaded(model_label):
+            return
+        label, allowed, supported = self._harness.effort_status()
+        if not supported:
+            transcript = self.query_one("#transcript", TranscriptView)
+            await mount_notice(
+                transcript,
+                f"{model_label} does not expose a configurable effort setting.",
+                "notice-info",
+            )
+            self.query_one("#composer", PromptComposer).focus_input()
+            return
+        current = next((lvl for lvl in allowed if lvl.value == label), None)
+        off_desc = (
+            "Disable reasoning"
+            if self._harness.effort_options_loaded()
+            else "Provider default (omit parameter)"
+        )
+        await self._overlays.open_reasoning_picker(
+            current,
+            options=allowed,
+            default_effort=self._harness.effort_default(),
+            model_label=model_label,
+            off_description=off_desc,
+        )
+
+    async def _open_effort_picker(self) -> None:
+        config = self._harness.config
+        model_label = f"{config.provider}/{config.model}"
+        if config.is_cli_backend:
+            await self._open_cli_effort_picker(model_label)
+            return
+        spec = config.active_model_spec()
+        supports_reasoning = None if spec.is_fallback else spec.supports_reasoning
+        await self._overlays.open_reasoning_picker(
+            self._harness.reasoning_effort,
+            options=allowed_reasoning_efforts(spec),
+            supports_reasoning=supports_reasoning,
+            default_effort=self._harness.effort_default(),
+            off_description=off_effort_description(spec),
+            model_label=model_label,
+        )
 
     @work(exclusive=True, group="git")
     async def _refresh_git_branch(self) -> None:
@@ -592,7 +681,13 @@ class HarnessTuiApp(App[None]):
         composer.clear_hint()
         await transcript.clear_entries()
         self._session = await asyncio.to_thread(self._create_session)
-        status_bar.update_fields(context_tokens=0, estimated_cost=None)
+        effort_label, _, effort_supported = self._harness.effort_status()
+        status_bar.update_fields(
+            context_tokens=0,
+            estimated_cost=None,
+            effort_label=effort_label,
+            effort_supported=effort_supported,
+        )
         self._refresh_git_branch()
         await self._harness.run_session_start_hooks(
             self._session,

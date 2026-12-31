@@ -20,6 +20,7 @@ from the_harness.tools import ToolRegistry
 from the_harness.tui import CostDialog, HarnessTuiApp, ModelPicker, ReasoningPicker
 from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS
 from the_harness.tui.composer import PromptComposer
+from the_harness.tui.reasoning_picker import off_effort_description
 from the_harness.tui.status import StatusBar
 from the_harness.tui.widgets import TranscriptNotice
 
@@ -86,7 +87,7 @@ async def _wait_for_idle(app: HarnessTuiApp, *, timeout_seconds: float = 5.0) ->
 class TestBuiltinSlashCommands:
     def test_autocomplete_includes_model_cost_and_reasoning(self) -> None:
         names = {cmd.name for cmd in BUILTIN_SLASH_COMMANDS}
-        assert {"clear", "cost", "exit", "model", "reasoning"} <= names
+        assert {"clear", "cost", "effort", "exit", "model"} <= names
 
     def test_model_picker_opens_navigates_filters_and_cancels(self, tmp_path: Path) -> None:
         base = _rich_config()
@@ -378,7 +379,7 @@ class TestBuiltinSlashCommands:
                 composer.post_message(PromptComposer.Submitted("/cost"))
                 await pilot.pause()
                 assert app.query_one(CostDialog) is not None
-                composer.post_message(PromptComposer.Submitted("/reasoning"))
+                composer.post_message(PromptComposer.Submitted("/effort"))
                 await pilot.pause()
                 assert list(app.query(CostDialog)) == []
                 assert app.query_one(ReasoningPicker) is not None
@@ -398,14 +399,14 @@ class TestBuiltinSlashCommands:
                 composer = app.query_one("#composer", PromptComposer)
                 status_bar = app.query_one("#status-bar", StatusBar)
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.off
-                assert "reasoning:off" in str(status_bar.render())
+                assert "effort:off" in str(status_bar.render())
 
-                composer.post_message(PromptComposer.Submitted("/reasoning high"))
+                composer.post_message(PromptComposer.Submitted("/effort high"))
                 await pilot.pause()
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
-                assert "reasoning:high" in str(status_bar.render())
+                assert "effort:high" in str(status_bar.render())
 
-                composer.post_message(PromptComposer.Submitted("/reasoning invalid"))
+                composer.post_message(PromptComposer.Submitted("/effort invalid"))
                 await pilot.pause()
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
                 assert "Invalid reasoning effort" in str(
@@ -418,8 +419,8 @@ class TestBuiltinSlashCommands:
                 switch_notice = str(list(app.query(TranscriptNotice))[-1].render())
                 assert "supports_reasoning=false" in switch_notice
 
-                # Bare /reasoning opens the interactive chooser pre-highlighted on current level.
-                composer.post_message(PromptComposer.Submitted("/reasoning"))
+                # Bare /effort opens the interactive chooser pre-highlighted on current level.
+                composer.post_message(PromptComposer.Submitted("/effort"))
                 await pilot.pause()
                 picker = app.query_one(ReasoningPicker)
                 assert picker.highlighted_effort is ReasoningEffort.high
@@ -433,7 +434,7 @@ class TestBuiltinSlashCommands:
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
 
                 # Navigating and pressing Enter applies the selected effort.
-                composer.post_message(PromptComposer.Submitted("/reasoning"))
+                composer.post_message(PromptComposer.Submitted("/effort"))
                 await pilot.pause()
                 await pilot.press("up")
                 await pilot.pause()
@@ -442,9 +443,7 @@ class TestBuiltinSlashCommands:
                 await pilot.pause()
                 assert not list(app.query(ReasoningPicker))
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.medium
-                assert "Reasoning effort set to medium" in str(
-                    list(app.query(TranscriptNotice))[-1].render()
-                )
+                assert "Effort set to medium" in str(list(app.query(TranscriptNotice))[-1].render())
 
                 # Ctrl+T still cycles cleanly and wraps around.
                 await pilot.press("ctrl+t")
@@ -467,7 +466,7 @@ class TestBuiltinSlashCommands:
             async with app.run_test() as pilot:
                 await pilot.pause()
                 composer = app.query_one("#composer", PromptComposer)
-                composer.post_message(PromptComposer.Submitted("/reasoning low"))
+                composer.post_message(PromptComposer.Submitted("/effort low"))
                 await pilot.pause()
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
 
@@ -548,10 +547,10 @@ class TestBuiltinSlashCommands:
             async with app.run_test() as pilot:
                 await pilot.pause()
                 composer = app.query_one("#composer", PromptComposer)
-                composer.post_message(PromptComposer.Submitted("/reasoning high"))
+                composer.post_message(PromptComposer.Submitted("/effort high"))
                 await pilot.pause()
                 notice = str(list(app.query(TranscriptNotice))[-1].render())
-                assert "Reasoning effort set to high" in notice
+                assert "Effort set to high" in notice
                 assert "supports_reasoning=false" not in notice
 
         asyncio.run(_run())
@@ -590,13 +589,13 @@ class TestBuiltinSlashCommands:
                 switch_notice = str(list(app.query(TranscriptNotice))[-1].render())
                 assert "adjusted from off to high" in switch_notice
 
-                composer.post_message(PromptComposer.Submitted("/reasoning off"))
+                composer.post_message(PromptComposer.Submitted("/effort off"))
                 await pilot.pause()
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
                 err_notice = str(list(app.query(TranscriptNotice))[-1].render())
                 assert "not supported by google/gemini-3.1-pro-preview" in err_notice
 
-                composer.post_message(PromptComposer.Submitted("/reasoning"))
+                composer.post_message(PromptComposer.Submitted("/effort"))
                 await pilot.pause()
                 picker = app.query_one(ReasoningPicker)
                 assert picker.highlighted_effort is ReasoningEffort.high
@@ -631,7 +630,7 @@ class TestBuiltinSlashCommands:
                 await pilot.pause()
                 status_bar = app.query_one("#status-bar", StatusBar)
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
-                assert "reasoning:high" in str(status_bar.render())
+                assert "effort:high" in str(status_bar.render())
 
         asyncio.run(_run())
         assert client.requests == []
@@ -674,8 +673,30 @@ class TestBuiltinSlashCommands:
 
                 assert app.status_snapshot.context_window == 256_000
                 assert app.status_snapshot.reasoning_effort is ReasoningEffort.high
-                assert "reasoning:high" in str(status_bar.render())
+                assert "effort:high" in str(status_bar.render())
                 assert "256,000" in str(status_bar.render())
 
         asyncio.run(_run())
         assert client.requests == []
+
+    def test_off_effort_descriptions_are_unambiguous(self) -> None:
+        fallback = ModelSpec(id="x", provider="openai", is_fallback=True)
+        assert off_effort_description(fallback) == "Provider default (omit parameter)"
+        unsupported = ModelSpec(id="gpt-4o", provider="openai", supports_reasoning=False)
+        assert off_effort_description(unsupported) == "Default (parameter omitted)"
+        with_none = ModelSpec(
+            id="gpt-5",
+            provider="openai",
+            supports_reasoning=True,
+            reasoning_efforts=("none", "low", "high"),
+        )
+        assert off_effort_description(with_none) == "Disable reasoning"
+        with_toggle = ModelSpec(
+            id="nova",
+            provider="openrouter",
+            supports_reasoning=True,
+            reasoning_toggle=True,
+        )
+        assert off_effort_description(with_toggle) == "Disable reasoning"
+        legacy = ModelSpec(id="o3", provider="openai", supports_reasoning=True)
+        assert off_effort_description(legacy) == "Provider default (omit parameter)"

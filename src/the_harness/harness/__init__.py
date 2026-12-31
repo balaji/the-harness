@@ -149,6 +149,9 @@ class Harness:
         self._client_factory = client_factory
         self._backends = CliBackendManager(backend_factory=backend_factory)
         self._reasoning_effort = reasoning_effort
+        self._reasoning_effort_explicit = reasoning_effort is not ReasoningEffort.off
+        if self._reasoning_effort_explicit and isinstance(config, Config) and config.is_cli_backend:
+            self._backends.set_reasoning_effort(reasoning_effort)
         if isinstance(config, Config):
             self._clamp_reasoning_for_spec(config.active_model_spec())
         self._known_models: set[tuple[str, str]] = set()
@@ -319,6 +322,9 @@ class Harness:
             self._backends.preflight_verified_provider = None
         if new_config.is_cli_backend or connection_changed:
             self._backends.close_sync()
+            if new_config.is_cli_backend and new_config.model != old_config.model:
+                self._reasoning_effort_explicit = False
+                self._backends.set_reasoning_effort(None)
             update_session_backend_metadata(
                 session, new_config, connection_changed=connection_changed
             )
@@ -335,15 +341,91 @@ class Harness:
         logger.info("Switched model to %s:%s", new_config.provider, new_config.model)
         return new_config
 
+    def effort_options_loaded(self) -> bool:
+        """Return ``True`` when effort options for the active model are already known."""
+        if not self._resolve_config().is_cli_backend:
+            return True
+        return self._backends.has_config_options
+
+    def effort_default(self) -> ReasoningEffort | None:
+        """Return the active model's reported default effort level, if known."""
+        config = self._resolve_config()
+        if config.is_cli_backend:
+            state = self._backends.effort_state()
+            return state.default_enum if state is not None else None
+        spec = config.active_model_spec()
+        if spec.is_fallback or not spec.default_reasoning_effort:
+            return None
+        try:
+            return ReasoningEffort(spec.default_reasoning_effort.strip().lower())
+        except ValueError:
+            return None
+
+    async def ensure_cli_effort_options(self, session: Session) -> bool:
+        """Connect the persistent CLI backend session so live effort options are loaded."""
+        config = self._resolve_config()
+        if not config.is_cli_backend:
+            return True
+        loaded = await self._backends.ensure_connected(
+            config,
+            session,
+            workspace_root=self.workspace_root,
+            permission_policy=self.permission_policy,
+            max_turns=self.max_turns,
+        )
+        if session.backend_session_id:
+            self._persist_session(session)
+        return loaded
+
+    def effort_status(self) -> tuple[str | None, tuple[ReasoningEffort, ...], bool]:
+        """Return ``(display_label, allowed_options, supported)`` for the active backend.
+
+        For CLI backends:
+        - ``label=None`` means not yet reported (status bar displays ``effort:default``).
+        - ``supported=False`` means the backend reported ``configOptions`` without ``thought_level``
+          (status bar omits the ``effort:`` segment).
+        """
+        config = self._resolve_config()
+        if not config.is_cli_backend:
+            spec = config.active_model_spec()
+            return self._reasoning_effort.value, allowed_reasoning_efforts(spec), True
+        if not self._backends.has_config_options:
+            desired = self._backends.desired_effort
+            label = desired.value if desired is not None else None
+            return label, allowed_reasoning_efforts(None), True
+        state = self._backends.effort_state()
+        if state is None:
+            return None, (), False
+        desired = self._backends.desired_effort
+        options = state.enum_options
+        if self._backends.has_pending_effort and desired is not None and desired in options:
+            return desired.value, options, True
+        current_enum = state.current_enum
+        label = current_enum.value if current_enum is not None else state.current
+        return label, options, True
+
     def set_reasoning_effort(self, effort: ReasoningEffort) -> ReasoningEffort:
         """Update the active reasoning-effort level for subsequent turns."""
         self._reasoning_effort = effort
+        self._reasoning_effort_explicit = True
+        if self._resolve_config().is_cli_backend:
+            self._backends.set_reasoning_effort(effort)
         logger.info("Set reasoning effort to %s", effort.value)
         return effort
 
-    def cycle_reasoning_effort(self) -> ReasoningEffort:
-        """Advance reasoning effort to the next allowed value for the active model."""
-        spec = self._resolve_config().active_model_spec()
+    def cycle_reasoning_effort(self) -> ReasoningEffort | None:
+        """Advance effort to the next allowed value for the active model, or ``None`` if N/A."""
+        config = self._resolve_config()
+        if config.is_cli_backend:
+            label, options, supported = self.effort_status()
+            if not supported or not options:
+                return None
+            current = next((lvl for lvl in options if lvl.value == label), None)
+            if current is None:
+                return self.set_reasoning_effort(options[0])
+            idx = options.index(current)
+            return self.set_reasoning_effort(options[(idx + 1) % len(options)])
+        spec = config.active_model_spec()
         return self.set_reasoning_effort(next_reasoning_effort(self._reasoning_effort, spec))
 
     def create_session(

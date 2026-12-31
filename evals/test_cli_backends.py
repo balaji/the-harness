@@ -11,6 +11,7 @@ from the_harness.runtime import (
     BackendPreflightError,
     PermissionMode,
     PermissionPolicy,
+    ReasoningEffort,
     TurnComplete,
     TurnError,
     preflight_cli_backend_sync,
@@ -48,6 +49,36 @@ def test_agy_acp_roundtrip_and_resume(tmp_path: Path) -> None:
             assert done.content
             assert "HARNESS_OK" in done.content
             assert session.backend_session_id
+        finally:
+            await harness.aclose()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.eval
+def test_agy_acp_effort_config_options(tmp_path: Path) -> None:
+    config = _load_cli_config("agy", tmp_path)
+
+    async def _run() -> None:
+        harness = Harness(
+            config=config,
+            workspace_root=tmp_path,
+            permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+        )
+        try:
+            harness.set_reasoning_effort(ReasoningEffort.low)
+            session = harness.create_session()
+            session.add_user_message("Reply with the exact token EFFORT_OK and nothing else.")
+            events = [e async for e in harness.stream(session)]
+            errors = [e for e in events if isinstance(e, TurnError)]
+            assert not errors, f"Unexpected errors: {errors}"
+            done = next(e for e in events if isinstance(e, TurnComplete))
+            assert done.content
+            assert "EFFORT_OK" in done.content
+            label, allowed, supported = harness.effort_status()
+            assert supported is True
+            assert ReasoningEffort.low in allowed
+            assert label == "low"
         finally:
             await harness.aclose()
 

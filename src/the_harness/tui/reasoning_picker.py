@@ -16,9 +16,11 @@ if TYPE_CHECKING:
     from textual import events
     from textual.app import ComposeResult
 
+    from the_harness.config import ModelSpec
+
 _HINT_TEXT = "↑/↓ navigate · Enter select · Esc cancel"
 _EFFORT_DESCRIPTIONS: dict[ReasoningEffort, str] = {
-    ReasoningEffort.off: "Disable reasoning (or provider default if unsupported)",
+    ReasoningEffort.off: "Disable reasoning",
     ReasoningEffort.minimal: "Minimal reasoning",
     ReasoningEffort.low: "Light reasoning",
     ReasoningEffort.medium: "Balanced reasoning",
@@ -43,17 +45,25 @@ class ReasoningPicker(VerticalGroup):
     class Cancelled(Message):
         """Posted when the user dismisses the reasoning picker."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
-        current: ReasoningEffort,
+        current: ReasoningEffort | None,
         *,
         options: Sequence[ReasoningEffort] = REASONING_EFFORT_CYCLE,
         supports_reasoning: bool | None = None,
+        default_effort: ReasoningEffort | None = None,
+        off_description: str | None = None,
+        model_label: str | None = None,
+        header_note: str | None = None,
         id: str | None = None,  # noqa: A002
     ) -> None:
         super().__init__(id=id)
         self._current = current
+        self._default_effort = default_effort
+        self._off_description = off_description
+        self._model_label = model_label
         self._supports_reasoning = supports_reasoning
+        self._header_note = header_note
         self._options = tuple(options) if options else REASONING_EFFORT_CYCLE
 
     @property
@@ -67,8 +77,10 @@ class ReasoningPicker(VerticalGroup):
 
     def compose(self) -> ComposeResult:
         """Compose header, option list, and key hint."""
-        header = "Select reasoning effort"
-        if self._supports_reasoning is False:
+        header = f"Select effort for {self._model_label}" if self._model_label else "Select effort"
+        if self._header_note:
+            header += f" ({self._header_note})"
+        elif self._supports_reasoning is False:
             header += " (active model reports supports_reasoning=false)"
         yield Static(
             header, id="reasoning-picker-header", classes="model-picker-header", markup=False
@@ -82,7 +94,13 @@ class ReasoningPicker(VerticalGroup):
         option_list.add_options(
             [
                 Option(
-                    _format_option_label(level, is_active=level is self._current), id=level.value
+                    _format_option_label(
+                        level,
+                        is_active=level is self._current,
+                        is_default=level is self._default_effort,
+                        off_description=self._off_description,
+                    ),
+                    id=level.value,
                 )
                 for level in self._options
             ]
@@ -110,6 +128,35 @@ class ReasoningPicker(VerticalGroup):
         self.post_message(self.Cancelled())
 
 
-def _format_option_label(effort: ReasoningEffort, *, is_active: bool) -> str:
+def off_effort_description(spec: ModelSpec) -> str:
+    """Return an unambiguous description for ``off`` based on ``spec`` capabilities."""
+    if spec.is_fallback:
+        return "Provider default (omit parameter)"
+    if not spec.supports_reasoning:
+        return "Default (parameter omitted)"
+    supported = {level.lower() for level in spec.reasoning_efforts}
+    if "none" in supported or spec.reasoning_toggle is True:
+        return "Disable reasoning"
+    return "Provider default (omit parameter)"
+
+
+def _format_option_label(
+    effort: ReasoningEffort,
+    *,
+    is_active: bool,
+    is_default: bool = False,
+    off_description: str | None = None,
+) -> str:
     marker = "*" if is_active else " "
-    return f"{marker} {effort.value:<7} — {_EFFORT_DESCRIPTIONS[effort]}"
+    desc = (
+        off_description
+        if effort is ReasoningEffort.off and off_description
+        else _EFFORT_DESCRIPTIONS[effort]
+    )
+    tags: list[str] = []
+    if is_default:
+        tags.append("default")
+    if is_active:
+        tags.append("current")
+    suffix = f" ({', '.join(tags)})" if tags else ""
+    return f"{marker} {effort.value:<7} — {desc}{suffix}"

@@ -195,15 +195,27 @@ def _extract_known_target(name: str, args: dict[str, Any]) -> str:
     single_key = _SINGLE_KEY_TARGETS.get(name)
     if single_key is not None:
         return _non_empty_str(args.get(single_key))
-    if name in {"Glob", "Grep"}:
-        return _format_search_target(args)
-    if name == "LSP":
-        return _format_lsp_target(args)
-    if name == "Skill":
-        return _format_skill_target(args)
-    if name in {"AskQuestion", "ask_question"}:
-        return _format_ask_question_target(args)
-    return ""
+    formatter = _TARGET_FORMATTERS.get(name)
+    return formatter(args) if formatter is not None else ""
+
+
+def _format_todo_target(args: dict[str, Any]) -> str:
+    todos = args.get("todos")
+    if not isinstance(todos, list):
+        return ""
+    if not todos:
+        return "clear"
+    done = sum(1 for item in todos if isinstance(item, dict) and item.get("status") == "done")
+    active = sum(
+        1 for item in todos if isinstance(item, dict) and item.get("status") == "in_progress"
+    )
+    item_label = "item" if len(todos) == 1 else "items"
+    parts = [f"{len(todos)} {item_label}"]
+    if done:
+        parts.append(f"{done} done")
+    if active:
+        parts.append(f"{active} active")
+    return " · ".join(parts)
 
 
 def _format_ask_question_target(args: dict[str, Any]) -> str:
@@ -242,6 +254,17 @@ def _format_skill_target(args: dict[str, Any]) -> str:
     if skill_name and extra:
         return f"{skill_name} {extra}"
     return skill_name
+
+
+_TARGET_FORMATTERS = {
+    "Glob": _format_search_target,
+    "Grep": _format_search_target,
+    "LSP": _format_lsp_target,
+    "Skill": _format_skill_target,
+    "AskQuestion": _format_ask_question_target,
+    "ask_question": _format_ask_question_target,
+    "Todo": _format_todo_target,
+}
 
 
 def _extract_fallback_target(args: dict[str, Any]) -> str:

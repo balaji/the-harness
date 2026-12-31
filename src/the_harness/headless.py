@@ -23,6 +23,7 @@ from the_harness.runtime import (
 )
 from the_harness.session.models import Session, TokenUsage
 from the_harness.utils.text import truncate_output
+from the_harness.utils.todos import TodoItem
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -271,7 +272,7 @@ def write_stderr_line(text: str) -> None:
 
 
 def _serialize_value(value: Any) -> Any:
-    if isinstance(value, TokenUsage):
+    if isinstance(value, (TokenUsage, TodoItem)):
         return value.to_dict()
     if isinstance(value, PermissionMode):
         return value.value

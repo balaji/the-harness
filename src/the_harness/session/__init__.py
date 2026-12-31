@@ -21,6 +21,7 @@ from the_harness.session.storage import (
     workspace_key,
 )
 from the_harness.session.transcript import SessionStorageError
+from the_harness.utils.todos import TodoItem, TodoStatus
 
 __all__ = [
     "DEFAULT_SESSIONS_SUBDIR",
@@ -34,6 +35,8 @@ __all__ = [
     "SessionStore",
     "SessionSummary",
     "TextBlock",
+    "TodoItem",
+    "TodoStatus",
     "TokenUsage",
     "ToolCallRecord",
     "canonical_workspace_root",

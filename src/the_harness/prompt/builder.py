@@ -209,6 +209,10 @@ def _extra_tool_guidance(tool_set: set[str]) -> list[str]:
         lines.append(
             "- Use `AskQuestion` when requirements are genuinely ambiguous and you need the user to choose among options or supply missing details before proceeding."
         )
+    if "Todo" in tool_set:
+        lines.append(
+            "- Use `Todo` to maintain an ordered checklist (`pending`, `in_progress`, `done`) for multi-step tasks and update statuses as you progress."
+        )
     if "WebFetch" in tool_set:
         lines.append(
             "- Prefer `WebFetch` over shell `curl`/`wget` to read public HTTP/HTTPS URLs as Markdown."

@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 from the_harness.session.content import ContentBlock, ImageBlock, TextBlock, content_block_from_dict
+from the_harness.utils.todos import TodoItem
 
 MessageRole = Literal["system", "user", "assistant", "tool"]
 
@@ -197,6 +198,7 @@ class Session:
     turn_usage: list[TokenUsage] = field(default_factory=list)
     model_usage: dict[str, TokenUsage] = field(default_factory=dict)
     model_turns: dict[str, int] = field(default_factory=dict)
+    todos: list[TodoItem] = field(default_factory=list)
     backend_transport: str | None = None
     backend_provider: str | None = None
     backend_session_id: str | None = None
@@ -294,6 +296,11 @@ class Session:
             self.model_turns[model_key] = self.model_turns.get(model_key, 0) + 1
         self.updated_at = _utc_now_iso()
 
+    def set_todos(self, items: Sequence[TodoItem], *, timestamp: str | None = None) -> None:
+        """Replace the session's structured todo checklist and refresh ``updated_at``."""
+        self.todos = list(items)
+        self.updated_at = timestamp or _utc_now_iso()
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize the session to a JSON-compatible dictionary."""
         data: dict[str, Any] = {
@@ -307,6 +314,8 @@ class Session:
             "model_usage": {k: v.to_dict() for k, v in self.model_usage.items()},
             "model_turns": dict(self.model_turns),
         }
+        if self.todos:
+            data["todos"] = [item.to_dict() for item in self.todos]
         if self.backend_transport is not None:
             data["backend_transport"] = self.backend_transport
         if self.backend_provider is not None:
@@ -320,6 +329,7 @@ class Session:
         """Deserialize a session from a dictionary."""
         raw_model_usage = data.get("model_usage") or {}
         raw_model_turns = data.get("model_turns") or {}
+        raw_todos = data.get("todos") or ()
         raw_transport = data.get("backend_transport")
         raw_provider = data.get("backend_provider")
         raw_backend_sid = data.get("backend_session_id")
@@ -333,6 +343,7 @@ class Session:
             turn_usage=[TokenUsage.from_dict(entry) for entry in data.get("turn_usage", ())],
             model_usage={k: TokenUsage.from_dict(v) for k, v in raw_model_usage.items()},
             model_turns={k: int(v) for k, v in raw_model_turns.items()},
+            todos=[TodoItem.from_dict(item) for item in raw_todos],
             backend_transport=str(raw_transport) if raw_transport is not None else None,
             backend_provider=str(raw_provider) if raw_provider is not None else None,
             backend_session_id=str(raw_backend_sid) if raw_backend_sid is not None else None,

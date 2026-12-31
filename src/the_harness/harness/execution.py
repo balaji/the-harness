@@ -15,6 +15,7 @@ from the_harness.runtime import (
     Compactor,
     PermissionPolicy,
     ReasoningEffort,
+    TodoUpdated,
     ToolCallResult,
     ToolCallStart,
     TurnComplete,
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
 
     from .resources import HarnessResources
 
-PERSIST_EVENTS = (TurnUsage, ToolCallStart, ToolCallResult, TurnComplete, TurnError)
+PERSIST_EVENTS = (TurnUsage, ToolCallStart, ToolCallResult, TodoUpdated, TurnComplete, TurnError)
 
 
 class HarnessExecutor:

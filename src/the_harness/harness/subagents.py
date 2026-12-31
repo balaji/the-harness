@@ -6,7 +6,14 @@ from contextlib import aclosing
 from typing import TYPE_CHECKING
 
 from the_harness.config import Config, ConfigError, is_known_model, switch_config_model
-from the_harness.runtime import DEFAULT_MAX_TURNS, AgentEvent, AgentLoop, TurnComplete, TurnError
+from the_harness.runtime import (
+    DEFAULT_MAX_TURNS,
+    AgentEvent,
+    AgentLoop,
+    TodoUpdated,
+    TurnComplete,
+    TurnError,
+)
 from the_harness.session import session_from_raw_messages
 from the_harness.tools import ToolContext
 
@@ -48,12 +55,15 @@ async def _drain_subagent_events(
     *,
     on_event: Callable[[AgentEvent], None] | None = None,
     report_errors: bool = False,
+    forward_todo_updates: bool = True,
 ) -> str | None:
     final_content: str | None = None
     last_error: TurnError | None = None
     async with aclosing(events) as stream:
         async for event in stream:
-            if on_event is not None:
+            if on_event is not None and (
+                forward_todo_updates or not isinstance(event, TodoUpdated)
+            ):
                 on_event(event)
             if isinstance(event, TurnComplete):
                 final_content = event.content
@@ -230,6 +240,7 @@ def build_subagent_runner(  # noqa: PLR0913
                 sub_loop.run(sub_session),
                 on_event=on_event,
                 report_errors=require_known_model,
+                forward_todo_updates=False,
             )
         finally:
             if owns_client:

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.events import (
     ApprovalRequired,
+    TodoUpdated,
     ToolCallStatus,
     ToolOutputDelta,
     UserInputRequired,
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
     from the_harness.tools.protocol import ToolOutputStream
     from the_harness.tools.user_input import UserInputRequest, UserInputResponse
     from the_harness.utils.images import ImagePayload
+    from the_harness.utils.todos import TodoItem
 
 
 _MUTATING_TOOLS: frozenset[str] = frozenset({"Edit", "Write"})
@@ -219,6 +221,7 @@ async def execute_prepared_to_queue(  # noqa: PLR0913
     """Execute a prepared tool call, forwarding output chunks as ``ToolOutputDelta`` events."""
     prior_callback = exec_ctx.ctx.on_tool_output
     prior_user_input = exec_ctx.ctx.user_input_callback
+    prior_todo_update = exec_ctx.ctx.on_todo_update
     call_images: list[ImagePayload] = []
 
     async def _on_output(stream: ToolOutputStream, chunk: str) -> None:
@@ -254,10 +257,20 @@ async def execute_prepared_to_queue(  # noqa: PLR0913
         )
         return await prior_user_input(scoped)
 
+    async def _on_todo_update(items: tuple[TodoItem, ...]) -> None:
+        exec_ctx.session.set_todos(items)
+        queue.put_nowait(TodoUpdated(turn=turn, todos=items))
+        if prior_todo_update is not None:
+            result = prior_todo_update(items)
+            if inspect.isawaitable(result):
+                await result
+
     call_ctx = replace(
         exec_ctx.ctx,
         on_tool_output=_on_output,
         user_input_callback=_on_user_input if prior_user_input is not None else None,
+        todos=list(exec_ctx.session.todos),
+        on_todo_update=_on_todo_update,
         result_images=call_images,
     )
     result = await exec_ctx.registry.execute_prepared(tool, args, call_ctx)

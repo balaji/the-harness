@@ -21,7 +21,7 @@ flowchart TD
     tui["tui (Textual UI, Rich)"]
     runtime["runtime (AgentLoop, permissions, retries, budget)"]
     prompt["prompt (system prompt, AGENTS.md/CLAUDE.md)"]
-    tools["tools (Read, Write, Edit, Glob, Grep, Bash, TaskOutput, TaskStop, Skill, Subagent, LSP, MCP, WebFetch, WebSearch, AskQuestion)"]
+    tools["tools (Read, Write, Edit, Glob, Grep, Bash, TaskOutput, TaskStop, Skill, Subagent, LSP, MCP, WebFetch, WebSearch, AskQuestion, Todo)"]
     session["session (Session model, projection, JSONL store)"]
     skills["skills (SKILL.md loader, fork resolution)"]
     config["config (layered TOML, profiles, switching)"]
@@ -70,11 +70,11 @@ flowchart TD
 
 | Package | Responsibility | Allowed `the_harness.*` Imports |
 | :--- | :--- | :--- |
-| `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `images.py`, `redaction.py`, `search.py`, `shell.py`, `text.py`). | None |
+| `utils/` | Shared, domain-agnostic helpers (`files.py`, `git.py`, `images.py`, `redaction.py`, `search.py`, `shell.py`, `text.py`, `todos.py`). | None |
 | `config/` | Layered TOML config, provider/model registries, `[lsp]`, `[mcp]`, `[web_search]`, `[hooks]` (with project-hook trust settings restricted to user config), and `[sandbox]` overrides (project configs cannot weaken user-enabled sandboxing), env-only key lookup, model switching. | None |
 | `lsp/` | Stdio JSON-RPC 2.0 transport, built-in/custom server specs, lazy multi-language `LSPManager`. | None |
 | `mcp/` | Stdlib MCP client supporting `stdio` (NDJSON JSON-RPC 2.0) and Streamable HTTP (`application/json` & SSE) transports via `MCPManager`. | None |
-| `session/` | Canonical `Session`/`Message`/`ContentBlock` (`TextBlock`, `ImageBlock`)/`TokenUsage` models, OpenAI projection (keeping `tool` messages strictly textual with follow-up synthetic user image messages), crash-safe JSONL store & index. | `utils/` |
+| `session/` | Canonical `Session`/`Message`/`ContentBlock` (`TextBlock`, `ImageBlock`)/`TokenUsage`/`TodoItem` models, OpenAI projection (keeping `tool` messages strictly textual with follow-up synthetic user image messages), crash-safe JSONL store & index (persisting `todos` records alongside messages and usage). | `utils/` |
 | `skills/` | `~/.config/the-harness/skills/<name>/SKILL.md`, `.claude/skills/<name>/SKILL.md`, and `.agents/skills/<name>/SKILL.md` discovery (precedence: `.agents/skills` > `.claude/skills` > user-global), frontmatter validation (`arguments`, `context`, `allowed-tools`, `model`), argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, dynamic `MCPTool` adapter, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `mcp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery, `@file` mention parsing/fuzzy indexing/context resolution. | `skills/`, `tools/`, `utils/` |
@@ -100,13 +100,13 @@ flowchart TD
 ### 2. Turn Execution (`AgentLoop`)
 
 1. `Harness.stream(session)` builds a `ToolContext` (workspace root, optional `LSPTool`, subagent runner, session `allowed_read_paths`) and runs `AgentLoop`. `HookRunner` executes configured `SessionStart` hooks once per session (and on TUI `/clear` or `/resume`), `PreToolUse`/`PostToolUse` around tool calls (with hooked tools scheduled as sequential barriers), and `TurnComplete` hooks before yielding `TurnComplete`.
-2. Before each API call, `runtime/auto_compaction.py:AutoCompactor` checks whether context usage approaches `85%` of `context_window` (after stale tool-output pruning) and, if needed, compacts older turns while preserving the full raw transcript via `SessionStore.record_compaction()`. Then `runtime/context_budget.py:prepare_request_messages()` projects `Session` via `session/projection.py`, estimates input tokens, and prunes bulky stale tool outputs when approaching `context_window - safety_reserve`.
+2. Before each API call, `runtime/auto_compaction.py:AutoCompactor` checks whether context usage approaches `85%` of `context_window` (after stale tool-output pruning) and, if needed, compacts older turns while preserving the full raw transcript via `SessionStore.record_compaction()` and appending active `session.todos` verbatim. Then `runtime/context_budget.py:prepare_request_messages()` projects `Session` via `session/projection.py`, estimates input tokens, and prunes bulky stale tool outputs when approaching `context_window - safety_reserve`.
 3. `AsyncOpenAI` streams chat completions (`stream=True`, `include_usage=True` with HTTP 400 fallback). `StreamAccumulator` reassembles indexed `tool_calls` chunks, normalizes reasoning fields, and emits `TextDelta` / `ReasoningDelta`.
 4. `AgentLoop` executes requested tool calls via conflict-aware lazy batching (`runtime/tool_batching.py` and `runtime/tool_execution.py`):
-   - Each batch is resolved against current canonical paths after prior batches finish. `read_only` tools run concurrently with other `read_only` calls and disjoint `Write`/`Edit` calls within a bounded `asyncio.Semaphore`; overlapping paths, unresolvable paths, `Skill`, `Subagent`, `AskQuestion`, and `execute` (`Bash`) calls run via sequential barriers.
+   - Each batch is resolved against current canonical paths after prior batches finish. `read_only` tools run concurrently with other `read_only` calls and disjoint `Write`/`Edit` calls within a bounded `asyncio.Semaphore`; overlapping paths, unresolvable paths, `Skill`, `Subagent`, `AskQuestion`, `Todo`, and `execute` (`Bash`) calls run via sequential barriers.
    - `ToolRegistry.prepare_call()` validates arguments against the tool's JSON Schema, and `PermissionPolicy.evaluate()` / approval prompts run serially in original order before dispatching concurrent tasks (checking configured deny/allow rules via `runtime/permission_rules.py`; deny always wins across all modes).
    - `ToolRegistry.execute_prepared()` runs each approved call, optionally streaming `ToolOutputDelta` chunks (`Bash`). `session.add_tool_message(...)` and doom-loop tracking always commit in original `tool_calls` order regardless of completion order, and cancellation or doom-loop triggers drain in-flight tasks and backfill missing results.
-5. `Harness._stream_and_persist()` forwards typed `AgentEvent` objects to the UI/headless consumer and incrementally persists updates via `SessionStore` on `TurnUsage`, `ToolCallStart`, `ToolCallResult`, `TurnComplete`, and `TurnError`.
+5. `Harness._stream_and_persist()` forwards typed `AgentEvent` objects to the UI/headless consumer and incrementally persists updates via `SessionStore` on `TurnUsage`, `ToolCallStart`, `ToolCallResult`, `TodoUpdated`, `TurnComplete`, and `TurnError`.
 6. When the active provider uses a delegated CLI transport (`agy_acp`), `Harness` instead instantiates a persistent `AgentBackend` from `runtime/backends/` (`AgyAcpBackend`) that strips conflicting metered API-key env vars by default, runs binary/auth preflight checks, routes host-consulted approval callbacks through `PermissionPolicy`, routes interactive ACP `elicitation/create` form requests through `Harness.user_input_callback` (`UserInputRequired` → `UserInputPrompt` in TUI mode; capability omitted in headless mode), persists native `backend_session_id` / `backend_transport` / `backend_provider` metadata via `SessionStore` (`backend_meta` JSONL record), and streams the exact same `AgentEvent` union through `_stream_and_persist()`. See ADR [0008](decisions/0008-extensible-cli-agent-backends.md).
 
 ### 3. Prompt & Skill Assembly

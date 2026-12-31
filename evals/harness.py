@@ -3,18 +3,20 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from openai import AsyncOpenAI
 
-from the_harness.config import Config, ConfigError, switch_config_model
+from the_harness.config import Config, ConfigError
 from the_harness.harness import (
     Harness,
     _filter_tool_registry,
     _prompt_skill_registry,
     build_async_client,
 )
+from the_harness.harness.subagents import DEFAULT_MAX_SUBAGENT_DEPTH, resolve_subagent_target
 from the_harness.mcp import MCPManager
 from the_harness.mcp import build_server_specs as build_mcp_server_specs
 from the_harness.prompt import build_system_prompt, resolve_prompt_mentions
@@ -415,6 +417,8 @@ def _make_subagent_runner(
     web_search_provider: WebSearchProvider | None = None,
     user_config_dir: Path | None = None,
     include_user_global: bool = True,
+    depth: int = 0,
+    max_depth: int = DEFAULT_MAX_SUBAGENT_DEPTH,
 ) -> AsyncSubagentRunner:
     shared_policy = (
         permission_policy
@@ -424,35 +428,34 @@ def _make_subagent_runner(
     shared_read_paths = allowed_read_paths if allowed_read_paths is not None else set()
 
     async def _runner(body: str, *, options: SubagentOptions | None = None) -> str | None:
+        if depth >= max_depth:
+            return f"Error: maximum subagent nesting depth ({max_depth}) exceeded"
         allowed_tools = options.allowed_tools if options is not None else None
         model_override = options.model if options is not None else None
+        requested_max_turns = options.max_turns if options is not None else None
+        require_known_model = options.require_known_model if options is not None else False
+        effective_max_turns = (
+            max_turns if requested_max_turns is None else min(requested_max_turns, max_turns)
+        )
+        if effective_max_turns < 1:
+            return "Error: max_turns must be at least 1"
         sub_registry = _filter_tool_registry(registry, allowed_tools)
-        sub_config = config
-        sub_client = client
-        owns_client = False
-        if model_override is not None:
-            try:
-                sub_config = switch_config_model(config, model_override)
-                if sub_config.is_cli_backend:
-                    return (
-                        f"Error: invalid skill model override '{model_override}': "
-                        f"CLI backend '{sub_config.provider}' ({sub_config.transport}) "
-                        "is not supported for forked skill subagents"
-                    )
-                connection_changed = (
-                    sub_config.provider != config.provider
-                    or sub_config.base_url != config.base_url
-                    or sub_config.api_key_env != config.api_key_env
-                )
-                if connection_changed:
-                    sub_client = build_async_client(sub_config)
-                    owns_client = True
-            except ConfigError as exc:
-                return f"Error: invalid skill model override '{model_override}': {exc}"
+        try:
+            sub_config, sub_client, owns_client = resolve_subagent_target(
+                config,
+                client,
+                model_override,
+                known_models=set(),
+                client_builder=build_async_client,
+                require_known_model=require_known_model,
+            )
+        except ConfigError as exc:
+            label = "subagent" if require_known_model else "skill"
+            return f"Error: invalid {label} model override '{model_override}': {exc}"
 
         child_runner = _make_subagent_runner(
             client=sub_client,
-            max_turns=max_turns,
+            max_turns=effective_max_turns,
             config=sub_config,
             workspace_root=workspace_root,
             registry=sub_registry,
@@ -464,6 +467,8 @@ def _make_subagent_runner(
             web_search_provider=web_search_provider,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            depth=depth + 1,
+            max_depth=max_depth,
         )
         sub_session = session_from_raw_messages(
             Harness(workspace_root=workspace_root).subagent_messages(
@@ -488,12 +493,13 @@ def _make_subagent_runner(
             registry=sub_registry,
             ctx=sub_ctx,
             client=sub_client,
-            max_turns=max_turns,
+            max_turns=effective_max_turns,
             permission_policy=shared_policy,
             reasoning_effort=sub_effort,
         )
         try:
-            sub_events = [event async for event in sub_loop.run(sub_session)]
+            async with aclosing(sub_loop.run(sub_session)) as stream:
+                sub_events = [event async for event in stream]
         finally:
             if owns_client:
                 await sub_client.close()
@@ -513,6 +519,10 @@ def _make_subagent_runner(
                 provider=sub_config.provider,
             )
         )
+        if final_content is None and require_known_model and error is not None:
+            if error.message.startswith("Error:"):
+                return error.message
+            return f"Error: {error.message}"
         return final_content
 
     return _runner

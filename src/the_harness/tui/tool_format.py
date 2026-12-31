@@ -30,6 +30,7 @@ _FALLBACK_TARGET_KEYS: tuple[str, ...] = (
     "name",
     "query",
     "url",
+    "prompt",
 )
 
 

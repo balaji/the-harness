@@ -30,11 +30,13 @@ from the_harness.config.models import (
     LSPConfig,
     MCPConfig,
     ModelSpec,
+    NotificationsConfig,
     PermissionRules,
     ProviderProfile,
     SandboxConfig,
     WebSearchConfig,
 )
+from the_harness.config.notifications_loader import merge_notifications_config
 from the_harness.config.sandbox_loader import (
     apply_sandbox_env_overrides,
     merge_sandbox_config,
@@ -73,6 +75,7 @@ class _ConfigState:
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
     hooks: HooksConfig = field(default_factory=HooksConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
+    notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
 
 
 def load_config(  # noqa: PLR0913
@@ -116,6 +119,7 @@ def load_config(  # noqa: PLR0913
         WebSearchConfig(),
         HooksConfig(),
         SandboxConfig(),
+        NotificationsConfig(),
     )
 
     for path, source in layer_paths:
@@ -184,6 +188,7 @@ def _apply_toml_layer(  # noqa: PLR0913
         sandbox=merge_sandbox_config(
             state.sandbox, data, path, source=source, workspace_root=workspace_root
         ),
+        notifications=merge_notifications_config(state.notifications, data, path),
     )
 
 
@@ -225,6 +230,7 @@ def _apply_env_overrides(
         web_search=web_search,
         hooks=hooks,
         sandbox=sandbox,
+        notifications=state.notifications,
     )
 
 
@@ -298,6 +304,7 @@ def _apply_cli_overrides(
         web_search=state.web_search,
         hooks=state.hooks,
         sandbox=sandbox,
+        notifications=state.notifications,
     )
 
 
@@ -363,4 +370,5 @@ def _build_config(
         web_search=state.web_search,
         hooks=state.hooks,
         sandbox=state.sandbox,
+        notifications=state.notifications,
     )

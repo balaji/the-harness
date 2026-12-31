@@ -6,6 +6,7 @@ from the_harness.tui.cost_dialog import CostDialog
 from the_harness.tui.help import HelpDialog
 from the_harness.tui.info_dialog import InfoDialog
 from the_harness.tui.model_picker import ModelPicker
+from the_harness.tui.notifications import NotificationKind, TerminalNotifier
 from the_harness.tui.reasoning_picker import ReasoningPicker
 from the_harness.tui.scrollbar import SlimScrollBarRender
 from the_harness.tui.session_diff import SessionDiffReport, SessionDiffView
@@ -35,6 +36,7 @@ __all__ = [
     "HelpDialog",
     "InfoDialog",
     "ModelPicker",
+    "NotificationKind",
     "ReasoningPicker",
     "SessionDiffReport",
     "SessionDiffView",
@@ -42,6 +44,7 @@ __all__ = [
     "SessionPickerApp",
     "SlimScrollBarRender",
     "StatusSnapshot",
+    "TerminalNotifier",
     "TerminalThemeMode",
     "ToolCard",
     "ToolCardExpansion",

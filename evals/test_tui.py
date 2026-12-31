@@ -4,12 +4,19 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
+from textual import events
 from textual.widgets import Input, Static
 
-from the_harness.config import Config, ConfigError
+from the_harness.config import Config, ConfigError, NotificationsConfig
 from the_harness.harness import Harness
 from the_harness.runtime import PermissionMode, PermissionPolicy
-from the_harness.tui import ApprovalPrompt, ContinuationPrompt, HarnessTuiApp, ToolCard
+from the_harness.tui import (
+    ApprovalPrompt,
+    ContinuationPrompt,
+    HarnessTuiApp,
+    TerminalNotifier,
+    ToolCard,
+)
 from the_harness.tui.activity import ACTIVITY_SPINNER_FRAMES
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.status import StatusBar
@@ -38,6 +45,7 @@ def _build_app(
     *,
     permission_mode: PermissionMode = PermissionMode.ask,
     max_turns: int | None = None,
+    notifier: TerminalNotifier | None = None,
 ) -> HarnessTuiApp:
     kwargs: dict[str, object] = {}
     if max_turns is not None:
@@ -48,7 +56,7 @@ def _build_app(
         permission_policy=PermissionPolicy(mode=permission_mode),
         **kwargs,  # type: ignore[arg-type]
     )
-    return HarnessTuiApp(harness, include_user_global=False)
+    return HarnessTuiApp(harness, include_user_global=False, notifier=notifier)
 
 
 def test_tui_multi_turn_recall_and_status_updates(
@@ -480,5 +488,52 @@ def test_tui_live_activity_indicator_and_thought_summary(
             for block in app.query(ReasoningBlock):
                 assert block.title.startswith("Thought for "), block.title
                 assert "chars)" not in block.title
+
+    asyncio.run(_run())
+
+
+def test_tui_end_of_turn_notification_when_unfocused(
+    tmp_path: Path,
+    eval_config: Config,
+) -> None:
+    """Verify completed turns emit bell and OSC notifications only while unfocused."""
+    bells: list[str] = []
+    osc_writes: list[str] = []
+    notifier = TerminalNotifier(
+        NotificationsConfig(),
+        bell=lambda: bells.append("\x07"),
+        write=osc_writes.append,
+        env={},
+    )
+
+    async def _run() -> None:
+        app = _build_app(tmp_path, eval_config, notifier=notifier)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            composer = app.query_one("#composer", PromptComposer)
+
+            app.post_message(events.AppBlur())
+            await pilot.pause()
+            composer.post_message(PromptComposer.Submitted("Reply with the single word OK."))
+            await _wait_for_idle(app)
+            await pilot.pause()
+
+            assistants = list(app.query(AssistantMessage))
+            assert assistants
+            assert "OK" in assistants[-1].text
+            assert bells == ["\x07"]
+            assert len(osc_writes) == 1
+            assert "\x1b]" in osc_writes[0]
+            assert osc_writes[0].endswith("\x07")
+            assert "Turn complete" in osc_writes[0]
+
+            app.post_message(events.AppFocus())
+            await pilot.pause()
+            composer.post_message(PromptComposer.Submitted("Reply with the single word PONG."))
+            await _wait_for_idle(app)
+            await pilot.pause()
+
+            assert len(bells) == 1
+            assert len(osc_writes) == 1
 
     asyncio.run(_run())

@@ -50,6 +50,7 @@ from the_harness.tui.fork_rewind import (
 from the_harness.tui.help import render_help_content
 from the_harness.tui.hydration import hydrate_transcript, status_updates_for_session
 from the_harness.tui.notices import mount_notice
+from the_harness.tui.notifications import NotificationKind, TerminalNotifier
 from the_harness.tui.overlays import OverlayController
 from the_harness.tui.reasoning_picker import off_effort_description
 from the_harness.tui.resume import list_saved_sessions, load_picked_session
@@ -101,8 +102,14 @@ class CatalogRefreshed(Message):
 class DispatchQueuedPrompt(Message):
     """Posted after a turn completes to dispatch the next queued follow-up prompt."""
 
-    def __init__(self, prompt: QueuedPrompt) -> None:
+    def __init__(
+        self,
+        prompt: QueuedPrompt,
+        *,
+        notification: tuple[NotificationKind, str] | None = None,
+    ) -> None:
         self.prompt = prompt
+        self.notification = notification
         super().__init__()
 
 
@@ -131,6 +138,7 @@ class HarnessTuiApp(App[None]):
         clock: Callable[[], float] = time.monotonic,
         theme_detector: Callable[[], TerminalThemeMode] = detect_terminal_theme,
         clipboard_reader: ClipboardImageReader | None = None,
+        notifier: TerminalNotifier | None = None,
     ) -> None:
         super().__init__()
         apply_terminal_theme(self, theme_detector=theme_detector)
@@ -147,8 +155,19 @@ class HarnessTuiApp(App[None]):
         self._previous_user_input_callback: UserInputCallback | None = None
         self._turn_worker: Worker[None] | None = None
         self._pending_queued_dispatch: QueuedPrompt | None = None
+        self._terminal_focused = True
+        self._active_turn_started_at: float | None = None
         self._last_listed_models: tuple[ConfiguredModel, ...] | None = None
         self._logging_stack = ExitStack()
+        self._notifier = (
+            notifier
+            if notifier is not None
+            else TerminalNotifier(
+                harness.config.notifications,
+                bell=self._emit_bell,
+                write=self._write_terminal_sequence,
+            )
+        )
         self._initial_snapshot = self._build_initial_snapshot()
         self._exit_guard = ExitConfirmGuard(
             clock=clock,
@@ -226,6 +245,8 @@ class HarnessTuiApp(App[None]):
 
     async def on_unmount(self) -> None:
         """Close harness resources asynchronously, restore logging, and restore approvals."""
+        self._active_turn_started_at = None
+        self._pending_queued_dispatch = None
         self._exit_guard.stop_timer()
         self._overlays.cancel_approval()
         try:
@@ -318,11 +339,17 @@ class HarnessTuiApp(App[None]):
             event.prompt.text,
             images=event.prompt.images,
             from_queue=True,
+            carried_notification=event.notification,
         )
 
     def on_app_focus(self, _event: events.AppFocus) -> None:
-        """Return the cursor to the composer when the terminal window regains focus."""
+        """Track focus state and return the cursor to the composer on window focus."""
+        self._terminal_focused = True
         self._refocus_composer()
+
+    def on_app_blur(self, _event: events.AppBlur) -> None:
+        """Record that the terminal window has lost focus."""
+        self._terminal_focused = False
 
     def on_mouse_down(self, _event: events.MouseDown) -> None:
         """Keep the cursor in the composer after clicks outside an interactive overlay."""
@@ -495,6 +522,7 @@ class HarnessTuiApp(App[None]):
         self._event_controller.reset()
         self._harness.reset_turn_state()
         self._pending_queued_dispatch = None
+        self._active_turn_started_at = None
         composer.clear_queue()
         self._session = loaded
         await self._hydrate_current_session()
@@ -713,6 +741,7 @@ class HarnessTuiApp(App[None]):
         self._event_controller.reset()
         self._harness.reset_turn_state()
         self._pending_queued_dispatch = None
+        self._active_turn_started_at = None
         composer.clear_queue()
         composer.clear_attachments()
         composer.clear_hint()
@@ -808,6 +837,7 @@ class HarnessTuiApp(App[None]):
         self._event_controller.reset()
         self._harness.reset_turn_state()
         self._pending_queued_dispatch = None
+        self._active_turn_started_at = None
         composer.clear_queue()
         self._session = forked
         await self._hydrate_current_session()
@@ -867,6 +897,7 @@ class HarnessTuiApp(App[None]):
         await self._event_controller.finalize_assistant()
         self._event_controller.reset()
         self._pending_queued_dispatch = None
+        self._active_turn_started_at = None
         composer.clear_queue()
         await self._hydrate_current_session()
         self.query_one("#status-bar", StatusBar).update_fields(
@@ -946,12 +977,16 @@ class HarnessTuiApp(App[None]):
         *,
         images: tuple[ImagePayload, ...] = (),
         from_queue: bool = False,
+        carried_notification: tuple[NotificationKind, str] | None = None,
     ) -> None:
         transcript = self.query_one("#transcript", TranscriptView)
         composer = self.query_one("#composer", PromptComposer)
         self._event_controller.reset_activity()
         composer.set_busy(busy=True)
+        if not from_queue or self._active_turn_started_at is None:
+            self._active_turn_started_at = self._clock()
         auto_dispatch = False
+        notification: tuple[NotificationKind, str] | None = carried_notification
         try:
             session = await self._ensure_session()
             appended = await self._append_user_prompt(
@@ -967,13 +1002,15 @@ class HarnessTuiApp(App[None]):
                     self._restore_rejected_draft_if_empty(composer, prompt, images)
                 return
             with self._harness.turn_checkpoint(user_turn=count_user_turns(session.messages)):
-                auto_dispatch = await self._stream_with_continuation(transcript)
+                auto_dispatch, notification = await self._stream_with_continuation(transcript)
         except asyncio.CancelledError:
+            notification = None
             if self.is_running:
                 composer.clear_queue()
                 await self._event_controller.handle_turn_cancelled(transcript)
             raise
         except ConfigError as exc:
+            notification = ("error", str(exc))
             await self._event_controller.finalize_assistant()
             await mount_notice(transcript, f"[error] {exc}", "notice-error", force=False)
         finally:
@@ -981,8 +1018,13 @@ class HarnessTuiApp(App[None]):
                 with suppress(NoMatches):
                     await self._event_controller.finalize_assistant()
                     self._event_controller.reset_activity()
-                    self._finish_turn_worker(composer, auto_dispatch=auto_dispatch)
+                    self._finish_turn_worker(
+                        composer,
+                        auto_dispatch=auto_dispatch,
+                        notification=notification,
+                    )
             else:
+                self._active_turn_started_at = None
                 self._turn_worker = None
 
     async def _append_user_prompt(  # noqa: PLR0913
@@ -1059,11 +1101,15 @@ class HarnessTuiApp(App[None]):
                 return
         composer.restore_draft(text, images)
 
-    async def _stream_with_continuation(self, transcript: TranscriptView) -> bool:
+    async def _stream_with_continuation(
+        self,
+        transcript: TranscriptView,
+    ) -> tuple[bool, tuple[NotificationKind, str] | None]:
         assert self._session is not None
         while True:
             saw_complete = False
             saw_error = False
+            last_error_message = ""
             async with aclosing(
                 self._harness.stream(
                     self._session,
@@ -1077,17 +1123,23 @@ class HarnessTuiApp(App[None]):
                         saw_complete = True
                     elif isinstance(event, TurnError):
                         saw_error = True
+                        last_error_message = event.message or event.cause
                     await self._event_controller.handle_event(event)
             reason = self._event_controller.consume_pending_continuation()
             if reason is None or not self.is_running:
-                return saw_complete and not saw_error
+                return _resolve_stream_outcome(
+                    is_running=self.is_running,
+                    saw_complete=saw_complete,
+                    saw_error=saw_error,
+                    error_message=last_error_message,
+                )
             self._set_busy_activity(AWAITING_CONTINUATION_ACTIVITY_LABEL)
             should_continue = await self._overlays.request_continuation(
                 reason,
                 max_turns=self._harness.max_turns,
             )
             if not should_continue or not self.is_running:
-                return False
+                return False, None
             self._set_busy_activity(DEFAULT_ACTIVITY_LABEL)
             if reason == "truncated":
                 await transcript.mount(UserMessage(CONTINUATION_PROMPT_TEXT))
@@ -1099,21 +1151,35 @@ class HarnessTuiApp(App[None]):
         composer: PromptComposer,
         *,
         auto_dispatch: bool,
+        notification: tuple[NotificationKind, str] | None = None,
     ) -> None:
         self._turn_worker = None
         if not self.is_running:
+            self._active_turn_started_at = None
             return
         next_prompt = composer.pop_next_queued() if auto_dispatch else None
         if next_prompt is not None:
             self._pending_queued_dispatch = next_prompt
-            self.post_message(DispatchQueuedPrompt(next_prompt))
+            self.post_message(DispatchQueuedPrompt(next_prompt, notification=notification))
             return
+        started_at = self._active_turn_started_at
+        self._active_turn_started_at = None
         composer.set_busy(busy=False)
         self._refresh_git_branch()
+        if notification is not None and started_at is not None:
+            kind, message = notification
+            self._notifier.notify(
+                kind,
+                elapsed_seconds=max(0.0, self._clock() - started_at),
+                focused=self._terminal_focused,
+                message=message,
+                secrets=self._harness.known_secrets(),
+            )
 
     def _cancel_active_turn(self) -> bool:
         if self._pending_queued_dispatch is not None:
             self._pending_queued_dispatch = None
+            self._active_turn_started_at = None
             with suppress(NoMatches):
                 composer = self.query_one("#composer", PromptComposer)
                 composer.clear_queue()
@@ -1123,6 +1189,18 @@ class HarnessTuiApp(App[None]):
             return False
         self._turn_worker.cancel()
         return True
+
+    def _emit_bell(self) -> None:
+        if self.is_running:
+            self.bell()
+
+    def _write_terminal_sequence(self, sequence: str) -> None:
+        if not self.is_running or self.is_headless or self._driver is None:
+            return
+        self._driver.write(sequence)
+        flush = getattr(self._driver, "flush", None)
+        if callable(flush):
+            flush()
 
     def _clear_exit_hint(self) -> None:
         if self.is_running:
@@ -1162,6 +1240,22 @@ class HarnessTuiApp(App[None]):
             self.query_one("#composer", PromptComposer).set_overlay_active(
                 active=self._overlays.has_active
             )
+
+
+def _resolve_stream_outcome(
+    *,
+    is_running: bool,
+    saw_complete: bool,
+    saw_error: bool,
+    error_message: str,
+) -> tuple[bool, tuple[NotificationKind, str] | None]:
+    if not is_running:
+        return False, None
+    if saw_error:
+        return False, ("error", error_message)
+    if saw_complete:
+        return True, ("complete", "")
+    return False, None
 
 
 def _merge_images(

@@ -158,22 +158,32 @@ class PromptInput(TextArea):
         composer = self._composer()
         if composer is None or event.key not in ("up", "down"):
             return False
-        row, _col = self.cursor_location
-        if event.key == "up" and row == 0:
-            recalled = composer.history_previous(self.text)
-        elif event.key == "down" and row == self.document.line_count - 1:
-            recalled = composer.history_next()
-        else:
-            return False
-        if recalled is None:
+        at_edge = (
+            self.navigator.is_first_wrapped_line(self.cursor_location)
+            if event.key == "up"
+            else self.navigator.is_last_wrapped_line(self.cursor_location)
+        )
+        if not at_edge:
             return False
         event.stop()
         event.prevent_default()
+        recalled = self._recall_history(composer, event.key)
+        if recalled is None:
+            return True
         composer.suppress_autocomplete_once()
         self.load_text(recalled)
         target_row = 0 if event.key == "up" else self.document.line_count - 1
         self.move_cursor((target_row, len(self.document.get_line(target_row))))
         return True
+
+    def _recall_history(self, composer: PromptComposer, key: str) -> str | None:
+        if composer.is_history_navigating and composer.current_history_entry != self.text:
+            composer.reset_history_navigation()
+        if self.text and not composer.is_history_navigating:
+            return None
+        if key == "up":
+            return composer.history_previous(self.text)
+        return composer.history_next()
 
     def paste_text_from_clipboard(self) -> None:
         """Paste plain text from the local clipboard using TextArea's default handler."""

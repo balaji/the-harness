@@ -60,7 +60,7 @@ While a turn is active, submitting a normal prompt (including `@file` mentions a
 | `Tab` | Accept the highlighted autocomplete suggestion. |
 | `Shift+Enter` / `Alt+Enter` / `Ctrl+J` | Insert a newline in the composer. |
 | `Ctrl+V` | Paste a clipboard image (as an attachment chip) when present, otherwise paste text. |
-| `Up` / `Down` | Navigate persistent prompt history at the first / last line (or move cursor inside multi-line drafts). |
+| `Up` / `Down` | Cycle persistent prompt history when empty (or at the first / last line while browsing history); move cursor inside text without cycling drafts. |
 | `Alt+F` / `Alt+B` | Move cursor forward / backward by word. |
 | `PageUp` / `PageDown` | Scroll the transcript when the composer is not scrollable. |
 | `Shift+Tab` | Cycle permission mode (`plan` → `ask` → `auto_edit` → `auto`). |

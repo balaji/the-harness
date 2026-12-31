@@ -271,8 +271,15 @@ class Harness:
         rollback_files: bool = False,
     ) -> tuple[RewindOutcome, UndoResult | None]:
         """Rewind ``session`` through ``to_turn``, persist it, and optionally roll back files."""
+        previous_messages = list(session.messages)
+        previous_updated_at = session.updated_at
         outcome = _rewind_session(session, to_turn=to_turn)
-        self._session_store.save_session(session)
+        try:
+            self._session_store.save_session(session)
+        except Exception:
+            session.messages = previous_messages
+            session.updated_at = previous_updated_at
+            raise
         undo_result = self.rollback_to_turn(to_turn) if rollback_files else None
         return outcome, undo_result
 

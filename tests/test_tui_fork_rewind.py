@@ -18,11 +18,17 @@ from the_harness.runtime import (
     slice_messages_through_turn,
 )
 from the_harness.runtime.compaction_prompt import build_summary_messages
-from the_harness.session import Session, SessionStore, TokenUsage, ToolCallRecord
+from the_harness.session import (
+    Session,
+    SessionStorageError,
+    SessionStore,
+    TokenUsage,
+    ToolCallRecord,
+)
 from the_harness.tui import HarnessTuiApp
 from the_harness.tui.autocomplete import BUILTIN_SLASH_COMMANDS, filter_slash_commands
 from the_harness.tui.composer import PromptComposer
-from the_harness.tui.fork_rewind import parse_rewind_args
+from the_harness.tui.fork_rewind import NO_TURNS_TO_REWIND_NOTICE, parse_rewind_args
 from the_harness.tui.help import render_help_content
 from the_harness.tui.rewind_picker import RewindPicker
 from the_harness.tui.widgets import AssistantMessage, TranscriptNotice, TranscriptView, UserMessage
@@ -299,6 +305,121 @@ class TestTuiForkAndRewind:
                 notices = [str(n.render()) for n in transcript.query(TranscriptNotice)]
                 assert any("Rewound to turn 1" in text for text in notices)
                 assert any("Restored:" in text for text in notices)
+
+        asyncio.run(_run())
+
+    def test_rewind_session_restores_memory_on_save_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = SessionStore(base_dir=tmp_path / "sessions")
+        session = _build_multi_turn_session(tmp_path)
+        store.save_session(session)
+        before_messages = list(session.messages)
+        before_updated_at = session.updated_at
+
+        harness = Harness(
+            config=make_config(),
+            workspace_root=tmp_path,
+            client=FakeStreamClient([]),
+            session_store=store,
+        )
+
+        def _fail_save(_session: Session) -> None:
+            raise SessionStorageError("disk full")
+
+        monkeypatch.setattr(store, "save_session", _fail_save)
+
+        with pytest.raises(SessionStorageError, match="disk full"):
+            harness.rewind_session(session, to_turn=1)
+
+        assert session.messages == before_messages
+        assert session.updated_at == before_updated_at
+
+    def test_rewind_picker_respects_rollback_flag_and_escape_cancel(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            store = SessionStore(base_dir=tmp_path / "sessions")
+            ckpts = CheckpointStore(storage_dir=tmp_path / "ckpts")
+            target = tmp_path / "notes.txt"
+            target.write_text("turn1-state", encoding="utf-8")
+            with ckpts.turn(user_turn=2):
+                ckpts.capture(target)
+                target.write_text("turn2-state", encoding="utf-8")
+
+            session = _build_multi_turn_session(tmp_path)
+            store.save_session(session)
+            app = _make_app(tmp_path, store, session=session, checkpoint_store=ckpts)
+
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/rewind --rollback"))
+                await pilot.pause()
+                await pilot.pause()
+
+                picker = app.query_one("#rewind-picker", RewindPicker)
+                assert picker.rollback_files is True
+                hint = str(picker.query_one("#rewind-picker-hint", Static).render())
+                assert "ON" in hint
+
+                await pilot.press("escape")
+                await pilot.pause()
+                await pilot.pause()
+
+                assert not app.query("#rewind-picker")
+                assert target.read_text(encoding="utf-8") == "turn2-state"
+                assert app.session is not None
+                assert len(list_user_turns(app.session.messages)) == 3
+
+        asyncio.run(_run())
+
+    def test_rewind_direct_command_with_rollback_restores_files(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            store = SessionStore(base_dir=tmp_path / "sessions")
+            ckpts = CheckpointStore(storage_dir=tmp_path / "ckpts")
+            target = tmp_path / "notes.txt"
+            target.write_text("before", encoding="utf-8")
+            with ckpts.turn(user_turn=2):
+                ckpts.capture(target)
+                target.write_text("after", encoding="utf-8")
+
+            session = _build_multi_turn_session(tmp_path)
+            store.save_session(session)
+            app = _make_app(tmp_path, store, session=session, checkpoint_store=ckpts)
+
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/rewind 1 --rollback"))
+                await pilot.pause()
+                await pilot.pause()
+
+                assert target.read_text(encoding="utf-8") == "before"
+                assert ckpts.depth == 0
+                assert app.session is not None
+                assert [t.preview for t in list_user_turns(app.session.messages)] == [
+                    "First prompt"
+                ]
+
+        asyncio.run(_run())
+
+    def test_rewind_with_no_turns_shows_notice(self, tmp_path: Path) -> None:
+        async def _run() -> None:
+            store = SessionStore(base_dir=tmp_path / "sessions")
+            session = Session(id="empty-session", workspace_root=tmp_path)
+            session.add_system_message("System prompt")
+            store.save_session(session)
+            app = _make_app(tmp_path, store, session=session)
+
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                composer.post_message(PromptComposer.Submitted("/rewind"))
+                await pilot.pause()
+                await pilot.pause()
+
+                assert not app.query("#rewind-picker")
+                notices = [str(n.render()) for n in app.query(TranscriptNotice)]
+                assert any(NO_TURNS_TO_REWIND_NOTICE in text for text in notices)
 
         asyncio.run(_run())
 

@@ -827,7 +827,11 @@ class HarnessTuiApp(App[None]):
             await mount_notice(transcript, NO_TURNS_TO_REWIND_NOTICE, "notice-info")
             composer.focus_input()
             return
-        await self._overlays.open_rewind_picker(turns, checkpoints_after_map=checkpoints_map)
+        await self._overlays.open_rewind_picker(
+            turns,
+            checkpoints_after_map=checkpoints_map,
+            rollback_files=rollback_files,
+        )
 
     async def _apply_rewind(self, target_turn: int, *, rollback_files: bool) -> None:
         transcript = self.query_one("#transcript", TranscriptView)

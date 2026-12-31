@@ -244,12 +244,14 @@ class OverlayController:
         turns: Sequence[UserTurnEntry],
         *,
         checkpoints_after_map: Mapping[int, int] | None = None,
+        rollback_files: bool = False,
     ) -> None:
         """Replace any open picker with a rewind turn picker mounted above the composer."""
         await self._close_dismissible_overlays()
         picker = RewindPicker(
             turns,
             checkpoints_after_map=checkpoints_after_map,
+            rollback_files=rollback_files,
             id="rewind-picker",
         )
         self._active_rewind_picker = picker

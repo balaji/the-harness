@@ -378,8 +378,8 @@ class TestSandboxBuilders:
     def test_build_sandbox_env_redirects_external_tmpdir(self, tmp_path: Path) -> None:
         ws = tmp_path / "ws"
         ws.mkdir()
-        outside = tmp_path / "host_tmp"
-        outside.mkdir()
+        # Use a path outside /tmp because pytest's tmp_path lives under /tmp on Linux CI.
+        outside = Path("/nonexistent-host-tmp")
         env = build_sandbox_env(ws, base_env={"TMPDIR": str(outside), "PATH": "/usr/bin"})
         assert env is not None
         assert env["TMPDIR"] == "/tmp"

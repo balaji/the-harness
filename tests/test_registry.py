@@ -74,8 +74,9 @@ class TestToolRegistry:
             "LSP",
             "WebFetch",
             "WebSearch",
+            "AskQuestion",
         ]
-        assert len(registry) == 13
+        assert len(registry) == 14
         assert "Read" in registry
         assert "Edit" in registry
         assert "Glob" in registry
@@ -85,6 +86,7 @@ class TestToolRegistry:
         assert "Subagent" in registry
         assert "WebFetch" in registry
         assert "WebSearch" in registry
+        assert "AskQuestion" in registry
         assert "Missing" not in registry
 
         expected_tiers = {
@@ -101,6 +103,7 @@ class TestToolRegistry:
             "LSP": "read_only",
             "WebFetch": "read_only",
             "WebSearch": "read_only",
+            "AskQuestion": "read_only",
         }
         for name, tier in expected_tiers.items():
             tool = registry.get(name)

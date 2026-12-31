@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from the_harness.tools._background import BackgroundTaskManager
     from the_harness.tools._web_search_providers import WebSearchProvider
     from the_harness.tools.lsp import LSPTool
+    from the_harness.tools.user_input import UserInputCallback
 
 RiskTier = Literal["read_only", "write", "execute"]
 ToolOutputStream = Literal["stdout", "stderr"]
@@ -39,6 +40,7 @@ class ToolContext:
     background_tasks: BackgroundTaskManager | None = None
     subagent_runner: SubagentRunner | None = None
     on_tool_output: ToolOutputCallback | None = None
+    user_input_callback: UserInputCallback | None = None
     file_snapshots: dict[Path, FileSnapshot] = field(default_factory=dict)
     allowed_read_paths: set[Path] = field(default_factory=set)
     supports_vision: bool = True

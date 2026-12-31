@@ -21,7 +21,7 @@ flowchart TD
     tui["tui (Textual UI, Rich)"]
     runtime["runtime (AgentLoop, permissions, retries, budget)"]
     prompt["prompt (system prompt, AGENTS.md/CLAUDE.md)"]
-    tools["tools (Read, Write, Edit, Glob, Grep, Bash, TaskOutput, TaskStop, Skill, Subagent, LSP, MCP, WebFetch, WebSearch)"]
+    tools["tools (Read, Write, Edit, Glob, Grep, Bash, TaskOutput, TaskStop, Skill, Subagent, LSP, MCP, WebFetch, WebSearch, AskQuestion)"]
     session["session (Session model, projection, JSONL store)"]
     skills["skills (SKILL.md loader, fork resolution)"]
     config["config (layered TOML, profiles, switching)"]
@@ -103,7 +103,7 @@ flowchart TD
 2. Before each API call, `runtime/auto_compaction.py:AutoCompactor` checks whether context usage approaches `85%` of `context_window` (after stale tool-output pruning) and, if needed, compacts older turns while preserving the full raw transcript via `SessionStore.record_compaction()`. Then `runtime/context_budget.py:prepare_request_messages()` projects `Session` via `session/projection.py`, estimates input tokens, and prunes bulky stale tool outputs when approaching `context_window - safety_reserve`.
 3. `AsyncOpenAI` streams chat completions (`stream=True`, `include_usage=True` with HTTP 400 fallback). `StreamAccumulator` reassembles indexed `tool_calls` chunks, normalizes reasoning fields, and emits `TextDelta` / `ReasoningDelta`.
 4. `AgentLoop` executes requested tool calls via conflict-aware lazy batching (`runtime/tool_batching.py` and `runtime/tool_execution.py`):
-   - Each batch is resolved against current canonical paths after prior batches finish. `read_only` tools run concurrently with other `read_only` calls and disjoint `Write`/`Edit` calls within a bounded `asyncio.Semaphore`; overlapping paths, unresolvable paths, `Skill`, `Subagent`, and `execute` (`Bash`) calls run via sequential barriers.
+   - Each batch is resolved against current canonical paths after prior batches finish. `read_only` tools run concurrently with other `read_only` calls and disjoint `Write`/`Edit` calls within a bounded `asyncio.Semaphore`; overlapping paths, unresolvable paths, `Skill`, `Subagent`, `AskQuestion`, and `execute` (`Bash`) calls run via sequential barriers.
    - `ToolRegistry.prepare_call()` validates arguments against the tool's JSON Schema, and `PermissionPolicy.evaluate()` / approval prompts run serially in original order before dispatching concurrent tasks (checking configured deny/allow rules via `runtime/permission_rules.py`; deny always wins across all modes).
    - `ToolRegistry.execute_prepared()` runs each approved call, optionally streaming `ToolOutputDelta` chunks (`Bash`). `session.add_tool_message(...)` and doom-loop tracking always commit in original `tool_calls` order regardless of completion order, and cancellation or doom-loop triggers drain in-flight tasks and backfill missing results.
 5. `Harness._stream_and_persist()` forwards typed `AgentEvent` objects to the UI/headless consumer and incrementally persists updates via `SessionStore` on `TurnUsage`, `ToolCallStart`, `ToolCallResult`, `TurnComplete`, and `TurnError`.

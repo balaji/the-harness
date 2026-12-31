@@ -13,6 +13,7 @@ from the_harness.tools._web_search_providers import (
     WebSearchUnavailableError,
     build_web_search_provider,
 )
+from the_harness.tools.ask_question import AskQuestionTool
 from the_harness.tools.background import TaskOutputTool, TaskStopTool
 from the_harness.tools.bash import BashTool
 from the_harness.tools.edit import EditTool
@@ -62,6 +63,7 @@ def build_default_registry() -> ToolRegistry:
             LSPDispatchTool(),
             WebFetchTool(),
             WebSearchTool(),
+            AskQuestionTool(),
         ]
     )
 
@@ -72,6 +74,7 @@ __all__ = [
     "DEFAULT_SUBAGENT_MAX_TURNS",
     "MAX_SUBAGENT_TURNS",
     "TOOLS_CATALOG",
+    "AskQuestionTool",
     "BackgroundLogSlice",
     "BackgroundTaskError",
     "BackgroundTaskInfo",

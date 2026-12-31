@@ -100,7 +100,7 @@ def format_cost_report(session: Session | None, config: Config) -> str:
                 f"  billing: {billing}",
             ]
         )
-    active_spec = _resolve_spec_for_key(config, f"{config.provider}:{config.model}")
+    active_spec = resolve_spec_for_key(config, f"{config.provider}:{config.model}")
     if turns == 0:
         cost_text = (
             format_usd(0.0)
@@ -111,8 +111,8 @@ def format_cost_report(session: Session | None, config: Config) -> str:
 
     if len(model_usage) <= 1:
         model_key = next(iter(model_usage), f"{config.provider}:{config.model}")
-        display_label = _display_model_key(model_key)
-        spec = _resolve_spec_for_key(config, model_key)
+        display_label = display_model_key(model_key)
+        spec = resolve_spec_for_key(config, model_key)
         cost_text = (
             format_usd(usage.estimated_cost)
             if usage.estimated_cost is not None and is_model_priced(spec)
@@ -156,7 +156,7 @@ def _format_multimodel_total(
     priced_count = 0
     unpriced_count = 0
     for key, entry in model_usage.items():
-        spec = _resolve_spec_for_key(config, key)
+        spec = resolve_spec_for_key(config, key)
         if is_model_priced(spec) and entry.estimated_cost is not None:
             known_sum += entry.estimated_cost
             priced_count += 1
@@ -179,21 +179,35 @@ def _format_model_breakdown(
         entry = model_usage[key]
         turn_count = model_turns.get(key, 0)
         turn_label = "1 turn" if turn_count == 1 else f"{turn_count} turns"
-        spec = _resolve_spec_for_key(config, key)
+        spec = resolve_spec_for_key(config, key)
         cost_label = (
             format_usd(entry.estimated_cost)
             if is_model_priced(spec) and entry.estimated_cost is not None
             else "unpriced"
         )
         lines.append(
-            f"    - {_display_model_key(key)} ({turn_label}): "
+            f"    - {display_model_key(key)} ({turn_label}): "
             f"input={entry.input_tokens:,} output={entry.output_tokens:,} "
             f"cached={entry.cached_tokens:,} cost={cost_label}"
         )
     return "\n".join(lines)
 
 
-def _resolve_spec_for_key(config: Config, model_key: str) -> ModelSpec | None:
+def resolve_model_billing_mode(config: Config, model_key: str) -> str:
+    """Return ``"api"``, ``"api-key"``, or ``"subscription"`` for ``model_key``."""
+    provider = model_key.split(":", 1)[0] if ":" in model_key else config.provider
+    profile = config.providers.get(provider)
+    if profile is None:
+        if provider == config.provider and config.is_cli_backend:
+            return config.billing_label or "subscription"
+        return "api"
+    if not profile.is_cli_backend:
+        return "api"
+    return "api-key" if profile.inherit_api_key_env else "subscription"
+
+
+def resolve_spec_for_key(config: Config, model_key: str) -> ModelSpec | None:
+    """Resolve ``ModelSpec`` metadata for a ``provider:model`` or bare model key."""
     if ":" in model_key:
         provider, model_id = model_key.split(":", 1)
     else:
@@ -201,7 +215,8 @@ def _resolve_spec_for_key(config: Config, model_key: str) -> ModelSpec | None:
     return config.get_model_spec(model_id, provider=provider)
 
 
-def _display_model_key(model_key: str) -> str:
+def display_model_key(model_key: str) -> str:
+    """Format a ``provider:model`` key as ``provider/model`` for display."""
     if ":" in model_key:
         provider, model_id = model_key.split(":", 1)
         return f"{provider}/{model_id}"

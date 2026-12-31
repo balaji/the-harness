@@ -454,6 +454,151 @@ class TestExportFormattingAndRedaction:
         assert "active-or-key-111" in secrets
         assert "secondary-oa-key-222" in secrets
 
+    def test_json_tool_arguments_redact_opaque_sensitive_keys(self, tmp_path: Path) -> None:
+        session = Session(id="s-json-redact", workspace_root=tmp_path)
+        session.add_assistant_message(
+            "Calling API",
+            tool_calls=(
+                ToolCallRecord(
+                    id="tc-json-opaque",
+                    name="Bash",
+                    arguments=(
+                        '{"api_key": "my-opaque-secret-123", '
+                        '"nested": {"password": "my real password", "token": "opaque-tok-999"}, '
+                        '"\\u0061pi_key": "unicode-escaped-secret", '
+                        '"max_tokens": 256, "note": "keep this"}'
+                    ),
+                ),
+                ToolCallRecord(
+                    id="tc-json-escaped-empty",
+                    name="Bash",
+                    arguments='{"api_key": "", "token": null}',
+                ),
+            ),
+        )
+        session.add_tool_message(
+            "tc-json-opaque",
+            'Read {"api_key": "result-json-secret-456", "ok": true}',
+        )
+        session.add_tool_message("tc-json-escaped-empty", "ok")
+
+        raw = format_transcript_json(session, _sample_config())
+        for leaked in (
+            "my-opaque-secret-123",
+            "my real password",
+            "opaque-tok-999",
+            "unicode-escaped-secret",
+            "result-json-secret-456",
+        ):
+            assert leaked not in raw, f"Opaque JSON secret leaked: {leaked}"
+        data = json.loads(raw)
+        tc = data["messages"][0]["tool_calls"][0]
+        assert tc["parsed_arguments"]["api_key"] == "[REDACTED]"
+        assert tc["parsed_arguments"]["nested"]["password"] == "[REDACTED]"
+        assert tc["parsed_arguments"]["nested"]["token"] == "[REDACTED]"
+        assert tc["parsed_arguments"]["max_tokens"] == 256
+        assert tc["parsed_arguments"]["note"] == "keep this"
+        assert tc["result"] == 'Read {"api_key": "[REDACTED]", "ok": true}'
+
+    def test_mixed_api_cli_and_unpriced_usage_export(self, tmp_path: Path) -> None:
+        base = _sample_config()
+        agy_profile = ProviderProfile(
+            name="agy",
+            transport="agy_acp",
+            requires_api_key=False,
+            default_model="default",
+        )
+        mixed_cfg = replace(
+            base,
+            provider="agy",
+            model="default",
+            base_url="",
+            requires_api_key=False,
+            providers={**base.providers, "agy": agy_profile},
+        )
+        session = Session(id="s-mixed-cost", workspace_root=tmp_path)
+        session.record_usage(
+            TokenUsage(input_tokens=100, output_tokens=50, cached_tokens=0, estimated_cost=0.0025),
+            model_key="openai:gpt-4o",
+        )
+        session.record_usage(
+            TokenUsage(input_tokens=200, output_tokens=80, cached_tokens=0, estimated_cost=None),
+            model_key="openai:unpriced-x",
+        )
+        session.record_usage(
+            TokenUsage(input_tokens=300, output_tokens=90, cached_tokens=0, estimated_cost=None),
+            model_key="agy:default",
+        )
+
+        data = json.loads(format_transcript_json(session, mixed_cfg))
+        assert data["usage"]["billing_mode"] == "mixed"
+        assert data["usage"]["cost_status"] == "partial"
+        assert data["usage"]["estimated_cost_usd"] == pytest.approx(0.0025)
+        assert data["usage"]["per_model"]["openai/gpt-4o"]["billing_mode"] == "api"
+        assert data["usage"]["per_model"]["openai/gpt-4o"]["estimated_cost_usd"] == pytest.approx(
+            0.0025
+        )
+        assert data["usage"]["per_model"]["openai/unpriced-x"]["billing_mode"] == "api"
+        assert data["usage"]["per_model"]["openai/unpriced-x"]["estimated_cost_usd"] is None
+        assert data["usage"]["per_model"]["agy/default"]["billing_mode"] == "subscription"
+        assert data["usage"]["per_model"]["agy/default"]["estimated_cost_usd"] is None
+
+        md = format_transcript_markdown(session, mixed_cfg)
+        assert "partial ($0.002500 + CLI-managed & unpriced models)" in md
+        assert "`openai/gpt-4o` (1 turn): input=100, output=50, cached=0, cost=$0.002500" in md
+        assert "`openai/unpriced-x` (1 turn): input=200, output=80, cached=0, cost=unpriced" in md
+        assert (
+            "`agy/default` (1 turn): input=300, output=90, cached=0, "
+            "cost=subscription (CLI-managed; USD cost N/A)" in md
+        )
+
+        api_active_cfg = replace(
+            mixed_cfg, provider="openai", model="gpt-4o", base_url=base.base_url
+        )
+        api_active_md = format_transcript_markdown(session, api_active_cfg)
+        assert "partial ($0.002500 + CLI-managed & unpriced models)" in api_active_md
+        assert "`agy/default`" in api_active_md
+        assert "cost=subscription (CLI-managed; USD cost N/A)" in api_active_md
+
+        api_only_session = Session(id="s-api-partial", workspace_root=tmp_path)
+        api_only_session.record_usage(
+            TokenUsage(input_tokens=100, output_tokens=50, cached_tokens=0, estimated_cost=0.0025),
+            model_key="openai:gpt-4o",
+        )
+        api_only_session.record_usage(
+            TokenUsage(input_tokens=200, output_tokens=80, cached_tokens=0, estimated_cost=None),
+            model_key="openai:unpriced-x",
+        )
+        api_only_data = json.loads(format_transcript_json(api_only_session, api_active_cfg))
+        assert api_only_data["usage"]["billing_mode"] == "api"
+        assert api_only_data["usage"]["cost_status"] == "partial"
+        assert api_only_data["usage"]["estimated_cost_usd"] == pytest.approx(0.0025)
+        api_only_md = format_transcript_markdown(api_only_session, api_active_cfg)
+        assert "partial ($0.002500 + unpriced models)" in api_only_md
+
+    def test_tool_messages_before_assistant_not_duplicated_as_orphans(self, tmp_path: Path) -> None:
+        session = Session(id="s-acp-order", workspace_root=tmp_path)
+        session.add_user_message("Inspect the repo")
+        # Mirrors agy_acp ordering where tool results are appended before the assistant message.
+        session.add_tool_message("call-1", "unique-tool-output-1")
+        session.add_tool_message("call-orphan", "orphan-tool-output")
+        session.add_assistant_message(
+            "Here is the summary.",
+            tool_calls=(ToolCallRecord(id="call-1", name="Read", arguments='{"file_path": "a"}'),),
+        )
+
+        data = json.loads(format_transcript_json(session, _sample_config(cli_backend=True)))
+        assert [msg["role"] for msg in data["messages"]] == ["user", "tool", "assistant"]
+        assert data["messages"][1]["tool_call_id"] == "call-orphan"
+        assert data["messages"][2]["content"] == "Here is the summary."
+        assert data["messages"][2]["tool_calls"][0]["result"] == "unique-tool-output-1"
+
+        md = format_transcript_markdown(session, _sample_config(cli_backend=True))
+        assert md.count("unique-tool-output-1") == 1
+        assert "## Tool Result (`call-1`)" not in md
+        assert "## Tool Result (`call-orphan`)" in md
+        assert md.index("## Assistant") < md.index("unique-tool-output-1")
+
 
 class TestExportTuiPilot:
     def test_export_in_autocomplete_and_help(self, tmp_path: Path) -> None:

@@ -351,7 +351,9 @@ class TestNonRetryableErrorsAndRedaction:
         raw = (
             "api_key=customval123 AIzaSyAbCdEfGhIjKlMnOpQrStUv sk-1234567890 "
             "ghp_abcdefghijklmnopqrstuvwxyz123456 AKIAIOSFODNN7EXAMPLE "
-            "xoxb-1234567890-abcdefghij secret=mysecretvalue password=mypassword1"
+            "xoxb-1234567890-abcdefghij secret=mysecretvalue password=mypassword1 "
+            '{"api_key": "opaque-json-secret", "token": "with spaces tok", '
+            '"password": "esc\\"pass", "max_tokens": 512, "secret": null, "api_key_empty": ""}'
         )
         cleaned = redact_secrets(raw, secrets=("customval123",))
         for leaked in (
@@ -363,8 +365,14 @@ class TestNonRetryableErrorsAndRedaction:
             "xoxb-1234567890-abcdefghij",
             "mysecretvalue",
             "mypassword1",
+            "opaque-json-secret",
+            "with spaces tok",
+            'esc\\"pass',
         ):
             assert leaked not in cleaned
+        assert '"max_tokens": 512' in cleaned
+        assert '"secret": null' in cleaned
+        assert '"api_key_empty": ""' in cleaned
         assert "[REDACTED]" in cleaned
 
 

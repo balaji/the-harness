@@ -89,6 +89,7 @@ class ApprovalRequest:
     reason: str
     is_sensitive: bool = False
     is_external: bool = False
+    is_sandbox_escalation: bool = False
     allow_session_allowed: bool = True
     session_scope: str | None = None
     target_paths: tuple[Path, ...] = ()
@@ -105,6 +106,7 @@ class PermissionEvaluation:
     reason: str
     is_sensitive: bool = False
     is_external: bool = False
+    is_sandbox_escalation: bool = False
     allow_session_allowed: bool = True
     session_scope: str | None = None
     target_paths: tuple[Path, ...] = ()
@@ -178,12 +180,43 @@ class PermissionPolicy:
                 is_external=is_external,
             )
 
+        is_sandbox_escalation = _is_sandbox_escalation(tool.name, args, ctx)
+
         if is_sensitive:
-            return self._evaluate_sensitive(tool, inspection, is_external=is_external)
+            return self._evaluate_sensitive(
+                tool,
+                inspection,
+                is_external=is_external,
+                is_sandbox_escalation=is_sandbox_escalation,
+            )
 
         if self._mode is PermissionMode.plan:
             return self._evaluate_plan(tool, inspection, effective_external=effective_external)
 
+        if is_sandbox_escalation:
+            return self._evaluate_sandbox_escalation(inspection)
+
+        return self._evaluate_standard(
+            tool,
+            args,
+            ctx,
+            inspection,
+            effective_external=effective_external,
+            is_spill_exempt=is_spill_exempt,
+            scope=scope,
+        )
+
+    def _evaluate_standard(  # noqa: PLR0913
+        self,
+        tool: Tool,
+        args: dict[str, Any],
+        ctx: ToolContext,
+        inspection: PathInspection,
+        *,
+        effective_external: bool,
+        is_spill_exempt: bool,
+        scope: str | None,
+    ) -> PermissionEvaluation:
         allow_reason = self._auto_allow_reason(
             tool, effective_external=effective_external, is_spill_exempt=is_spill_exempt
         )
@@ -288,6 +321,7 @@ class PermissionPolicy:
         inspection: PathInspection,
         *,
         is_external: bool,
+        is_sandbox_escalation: bool = False,
     ) -> PermissionEvaluation:
         target_name = inspection.sensitive_paths[0].name
         detail = f"Access to sensitive file '{target_name}' is protected"
@@ -297,15 +331,23 @@ class PermissionPolicy:
                 reason=format_plan_denial(tool.name, detail),
                 is_sensitive=True,
                 is_external=is_external,
+                is_sandbox_escalation=is_sandbox_escalation,
                 allow_session_allowed=False,
                 session_scope=None,
                 target_paths=inspection.resolved_paths,
             )
+        reason = f"{detail} and requires explicit per-call approval"
+        if is_sandbox_escalation:
+            reason = (
+                f"{detail} and Bash requested execution outside the OS sandbox "
+                "(unsandboxed=true); explicit per-call approval required"
+            )
         return PermissionEvaluation(
             action="ask",
-            reason=f"{detail} and requires explicit per-call approval",
+            reason=reason,
             is_sensitive=True,
-            is_external=is_external,
+            is_external=is_external or is_sandbox_escalation,
+            is_sandbox_escalation=is_sandbox_escalation,
             allow_session_allowed=False,
             session_scope=None,
             target_paths=inspection.resolved_paths,
@@ -331,6 +373,19 @@ class PermissionPolicy:
             reason=format_plan_denial(tool.name, detail),
             is_sensitive=False,
             is_external=effective_external,
+            allow_session_allowed=False,
+            session_scope=None,
+            target_paths=inspection.resolved_paths,
+        )
+
+    @staticmethod
+    def _evaluate_sandbox_escalation(inspection: PathInspection) -> PermissionEvaluation:
+        return PermissionEvaluation(
+            action="ask",
+            reason="Bash requested execution outside the OS sandbox (unsandboxed=true)",
+            is_sensitive=False,
+            is_external=True,
+            is_sandbox_escalation=True,
             allow_session_allowed=False,
             session_scope=None,
             target_paths=inspection.resolved_paths,
@@ -415,6 +470,10 @@ def _ask_reason(
     if tool.risk_tier == "execute":
         return _execute_ask_reason(tool.name, args)
     return f"{tool.name} requires approval"
+
+
+def _is_sandbox_escalation(tool_name: str, args: dict[str, Any], ctx: ToolContext) -> bool:
+    return tool_name == "Bash" and args.get("unsandboxed") is True and ctx.sandbox.enabled
 
 
 def _execute_ask_reason(tool_name: str, args: dict[str, Any]) -> str:

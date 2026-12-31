@@ -7,6 +7,15 @@ from the_harness.tools._background import (
     BackgroundTaskManager,
     BackgroundTaskStatus,
 )
+from the_harness.tools._sandbox import (
+    SANDBOX_WARNING_PREFIX,
+    SandboxMissingBinaryPolicy,
+    SandboxResolution,
+    SandboxSpec,
+    build_bwrap_args,
+    build_seatbelt_profile,
+    prepare_sandbox_execution,
+)
 from the_harness.tools._web_search_providers import (
     SearchResult,
     WebSearchProvider,
@@ -76,6 +85,7 @@ TOOLS_CATALOG: list[ChatCompletionToolUnionParam] = build_default_registry().cat
 __all__ = [
     "DEFAULT_SUBAGENT_MAX_TURNS",
     "MAX_SUBAGENT_TURNS",
+    "SANDBOX_WARNING_PREFIX",
     "TOOLS_CATALOG",
     "AskQuestionTool",
     "BackgroundLogSlice",
@@ -86,6 +96,9 @@ __all__ = [
     "FileSnapshot",
     "MCPTool",
     "RiskTier",
+    "SandboxMissingBinaryPolicy",
+    "SandboxResolution",
+    "SandboxSpec",
     "SearchResult",
     "SubagentRunner",
     "SubagentTool",
@@ -102,7 +115,10 @@ __all__ = [
     "WebSearchProvider",
     "WebSearchTool",
     "WebSearchUnavailableError",
+    "build_bwrap_args",
     "build_default_registry",
     "build_mcp_tools",
+    "build_seatbelt_profile",
     "build_web_search_provider",
+    "prepare_sandbox_execution",
 ]

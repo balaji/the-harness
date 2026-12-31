@@ -22,6 +22,7 @@ from the_harness.runtime.permissions import (
     format_fail_closed_denial,
     format_user_denial,
 )
+from the_harness.tools import SANDBOX_WARNING_PREFIX
 from the_harness.utils.files import capture_file_snapshot, resolve_tool_path
 
 if TYPE_CHECKING:
@@ -91,6 +92,7 @@ async def resolve_tool_approval(
         reason=evaluation.reason,
         is_sensitive=evaluation.is_sensitive,
         is_external=evaluation.is_external,
+        is_sandbox_escalation=evaluation.is_sandbox_escalation,
         allow_session_allowed=evaluation.allow_session_allowed,
         session_scope=evaluation.session_scope,
         target_paths=evaluation.target_paths,
@@ -136,6 +138,7 @@ def build_approval_event(
         mode=mode,
         is_sensitive=evaluation.is_sensitive,
         is_external=evaluation.is_external,
+        is_sandbox_escalation=evaluation.is_sandbox_escalation,
         allow_session_allowed=evaluation.allow_session_allowed,
         session_scope=evaluation.session_scope,
         target_paths=tuple(str(p) for p in evaluation.target_paths),
@@ -151,12 +154,19 @@ def classify_execution_result(tool_name: str, result: str) -> tuple[bool, ToolCa
         return True, "error"
     if tool_name == "Read" and result.startswith(_NON_COLON_ERROR_PREFIXES[0]):
         return False, "error"
-    if tool_name == "Bash" and (
-        _BASH_NON_ZERO_EXIT_RE.match(result) is not None
-        or result.startswith(_NON_COLON_ERROR_PREFIXES[1])
-    ):
-        return False, "error"
+    if tool_name == "Bash":
+        normalized = _strip_sandbox_warning(result)
+        if _BASH_NON_ZERO_EXIT_RE.match(normalized) is not None or normalized.startswith(
+            _NON_COLON_ERROR_PREFIXES[1]
+        ):
+            return False, "error"
     return False, "success"
+
+
+def _strip_sandbox_warning(result: str) -> str:
+    if result.startswith(SANDBOX_WARNING_PREFIX) and "\n" in result:
+        return result.split("\n", 1)[1]
+    return result
 
 
 async def capture_pre_mutation(

@@ -81,6 +81,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help=f"Permission mode controlling tool approvals (default: {DEFAULT_PERMISSION_MODE.value})",
     )
     p.add_argument(
+        "--sandbox",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable OS-level command sandboxing for Bash (sandbox-exec on macOS, bwrap on Linux)",
+    )
+    p.add_argument(
         "--output-format",
         choices=list(OUTPUT_FORMATS),
         default="text",

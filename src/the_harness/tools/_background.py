@@ -18,7 +18,7 @@ from the_harness.utils.shell import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from pathlib import Path
 
 BackgroundTaskStatus = Literal["running", "completed", "failed", "killed", "timed_out"]
@@ -184,19 +184,34 @@ class BackgroundTaskManager:
         cwd: Path,
         *,
         timeout_seconds: float | None = None,
+        argv: Sequence[str] | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> BackgroundTaskInfo:
-        """Spawn ``command`` in a new process group and begin capturing output."""
+        """Spawn ``command`` (or ``argv``) in a new process group and begin capturing output."""
         self._refresh_statuses()
         self._enforce_limits()
+        proc_env = dict(env) if env is not None else None
         try:
-            proc = await asyncio.create_subprocess_shell(
-                command,
-                cwd=str(cwd),
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                start_new_session=True,
-            )
+            if argv is not None:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    cwd=str(cwd),
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    env=proc_env,
+                    start_new_session=True,
+                )
+            else:
+                proc = await asyncio.create_subprocess_shell(
+                    command,
+                    cwd=str(cwd),
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    env=proc_env,
+                    start_new_session=True,
+                )
         except (OSError, ValueError) as exc:
             raise BackgroundTaskError(f"Failed to start background task: {exc}") from exc
 

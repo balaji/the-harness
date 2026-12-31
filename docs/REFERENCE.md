@@ -21,6 +21,7 @@ cat diff.txt | th -p "Review these changes" [options]
 | `--model` | Config/env | Override the active model identifier. |
 | `--base-url` | Config/env | Override the OpenAI-compatible API base URL. |
 | `--permission-mode` | `auto` | Permission mode controlling tool approvals (`plan`, `ask`, `auto_edit`, `auto`). |
+| `--sandbox`, `--no-sandbox` | Config/env | Enable or disable optional OS-level command sandboxing for `Bash` (`sandbox-exec` on macOS, `bwrap` on Linux). |
 | `--output-format` | `text` | Headless output format: `text`, `json`, or `stream-json`. |
 | `--max-turns` | `100` | Maximum number of agent turns before stopping (headless) or prompting to continue (TUI). |
 | `--max-budget-usd` | `None` | Maximum estimated USD spend in headless mode (warned and skipped for unpriced models). |
@@ -107,7 +108,7 @@ All tools are registered in `src/the_harness/tools/__init__.py` (`build_default_
 | `Edit` | `write` | `file_path`, `old_string`, `new_string`, `replace_all` | Unique search/replace (or `replace_all`), CRLF preservation, stale-read guard, unified diff, LSP notify. |
 | `Glob` | `read_only` | `pattern`, `path` | `rg --files` with Python fallback, respects `.gitignore`, skips noisy dirs, newest-mtime order. |
 | `Grep` | `read_only` | `pattern`, `path`, `glob`, `type`, `case_insensitive`, `literal`, `context`, `output_mode` | `ripgrep` with Python fallback; bounded content, count, or `files_with_matches` output. |
-| `Bash` | `execute` | `command`, `timeout`, `cwd`, `run_in_background` | Async subprocess with `start_new_session=True`, process-group kill, live output streaming, default `60`s / max `600`s timeout, truncated output spilled to temp `the-harness-bash-*.log` (allow-listed for `Read`). Set `run_in_background: true` to launch a background shell task immediately without blocking (with optional max-lifetime `timeout`). |
+| `Bash` | `execute` | `command`, `timeout`, `cwd`, `run_in_background`, `unsandboxed` | Async subprocess with `start_new_session=True`, process-group kill, live output streaming, default `60`s / max `600`s timeout, truncated output spilled to temp `the-harness-bash-*.log` (allow-listed for `Read`). Set `run_in_background: true` to launch a background shell task immediately without blocking (with optional max-lifetime `timeout`). When `[sandbox]` is enabled, wraps foreground and background commands in OS-level sandboxing (`sandbox-exec` on macOS, `bwrap` on Linux) restricting writes to `workspace_root`, `/tmp`, and configured `writable_paths` with network disabled by default; set `unsandboxed: true` to request explicit per-command escalation approval. |
 | `TaskOutput` | `read_only` | `task_id`, `offset`, `limit` | List active and completed background shell tasks (when `task_id` is omitted) with status, PID, exit code, elapsed time, and redacted command, or read bounded, redacted incremental stdout/stderr logs for a task (`offset` defaults to the task's incremental cursor; `limit` defaults to `16_000`, max `20_000`). |
 | `TaskStop` | `execute` | `task_id` | Terminate a running background shell task and its process group (`SIGTERM` with bounded grace escalation to `SIGKILL`) and report final status/exit code. Surviving tasks are also cleaned up on `Harness.close()` / `Harness.aclose()`, TUI unmount, and CLI exit. |
 | `Skill` | `read_only` | `name`, `args` | Resolves a discovered user-global (`~/.config/the-harness/skills/<name>/SKILL.md`), `.claude/skills/<name>/SKILL.md`, or `.agents/skills/<name>/SKILL.md` skill with argument substitution, optional `allowed-tools` restriction, optional `model` override for forked runs, and optional forked execution. |
@@ -185,7 +186,7 @@ requires_api_key = true
 catalog_provider = "openai"
 ```
 
-Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MAX_IMAGE_BYTES`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_MCP_ENABLED`, `HARNESS_HOOKS_ENABLED`, `HARNESS_ALLOW_PROJECT_HOOKS`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
+Recognized environment overrides: `HARNESS_PROVIDER`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_REQUEST_TIMEOUT_SECONDS`, `HARNESS_CONTEXT_SAFETY_RESERVE`, `HARNESS_MAX_IMAGE_BYTES`, `HARNESS_MODEL_CATALOG_TTL_SECONDS`, `HARNESS_LSP_ENABLED`, `HARNESS_MCP_ENABLED`, `HARNESS_HOOKS_ENABLED`, `HARNESS_ALLOW_PROJECT_HOOKS`, `HARNESS_SANDBOX_ENABLED`, `HARNESS_SANDBOX_ALLOW_NETWORK`, `HARNESS_SANDBOX_ON_MISSING_BINARY`, `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, `HARNESS_WEB_SEARCH_MAX_RESULTS`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, and each provider's `api_key_env`.
 
 ### LSP Configuration
 
@@ -318,6 +319,23 @@ command = "notify-send 'turn finished'"
   - Delegated CLI backends (such as `agy_acp`) run `SessionStart` (after preflight succeeds) and `TurnComplete` hooks, but do not run `PreToolUse` or `PostToolUse` hooks because tool calls execute inside the delegated CLI process.
 - **Project-level trust boundary:** Untrusted project hooks in `.harness/config.toml` are skipped with a warning log (and a TUI warning notice) unless opted in via `[hooks] trusted_project_roots` or `allow_project_hooks = true` in `~/.config/the-harness/config.toml`, or `HARNESS_ALLOW_PROJECT_HOOKS=1`. Declaring `allow_project_hooks` or `trusted_project_roots` inside `.harness/config.toml` raises `ConfigError`.
 - **Environment overrides:** `HARNESS_HOOKS_ENABLED` and `HARNESS_ALLOW_PROJECT_HOOKS` accept `true`/`false`/`1`/`0`/`yes`/`no` (raising `ConfigError` on invalid values).
+
+### OS Command Sandboxing
+
+The optional `[sandbox]` table configures native OS-level containment for `Bash` (foreground and background commands), using `sandbox-exec` with a generated Seatbelt profile on macOS and `bubblewrap` (`bwrap`) bind mounts with `--unshare-net` on Linux:
+
+```toml
+[sandbox]
+enabled = true
+allow_network = false
+writable_paths = []
+on_missing_binary = "error" # or "warn"
+```
+
+- **Filesystem & network policy:** Writes are restricted to `workspace_root`, `/tmp`, and configured `writable_paths` (plus safe `/dev/*` pseudo-devices); network access is disabled unless `allow_network = true`. If host `TMPDIR` lies outside writable roots, it is redirected to `/tmp` inside the sandboxed process.
+- **Layered precedence & weakening protection:** CLI `--sandbox` / `--no-sandbox` overrides env (`HARNESS_SANDBOX_ENABLED`, `HARNESS_SANDBOX_ALLOW_NETWORK`, `HARNESS_SANDBOX_ON_MISSING_BINARY`) and TOML. `writable_paths` merges additively across user and project configs, except filesystem root (`/`) is always rejected and project config (`.harness/config.toml`) cannot add `writable_paths` outside `workspace_root` (including via symlinks) when user config enables sandboxing. Project config also cannot disable a user-enabled sandbox, enable `allow_network` when user config disables it, or weaken `on_missing_binary` from `"error"` to `"warn"` (raises `ConfigError`).
+- **Missing binary handling:** When sandboxing is enabled and `sandbox-exec`/`bwrap` is unavailable (or the OS is unsupported), `on_missing_binary = "error"` (default) blocks execution with an explicit error; `on_missing_binary = "warn"` logs a warning and runs the command unsandboxed with a visible warning banner in the tool output.
+- **Escalation approval:** When sandboxing is enabled, `Bash` calls with `unsandboxed: true` always require explicit per-command approval (tagged `sandbox escalation`, no session grants) even in `auto` mode or when matching allow rules, and fail closed (exit code `5`) in headless mode without an approval handler. `plan` mode and deny rules still hard-deny.
 
 ### Permission Rules
 

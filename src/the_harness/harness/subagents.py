@@ -18,6 +18,7 @@ from the_harness.session import session_from_raw_messages
 from the_harness.tools import ToolContext
 
 from .messages import filter_tool_registry
+from .resources import sandbox_spec_from_config
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -223,6 +224,7 @@ def build_subagent_runner(  # noqa: PLR0913
             max_image_bytes=sub_config.max_image_bytes,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            sandbox=sandbox_spec_from_config(sub_config),
         )
         sub_loop = build_loop(
             sub_ctx,

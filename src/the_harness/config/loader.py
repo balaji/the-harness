@@ -32,7 +32,12 @@ from the_harness.config.models import (
     ModelSpec,
     PermissionRules,
     ProviderProfile,
+    SandboxConfig,
     WebSearchConfig,
+)
+from the_harness.config.sandbox_loader import (
+    apply_sandbox_env_overrides,
+    merge_sandbox_config,
 )
 from the_harness.config.toml_loader import (
     merge_providers,
@@ -67,6 +72,7 @@ class _ConfigState:
     mcp: MCPConfig = field(default_factory=MCPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
     hooks: HooksConfig = field(default_factory=HooksConfig)
+    sandbox: SandboxConfig = field(default_factory=SandboxConfig)
 
 
 def load_config(  # noqa: PLR0913
@@ -109,10 +115,13 @@ def load_config(  # noqa: PLR0913
         MCPConfig(),
         WebSearchConfig(),
         HooksConfig(),
+        SandboxConfig(),
     )
 
     for path, source in layer_paths:
-        state = _apply_toml_layer(path, providers, declared_providers, state, source=source)
+        state = _apply_toml_layer(
+            path, providers, declared_providers, state, source=source, workspace_root=base_cwd
+        )
     state = _apply_env_overrides(source_env, providers, state)
     state = _apply_cli_overrides(cli_overrides, state)
     enabled_providers = _resolve_enabled_providers(
@@ -140,13 +149,14 @@ def _resolve_enabled_providers(
     return frozenset(enabled)
 
 
-def _apply_toml_layer(
+def _apply_toml_layer(  # noqa: PLR0913
     path: Path,
     providers: dict[str, ProviderProfile],
     declared_providers: set[str],
     state: _ConfigState,
     *,
     source: HookSource = "user",
+    workspace_root: Path | None = None,
 ) -> _ConfigState:
     data = read_toml(path)
     if not data:
@@ -171,6 +181,9 @@ def _apply_toml_layer(
         mcp=merge_mcp_config(state.mcp, data, path),
         web_search=merge_web_search_config(state.web_search, data, path),
         hooks=merge_hooks_config(state.hooks, data, path, source=source),
+        sandbox=merge_sandbox_config(
+            state.sandbox, data, path, source=source, workspace_root=workspace_root
+        ),
     )
 
 
@@ -197,6 +210,7 @@ def _apply_env_overrides(
     mcp = apply_mcp_env_overrides(env, state.mcp)
     web_search = apply_web_search_env_overrides(env, state.web_search)
     hooks = apply_hooks_env_overrides(env, state.hooks)
+    sandbox = apply_sandbox_env_overrides(env, state.sandbox)
     return _ConfigState(
         provider=provider,
         model=model,
@@ -210,6 +224,7 @@ def _apply_env_overrides(
         mcp=mcp,
         web_search=web_search,
         hooks=hooks,
+        sandbox=sandbox,
     )
 
 
@@ -268,6 +283,7 @@ def _apply_cli_overrides(
         cli_overrides, "model_catalog_ttl_seconds", state.model_catalog_ttl_seconds
     )
     max_image_bytes = _cli_positive_int(cli_overrides, "max_image_bytes", state.max_image_bytes)
+    sandbox = _apply_sandbox_cli_override(cli_overrides, state.sandbox)
     return _ConfigState(
         provider=provider,
         model=model,
@@ -281,7 +297,20 @@ def _apply_cli_overrides(
         mcp=state.mcp,
         web_search=state.web_search,
         hooks=state.hooks,
+        sandbox=sandbox,
     )
+
+
+def _apply_sandbox_cli_override(
+    cli_overrides: Mapping[str, Any],
+    sandbox: SandboxConfig,
+) -> SandboxConfig:
+    raw = cli_overrides.get("sandbox")
+    if raw is None:
+        return sandbox
+    if not isinstance(raw, bool):
+        raise ConfigError("CLI 'sandbox' must be a boolean")
+    return replace(sandbox, enabled=raw)
 
 
 def _cli_positive_int(cli_overrides: Mapping[str, Any], key: str, default: int) -> int:
@@ -333,4 +362,5 @@ def _build_config(
         mcp=state.mcp,
         web_search=state.web_search,
         hooks=state.hooks,
+        sandbox=state.sandbox,
     )

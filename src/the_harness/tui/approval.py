@@ -234,6 +234,8 @@ class ApprovalPrompt(VerticalGroup):
         tags: list[str] = [self._request.risk_tier]
         if self._request.is_sensitive:
             tags.append("sensitive")
+        if self._request.is_sandbox_escalation:
+            tags.append("sandbox escalation")
         if self._request.is_external:
             tags.append("external")
         target = f" {self._target}" if self._target else ""

@@ -28,6 +28,7 @@ from the_harness.tools import FileSnapshot, ToolContext, ToolRegistry
 
 from .backends import CliBackendManager, run_cli_prompt
 from .messages import build_initial_messages, prompt_skill_registry
+from .resources import sandbox_spec_from_config
 from .subagents import build_subagent_runner, close_if_async, drain_events
 
 if TYPE_CHECKING:
@@ -278,6 +279,7 @@ class HarnessExecutor:
             max_image_bytes=config.max_image_bytes,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            sandbox=sandbox_spec_from_config(config),
         )
 
     def build_loop(  # noqa: PLR0913

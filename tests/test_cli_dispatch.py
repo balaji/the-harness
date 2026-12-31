@@ -241,6 +241,7 @@ class TestCliDispatch:
                 "provider": "openai",
                 "model": "gpt-4o",
                 "base_url": "https://example.test/v1",
+                "sandbox": None,
             },
             dotenv=True,
         )

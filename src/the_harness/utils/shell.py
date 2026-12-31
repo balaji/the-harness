@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from pathlib import Path
 
 DEFAULT_SHELL_TIMEOUT = 60
@@ -58,7 +58,43 @@ async def run_shell_process(  # noqa: PLR0913
         )
     except (OSError, ValueError) as exc:
         return ShellExecutionResult(stdout="", stderr="", returncode=None, error=str(exc))
+    return await _capture_process(proc, timeout_seconds, on_output, stdin_data=stdin_data)
 
+
+async def run_exec_process(  # noqa: PLR0913
+    argv: Sequence[str],
+    cwd: Path,
+    timeout_seconds: float = DEFAULT_SHELL_TIMEOUT,
+    on_output: ShellOutputCallback | None = None,
+    *,
+    stdin_data: str | bytes | None = None,
+    env: Mapping[str, str] | None = None,
+) -> ShellExecutionResult:
+    """Run ``argv`` directly without a shell, with output streaming and process-group cleanup."""
+    stdin_mode = asyncio.subprocess.PIPE if stdin_data is not None else None
+    proc_env = dict(env) if env is not None else None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=str(cwd),
+            stdin=stdin_mode,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=proc_env,
+            start_new_session=True,
+        )
+    except (OSError, ValueError) as exc:
+        return ShellExecutionResult(stdout="", stderr="", returncode=None, error=str(exc))
+    return await _capture_process(proc, timeout_seconds, on_output, stdin_data=stdin_data)
+
+
+async def _capture_process(
+    proc: asyncio.subprocess.Process,
+    timeout_seconds: float,
+    on_output: ShellOutputCallback | None,
+    *,
+    stdin_data: str | bytes | None = None,
+) -> ShellExecutionResult:
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
     io_tasks: list[asyncio.Task[None]] = [

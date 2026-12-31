@@ -68,6 +68,7 @@ from the_harness.config.models_dev_catalog import (
 from the_harness.config.switching import (
     ConfiguredModel,
     filter_configured_models,
+    is_known_model,
     list_configured_models,
     resolve_model_target,
     switch_config_model,
@@ -124,6 +125,7 @@ __all__ = [
     "default_catalog_cache_dir",
     "fallback_model_spec",
     "filter_configured_models",
+    "is_known_model",
     "list_configured_models",
     "load_cached_catalog_models",
     "load_config",

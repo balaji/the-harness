@@ -16,10 +16,12 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SubagentOptions:
-    """Optional overrides applied when executing a forked skill subagent."""
+    """Optional overrides applied when executing a subagent run."""
 
     allowed_tools: tuple[str, ...] | None = None
     model: str | None = None
+    max_turns: int | None = None
+    require_known_model: bool = False
 
 
 class SubagentRunner(Protocol):

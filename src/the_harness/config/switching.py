@@ -101,6 +101,21 @@ def resolve_model_target(
     return _resolve_bare_target(cleaned, listed, known_pairs)
 
 
+def is_known_model(
+    config: Config,
+    provider: str,
+    model_id: str,
+    *,
+    extra_models: Iterable[tuple[str, str]] = (),
+) -> bool:
+    """Return ``True`` when ``(provider, model_id)`` is on an active provider and known."""
+    if provider not in config.active_providers():
+        return False
+    listed = list_configured_models(config, extra_models=extra_models)
+    known_pairs = _collect_known_pairs(config, listed)
+    return (provider, model_id) in known_pairs
+
+
 def switch_config_model(
     config: Config,
     target: str,

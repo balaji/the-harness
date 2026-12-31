@@ -195,6 +195,10 @@ def _tool_guidance_lines(tool_set: set[str]) -> list[str]:
         )
     if "Skill" in tool_set:
         lines.append("- Use `Skill` when a listed skill matches the user's request.")
+    if "Subagent" in tool_set:
+        lines.append(
+            '- Use `Subagent` to delegate focused research or bounded subtasks in an isolated context when you want a concise answer without filling the main conversation; pass `allowed_tools` (e.g. `["Read", "Glob", "Grep", "LSP"]`) for read-only exploration.'
+        )
     if "WebFetch" in tool_set:
         lines.append(
             "- Prefer `WebFetch` over shell `curl`/`wget` to read public HTTP/HTTPS URLs as Markdown."

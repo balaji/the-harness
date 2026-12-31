@@ -271,6 +271,29 @@ provider = "tavily"
 - Environment overrides: `HARNESS_WEB_SEARCH_PROVIDER`, `HARNESS_WEB_SEARCH_BASE_URL`, `HARNESS_WEB_SEARCH_API_KEY_ENV`, `HARNESS_WEB_SEARCH_TIMEOUT_SECONDS`, and `HARNESS_WEB_SEARCH_MAX_RESULTS`.
 - Unknown keys, unsupported providers, invalid `base_url` schemes, non-positive timeouts, out-of-range `max_results` (must be `1..20`), or missing `base_url` for `searxng`/`custom` raise `ConfigError`.
 
+### Terminal Notifications
+
+The optional `[notifications]` table configures built-in zero-config terminal notifications emitted by the interactive TUI when a turn finishes (`TurnComplete` returning control to the user) or fails (`TurnError`):
+
+```toml
+[notifications]
+enabled = true
+bell = true
+osc = true
+only_when_unfocused = true
+min_duration_seconds = 0.0
+```
+
+- **Keys & defaults:**
+  - `enabled` (boolean, default `true`): Master switch for built-in terminal notifications.
+  - `bell` (boolean, default `true`): Emit terminal bell (`\a`) via Textual `bell()`.
+  - `osc` (boolean, default `true`): Emit a sanitized terminal escape notification (`OSC 777` on terminals that advertise it such as Ghostty, WezTerm, Rex, Contour, Rio, `rxvt`, and `foot`; `OSC 9` elsewhere).
+  - `only_when_unfocused` (boolean, default `true`): Suppress notifications while the terminal window is focused (`AppFocus`/`AppBlur`). Because focus defaults to focused, terminals must report `FocusOut` events (for `tmux`, enable `set -g focus-events on`) or set `only_when_unfocused = false` to receive notifications.
+  - `min_duration_seconds` (finite number `>= 0`, default `0.0`): Only notify when total elapsed busy duration meets or exceeds this threshold.
+- **Layering & validation:** Project config (`.harness/config.toml`) overrides user config (`~/.config/the-harness/config.toml`) per key. Unknown keys or invalid types/ranges raise `ConfigError`.
+- **Suppression & safety:** No notification fires on user-cancelled turns (`Esc`/`Ctrl+C`), intermediate auto-dispatched queued prompts, declined continuation prompts (`max_turns`/`truncated`), `/compact`, inline `!command` runs, or app unmount. Only one notification is emitted per terminal outcome (`TurnError` takes precedence over `TurnComplete` if both occur in the same stream). Notification text is redacted for known secrets/key patterns and stripped of ANSI/OSC/DCS/C0/C1 control sequences and newlines (with `;` stripped in OSC 777 titles). Write/bell errors are logged at `WARNING` and never interrupt turns.
+- **Multiplexer passthrough:** Under `tmux` (`TMUX` set), OSC sequences are wrapped in DCS passthrough (`\x1bPtmux;...\x1b\\`; enable `set -g allow-passthrough on` in tmux 3.3+ for notifications to reach the outer terminal). Under GNU `screen` (`STY` set or `TERM=screen*`), OSC sequences use `\x1bP...\x1b\\`. Bell is emitted directly so multiplexers handle it natively.
+
 ### Lifecycle Hooks
 
 The optional `[hooks]` table configures deterministic shell hooks for harness lifecycle events across user (`~/.config/the-harness/config.toml`) and project (`.harness/config.toml`) configs:

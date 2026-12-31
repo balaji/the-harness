@@ -20,6 +20,7 @@ DEFAULT_LSP_DIAGNOSTICS_WAIT_SECONDS = 1.5
 DEFAULT_WEB_SEARCH_TIMEOUT_SECONDS = 15.0
 DEFAULT_WEB_SEARCH_MAX_RESULTS = 5
 MAX_WEB_SEARCH_RESULTS = 20
+DEFAULT_NOTIFICATIONS_MIN_DURATION_SECONDS = 0.0
 
 _WEB_SEARCH_DEFAULTS: dict[str, tuple[str | None, str | None, bool]] = {
     "tavily": ("https://api.tavily.com/search", "TAVILY_API_KEY", True),
@@ -252,6 +253,17 @@ class WebSearchConfig:
 
 
 @dataclass(frozen=True)
+class NotificationsConfig:
+    """Layered configuration for built-in TUI end-of-turn terminal notifications."""
+
+    enabled: bool = True
+    bell: bool = True
+    osc: bool = True
+    only_when_unfocused: bool = True
+    min_duration_seconds: float = DEFAULT_NOTIFICATIONS_MIN_DURATION_SECONDS
+
+
+@dataclass(frozen=True)
 class Config:
     """Resolved runtime configuration without embedded secret values."""
 
@@ -273,6 +285,7 @@ class Config:
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
     hooks: HooksConfig = field(default_factory=HooksConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
+    notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
 
     @property
     def transport(self) -> TransportKind:

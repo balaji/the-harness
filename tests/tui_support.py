@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import asyncio
 
     from the_harness.config import Config
+    from the_harness.tui.notifications import TerminalNotifier
 
 
 _DEFAULT_TEST_MODELS: dict[str, ModelSpec] = {
@@ -140,6 +141,7 @@ def make_app(
     clock: Any = time.monotonic,
     user_config_dir: Path | None = None,
     include_user_global: bool = False,
+    notifier: TerminalNotifier | None = None,
 ) -> HarnessTuiApp:
     """Construct a ``HarnessTuiApp`` wired to a fake client and temporary workspace."""
     harness = Harness(
@@ -157,4 +159,5 @@ def make_app(
         shell_timeout_seconds=shell_timeout_seconds,
         git_branch_detector=git_branch_detector,
         clock=clock,
+        notifier=notifier,
     )

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from openai import AsyncOpenAI
 
 from the_harness.config import Config, ModelSpec, load_config
+from the_harness.logging import add_logging_secrets
 from the_harness.lsp import LSPManager
 from the_harness.prompt import build_system_prompt
 from the_harness.runtime import (
@@ -330,6 +331,7 @@ class Harness:
         self._config = new_config
         self._known_models.add((new_config.provider, new_config.model))
         self._clamp_reasoning_for_spec(new_config.active_model_spec())
+        add_logging_secrets(self.known_secrets())
         logger.info("Switched model to %s:%s", new_config.provider, new_config.model)
         return new_config
 

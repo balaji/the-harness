@@ -27,6 +27,7 @@ cat diff.txt | th -p "Review these changes" [options]
 | `-v`, `--verbose` | `False` | Enable `INFO` logs on stderr and verbose headless progress output. |
 | `--debug` | `False` | Enable `DEBUG` logs (overrides `--verbose`); third-party loggers stay quiet. |
 | `--log-file` | `None` | Write formatted logs to the given file path (creates parent directories). |
+| `--trace-file` | `None` | Write redacted structured JSONL API turn, retry, and tool timing logs to the given file path (creates parent directories). |
 
 ### Headless Output Formats & Exit Codes
 
@@ -38,7 +39,7 @@ cat diff.txt | th -p "Review these changes" [options]
 | :--- | :--- | :--- |
 | `0` | `end_turn` / `length` | Completed normally (or truncated at token limit). |
 | `1` | `error` | Runtime or provider API error. |
-| `2` | Invalid args | Invalid CLI arguments, unreadable `--log-file`, missing prompt, or non-TTY TUI launch. |
+| `2` | Invalid args | Invalid CLI arguments, unreadable `--log-file` or `--trace-file`, missing prompt, or non-TTY TUI launch. |
 | `3` | `max_turns` | Exceeded `--max-turns`. |
 | `4` | `max_budget` | Exceeded `--max-budget-usd`. |
 | `5` | `permission_denied` | A tool call was denied (including fail-closed headless approvals). |
@@ -352,6 +353,18 @@ Inline approval prompts offer **Allow once**, **Allow for session**, and **Deny*
 - External network tools (`WebFetch`, `WebSearch`) are classified as external access by `PermissionPolicy`: denied in `plan` mode, prompt for approval in `ask`/`auto_edit` (fail-closed exit code `5` in headless mode without a handler), and auto-allowed in `auto`. Session grants for `WebFetch` are scoped per host (`WebFetch:host:<hostname>`, never granted for malformed/non-HTTP URLs); `WebFetch` also enforces scheme validation, embedded-credential rejection, DNS-pinned SSRF/private-network blocking across redirects, and cross-origin auth-header stripping.
 - Sensitive paths (`.env`, `.env.*` except `.env.example`/`.env.sample`/`.env.template`, `*.pem`, `*.key`, and `~/.ssh/*`) require explicit per-call approval, never receive session grants, and redact approval previews.
 - `SecretRedactionFilter` scrubs API keys, `Bearer` tokens, and common secret patterns from logs and normalized API errors.
+
+### Structured JSONL Telemetry (`--trace-file`)
+
+Default runtime logging stays quiet (`WARNING` on `the_harness` and third-party loggers `openai`, `httpx`, `httpx2`, `httpcore`, with `propagate = True`). Pass `--trace-file <path>` to append redacted single-line JSONL telemetry records to a file (parent directories are created automatically). Using `--trace-file` alone keeps stderr quiet; it can also be combined with `--debug` and/or `--log-file`.
+
+Each JSONL line includes `schema_version` (`1`), `event`, and UTC ISO-8601 `timestamp`:
+
+- **`api_turn`**: `session_id`, `turn`, `provider`, `model`, `attempt_count`, `retries`, `latency_ms`, `ttft_ms`, `finish_reason`, `input_tokens`, `output_tokens`, `cached_tokens`, `usage_estimated`, `status` (`"ok"` or `"error"`), and `error` (`{cause, message, status_code}` or `null`).
+- **`api_retry`**: `session_id`, `turn`, `provider`, `model`, `attempt`, `max_retries`, `latency_ms`, `retry_delay_ms`, and `error` (`{cause, message, status_code}`).
+- **`tool_call`**: `session_id`, `turn`, `tool_call_id`, `tool_name`, `risk_tier`, `permission_decision` (`"allow"`, `"allow_once"`, `"allow_session"`, `"deny"`, `"user_deny"`, `"fail_closed_deny"`, `"hook_deny"`, or `"skipped"`), `duration_ms`, `status` (`"success"`, `"error"`, `"timeout"`, or `"denied"`), and `is_error`.
+
+All telemetry payloads pass through recursive `SecretRedactionFilter` / `redact_value` scrubbing with known provider, web-search, and MCP secrets before serialization. Unicode line separators (`U+2028`/`U+2029`) are escaped so every line remains valid single-line JSON. Telemetry covers native OpenAI-compatible `AgentLoop` turns, retries, and tool executions; delegated CLI backends manage their internal turns and tool calls inside their subprocess.
 
 ### Reasoning Effort
 

@@ -6,7 +6,11 @@ from typing import TYPE_CHECKING
 
 from the_harness.app import run_tui, the_loop
 from the_harness.headless import EXIT_INVALID_ARGS, OUTPUT_FORMATS, write_stderr_line
-from the_harness.logging import configure_logging, resolve_cli_log_level
+from the_harness.logging import (
+    configure_logging,
+    format_logging_oserror,
+    resolve_cli_log_level,
+)
 from the_harness.runtime import DEFAULT_PERMISSION_MODE, PermissionMode
 
 if TYPE_CHECKING:
@@ -25,9 +29,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = _build_parser().parse_args(argv)
     level = resolve_cli_log_level(verbose=args.verbose, debug=args.debug)
     try:
-        configure_logging(level=level, log_file=args.log_file)
+        configure_logging(level=level, log_file=args.log_file, trace_file=args.trace_file)
     except OSError as exc:
-        write_stderr_line(f"Error: Unable to open log file '{args.log_file}': {exc}")
+        write_stderr_line(format_logging_oserror(exc, args.log_file, args.trace_file))
         raise SystemExit(EXIT_INVALID_ARGS) from exc
     if args.p is not None:
         if args.continue_session or args.resume:
@@ -111,5 +115,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--log-file",
         default=None,
         help="Write formatted logs to the given file path (creates parent directories)",
+    )
+    p.add_argument(
+        "--trace-file",
+        default=None,
+        help="Write redacted structured JSONL API turn, retry, and tool timing logs to the given file path (creates parent directories)",
     )
     return p

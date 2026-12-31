@@ -78,7 +78,7 @@ flowchart TD
 | `skills/` | `~/.config/the-harness/skills/<name>/SKILL.md`, `.claude/skills/<name>/SKILL.md`, and `.agents/skills/<name>/SKILL.md` discovery (precedence: `.agents/skills` > `.claude/skills` > user-global), frontmatter validation (`arguments`, `context`, `allowed-tools`, `model`), argument substitution, fork execution. | `utils/` |
 | `tools/` | Built-in tools, dynamic `MCPTool` adapter, `Tool` protocol, `ToolContext`, `ToolRegistry` schema export & validation. | `lsp/`, `mcp/`, `skills/`, `utils/` |
 | `prompt/` | Static-first system prompt builder, workspace environment collection, hierarchical instruction discovery, `@file` mention parsing/fuzzy indexing/context resolution. | `skills/`, `tools/`, `utils/` |
-| `runtime/` | `AgentBackend` protocol, `AgentLoop`, `runtime/backends/` zero-SDK stdio CLI adapter (`agy_acp`), `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails, declarative permission-rule matching (`permission_rules.py`), conflict-aware tool batching (`tool_batching.py`), lifecycle shell hooks (`hooks.py`). | `config/`, `session/`, `tools/`, `utils/` |
+| `runtime/` | `AgentBackend` protocol, `AgentLoop`, `runtime/backends/` zero-SDK stdio CLI adapter (`agy_acp`), `AgentEvent` union, streaming accumulator, retries/errors, context budget/pruning, conversation compaction, pricing, reasoning, `PermissionPolicy`, guardrails, declarative permission-rule matching (`permission_rules.py`), conflict-aware tool batching (`tool_batching.py`), lifecycle shell hooks (`hooks.py`), opt-in structured JSONL telemetry (`telemetry.py`). | `config/`, `session/`, `tools/`, `utils/` |
 | `tui/` | Textual app, transcript/composer/status widgets, inline approval prompts, diffs, slash commands, autocomplete (slash commands + `@file` picker). | `config/`, `harness`, `logging`, `prompt/`, `runtime/`, `session/`, `skills/`, `utils/` (never `openai`, `tools/`, `lsp/`, `mcp/`) |
 
 ### Root Composition Modules
@@ -87,7 +87,7 @@ flowchart TD
 - `app.py` — Wires `load_config()`, `PermissionPolicy`, `Harness`, and either `HeadlessEventTracker` (`the_loop`) or `HarnessTuiApp` (`run_tui`).
 - `harness/` — High-level `Harness` orchestrator package (`__init__.py` facade, `execution.py` turn/prompt/compaction runners, `resources.py` lazy LSP/MCP/WebSearch/hook and harness-scoped `BackgroundTaskManager` lifecycle plus secret redaction, `messages.py` prompt/skill/message assembly, `subagents.py` forked skill runner, and `backends.py` CLI backend lifecycle and model switching).
 - `headless.py` — Headless `-p` prompt resolution (including stdin), output rendering (`text`, `json`, `stream-json`), and deterministic exit codes.
-- `logging.py` — `configure_logging()`, `suppress_stderr_logging()`, `SecretRedactionFilter`, quiet defaults for `the_harness` and third-party HTTP/SDK loggers.
+- `logging.py` — `configure_logging()`, `suppress_stderr_logging()`, `add_logging_secrets()`, `SecretRedactionFilter`, `--trace-file` JSONL telemetry handler, quiet defaults for `the_harness` and third-party HTTP/SDK loggers.
 
 ## Core Execution & Data Flows
 

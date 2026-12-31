@@ -32,6 +32,11 @@ from the_harness.tools.protocol import (
 from the_harness.tools.read import ReadTool
 from the_harness.tools.registry import ToolRegistry
 from the_harness.tools.skill import SkillTool
+from the_harness.tools.subagent import (
+    DEFAULT_SUBAGENT_MAX_TURNS,
+    MAX_SUBAGENT_TURNS,
+    SubagentTool,
+)
 from the_harness.tools.web_fetch import WebFetchTool
 from the_harness.tools.web_search import WebSearchTool
 from the_harness.tools.write import WriteTool
@@ -53,6 +58,7 @@ def build_default_registry() -> ToolRegistry:
             TaskOutputTool(),
             TaskStopTool(),
             SkillTool(),
+            SubagentTool(),
             LSPDispatchTool(),
             WebFetchTool(),
             WebSearchTool(),
@@ -63,6 +69,8 @@ def build_default_registry() -> ToolRegistry:
 TOOLS_CATALOG: list[ChatCompletionToolUnionParam] = build_default_registry().catalog()
 
 __all__ = [
+    "DEFAULT_SUBAGENT_MAX_TURNS",
+    "MAX_SUBAGENT_TURNS",
     "TOOLS_CATALOG",
     "BackgroundLogSlice",
     "BackgroundTaskError",
@@ -74,6 +82,7 @@ __all__ = [
     "RiskTier",
     "SearchResult",
     "SubagentRunner",
+    "SubagentTool",
     "TaskOutputTool",
     "TaskStopTool",
     "Tool",

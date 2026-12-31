@@ -251,6 +251,7 @@ class HarnessExecutor:
             on_event=on_event,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            parent_max_turns=self._max_turns,
         )
 
     def build_tool_context(
@@ -284,6 +285,7 @@ class HarnessExecutor:
         *,
         config: Config | None = None,
         registry: ToolRegistry | None = None,
+        max_turns: int | None = None,
         persist_compaction: bool = True,
         enable_session_hooks: bool = True,
         steering_callback: SteeringCallback | None = None,
@@ -298,7 +300,7 @@ class HarnessExecutor:
             registry=registry if registry is not None else self._get_registry(),
             ctx=ctx,
             client=client,
-            max_turns=self._max_turns,
+            max_turns=self._max_turns if max_turns is None else max_turns,
             max_budget_usd=self._max_budget_usd,
             permission_policy=self._permission_policy,
             retry_policy=self._retry_policy,

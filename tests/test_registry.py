@@ -70,17 +70,19 @@ class TestToolRegistry:
             "TaskOutput",
             "TaskStop",
             "Skill",
+            "Subagent",
             "LSP",
             "WebFetch",
             "WebSearch",
         ]
-        assert len(registry) == 12
+        assert len(registry) == 13
         assert "Read" in registry
         assert "Edit" in registry
         assert "Glob" in registry
         assert "Grep" in registry
         assert "TaskOutput" in registry
         assert "TaskStop" in registry
+        assert "Subagent" in registry
         assert "WebFetch" in registry
         assert "WebSearch" in registry
         assert "Missing" not in registry
@@ -95,6 +97,7 @@ class TestToolRegistry:
             "TaskOutput": "read_only",
             "TaskStop": "execute",
             "Skill": "read_only",
+            "Subagent": "read_only",
             "LSP": "read_only",
             "WebFetch": "read_only",
             "WebSearch": "read_only",

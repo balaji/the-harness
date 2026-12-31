@@ -48,7 +48,7 @@ def filter_tool_registry(
         return registry
     unknown = [name for name in allowed_tools if name not in registry]
     if unknown:
-        logger.warning("Ignoring unknown allowed-tools entries for skill: %s", ", ".join(unknown))
+        logger.warning("Ignoring unknown allowed-tools entries: %s", ", ".join(unknown))
     return registry.filter(allowed_tools)
 
 

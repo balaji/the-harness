@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from the_harness.skills.skill import AsyncSubagentRunner as SubagentRunner
 from the_harness.utils.files import FileSnapshot
 from the_harness.utils.images import DEFAULT_MAX_IMAGE_BYTES, ImagePayload
+from the_harness.utils.todos import TodoItem
 
 if TYPE_CHECKING:
     from the_harness.tools._background import BackgroundTaskManager
@@ -18,11 +19,13 @@ if TYPE_CHECKING:
 RiskTier = Literal["read_only", "write", "execute"]
 ToolOutputStream = Literal["stdout", "stderr"]
 ToolOutputCallback = Callable[[ToolOutputStream, str], Awaitable[None] | None]
+TodoUpdateCallback = Callable[[tuple[TodoItem, ...]], Awaitable[None] | None]
 
 __all__ = [
     "FileSnapshot",
     "RiskTier",
     "SubagentRunner",
+    "TodoUpdateCallback",
     "Tool",
     "ToolContext",
     "ToolOutputCallback",
@@ -41,6 +44,8 @@ class ToolContext:
     subagent_runner: SubagentRunner | None = None
     on_tool_output: ToolOutputCallback | None = None
     user_input_callback: UserInputCallback | None = None
+    todos: list[TodoItem] = field(default_factory=list)
+    on_todo_update: TodoUpdateCallback | None = None
     file_snapshots: dict[Path, FileSnapshot] = field(default_factory=dict)
     allowed_read_paths: set[Path] = field(default_factory=set)
     supports_vision: bool = True

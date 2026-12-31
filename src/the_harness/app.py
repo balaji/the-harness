@@ -21,7 +21,9 @@ from the_harness.headless import (
     write_stderr_line,
 )
 from the_harness.logging import (
+    add_logging_secrets,
     configure_logging,
+    format_logging_oserror,
     is_logging_configured,
     resolve_cli_log_level,
     suppress_stderr_logging,
@@ -73,6 +75,7 @@ def _init_headless_harness(  # noqa: PLR0913
         permission_policy=active_policy,
         lsp_tool=lsp_tool_override,
     )
+    add_logging_secrets(harness.known_secrets())
     if config is None and isinstance(resolved_config, Config):
         start_background_catalog_refresh(resolved_config, on_refresh=harness.update_catalog_models)
     return harness
@@ -95,10 +98,16 @@ def the_loop(  # noqa: PLR0913
     verbose = bool(getattr(args, "verbose", False))
     debug = bool(getattr(args, "debug", False))
     log_file = getattr(args, "log_file", None)
+    trace_file = getattr(args, "trace_file", None)
     try:
-        _ensure_cli_logging(verbose=verbose, debug=debug, log_file=log_file)
+        _ensure_cli_logging(
+            verbose=verbose,
+            debug=debug,
+            log_file=log_file,
+            trace_file=trace_file,
+        )
     except OSError as exc:
-        write_stderr_line(f"Error: Unable to open log file '{log_file}': {exc}")
+        write_stderr_line(format_logging_oserror(exc, log_file, trace_file))
         if exit_on_nonzero:
             raise SystemExit(EXIT_INVALID_ARGS) from exc
         return None
@@ -175,10 +184,16 @@ def run_tui(  # noqa: PLR0913
     verbose = bool(getattr(args, "verbose", False))
     debug = bool(getattr(args, "debug", False))
     log_file = getattr(args, "log_file", None)
+    trace_file = getattr(args, "trace_file", None)
     try:
-        _ensure_cli_logging(verbose=verbose, debug=debug, log_file=log_file)
+        _ensure_cli_logging(
+            verbose=verbose,
+            debug=debug,
+            log_file=log_file,
+            trace_file=trace_file,
+        )
     except OSError as exc:
-        write_stderr_line(f"Error: Unable to open log file '{log_file}': {exc}")
+        write_stderr_line(format_logging_oserror(exc, log_file, trace_file))
         raise SystemExit(EXIT_INVALID_ARGS) from exc
     raw_turns = max_turns if max_turns is not None else getattr(args, "max_turns", None)
     try:
@@ -197,6 +212,7 @@ def run_tui(  # noqa: PLR0913
         lsp_tool=lsp_tool_override,
         session_store=session_store,
     )
+    add_logging_secrets(harness.known_secrets())
     try:
         resolved_session = session
         if resolved_session is None:
@@ -343,11 +359,18 @@ def _resolve_permission_policy(
     return PermissionPolicy(mode=mode, rules=rules)
 
 
-def _ensure_cli_logging(*, verbose: bool, debug: bool, log_file: str | None) -> None:
-    if verbose or debug or log_file is not None:
+def _ensure_cli_logging(
+    *,
+    verbose: bool,
+    debug: bool,
+    log_file: str | None,
+    trace_file: str | None = None,
+) -> None:
+    if verbose or debug or log_file is not None or trace_file is not None:
         configure_logging(
             level=resolve_cli_log_level(verbose=verbose, debug=debug),
             log_file=log_file,
+            trace_file=trace_file,
         )
     elif not is_logging_configured():
         configure_logging()

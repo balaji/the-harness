@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import json
 import logging
+import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
-from the_harness.runtime.errors import redact_secrets
+from the_harness.utils.redaction import redact_secrets, redact_value
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
 PACKAGE_LOGGER_NAME = "the_harness"
+TRACE_LOGGER_NAME = "the_harness.telemetry"
+TELEMETRY_PAYLOAD_ATTR = "telemetry_payload"
 DEFAULT_LOG_LEVEL = logging.WARNING
 DEFAULT_THIRD_PARTY_LEVEL = logging.WARNING
 DEFAULT_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -29,15 +33,20 @@ class SecretRedactionFilter(logging.Filter):
         self._secrets: tuple[str, ...] = tuple(secrets)
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Redact secrets from message, exception, and stack info fields."""
+        """Redact secrets from message, exception, stack info, and telemetry payload fields."""
         self._redact_message(record)
         self._redact_exception(record)
         self._redact_stack_info(record)
+        self._redact_telemetry_payload(record)
         return True
 
     def set_secrets(self, secrets: Iterable[str]) -> None:
         """Replace the literal secret values scrubbed by this filter."""
         self._secrets = tuple(secrets)
+
+    def add_secrets(self, secrets: Iterable[str]) -> None:
+        """Merge additional literal secret values into this filter."""
+        self._secrets = tuple(dict.fromkeys((*self._secrets, *secrets)))
 
     def _redact_message(self, record: logging.LogRecord) -> None:
         try:
@@ -83,6 +92,31 @@ class SecretRedactionFilter(logging.Filter):
         if isinstance(record.stack_info, str) and record.stack_info:
             record.stack_info = redact_secrets(record.stack_info, self._secrets)
 
+    def _redact_telemetry_payload(self, record: logging.LogRecord) -> None:
+        payload = getattr(record, TELEMETRY_PAYLOAD_ATTR, None)
+        if payload is not None:
+            setattr(record, TELEMETRY_PAYLOAD_ATTR, redact_value(payload, self._secrets))
+
+
+class _TelemetryPayloadFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return getattr(record, TELEMETRY_PAYLOAD_ATTR, None) is not None
+
+
+class _NonTelemetryFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return getattr(record, TELEMETRY_PAYLOAD_ATTR, None) is None
+
+
+class _JsonlTelemetryFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload = getattr(record, TELEMETRY_PAYLOAD_ATTR, None)
+        return (
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+
 
 class _HarnessStreamHandler(logging.StreamHandler):
     def __init__(self, stream: TextIO | None = None) -> None:
@@ -125,6 +159,16 @@ class _HarnessFileHandler(logging.FileHandler):
         super().__init__(path, encoding="utf-8")
 
 
+class _HarnessTraceHandler(logging.FileHandler):
+    def __init__(self, path: Path) -> None:
+        self.target_path = path
+        super().__init__(path, mode="a", encoding="utf-8")
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        self.flush()
+
+
 def resolve_cli_log_level(*, verbose: bool = False, debug: bool = False) -> int:
     """Resolve the package log level from ``--verbose`` and ``--debug`` CLI flags."""
     if debug:
@@ -139,6 +183,7 @@ def configure_logging(  # noqa: PLR0913
     *,
     stream: TextIO | None = None,
     log_file: str | Path | None = None,
+    trace_file: str | Path | None = None,
     secrets: Iterable[str] = (),
     third_party_level: int | str | None = None,
     fmt: str = DEFAULT_LOG_FORMAT,
@@ -152,16 +197,19 @@ def configure_logging(  # noqa: PLR0913
         else _resolve_level(third_party_level)
     )
     formatter = logging.Formatter(fmt, datefmt=datefmt)
+    _sync_trace_handler(logging.getLogger(TRACE_LOGGER_NAME), trace_file, secrets)
     package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
     package_logger.setLevel(resolved_level)
 
     file_handler = _sync_file_handler(package_logger, log_file, formatter, secrets)
     stream_handler = _get_or_create_handler(package_logger, stream)
-    stream_handler.setLevel(logging.NOTSET)
+    stream_handler.setLevel(resolved_level)
     stream_handler.setFormatter(formatter)
     _set_redaction_filter(stream_handler, secrets)
+    _ensure_non_telemetry_filter(stream_handler)
     if file_handler is not None:
-        file_handler.setLevel(logging.NOTSET)
+        file_handler.setLevel(resolved_level)
+        _ensure_non_telemetry_filter(file_handler)
     _configure_third_party_loggers(resolved_third_party)
     return package_logger
 
@@ -170,6 +218,49 @@ def is_logging_configured() -> bool:
     """Return whether the managed ``the_harness`` stream handler is attached."""
     package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
     return any(isinstance(handler, _HarnessStreamHandler) for handler in package_logger.handlers)
+
+
+def format_logging_oserror(
+    exc: OSError,
+    log_file: str | None,
+    trace_file: str | None,
+) -> str:
+    """Format an ``OSError`` from ``configure_logging()`` naming the failing file option."""
+    filename = exc.filename
+    if trace_file is not None and log_file is not None and filename is not None:
+        failed_path = Path(os.fsdecode(filename)).resolve(strict=False)
+        trace_path = Path(trace_file).resolve(strict=False)
+        log_path = Path(log_file).resolve(strict=False)
+        if failed_path == trace_path or (
+            trace_path.is_relative_to(failed_path) and not log_path.is_relative_to(failed_path)
+        ):
+            return f"Error: Unable to open trace file '{trace_file}': {exc}"
+        return f"Error: Unable to open log file '{log_file}': {exc}"
+    if trace_file is not None and log_file is None:
+        return f"Error: Unable to open trace file '{trace_file}': {exc}"
+    return f"Error: Unable to open log file '{log_file}': {exc}"
+
+
+def is_trace_logging_configured() -> bool:
+    """Return whether the managed ``the_harness.telemetry`` JSONL trace handler is attached."""
+    trace_logger = logging.getLogger(TRACE_LOGGER_NAME)
+    return any(isinstance(handler, _HarnessTraceHandler) for handler in trace_logger.handlers)
+
+
+def add_logging_secrets(secrets: Iterable[str]) -> None:
+    """Register additional literal secret values on all managed log redaction filters."""
+    cleaned = tuple(item.strip() for item in secrets if isinstance(item, str) and item.strip())
+    if not cleaned:
+        return
+    managed_types = (_HarnessStreamHandler, _HarnessFileHandler, _HarnessTraceHandler)
+    for logger_name in (PACKAGE_LOGGER_NAME, TRACE_LOGGER_NAME):
+        target_logger = logging.getLogger(logger_name)
+        for handler in target_logger.handlers:
+            if not isinstance(handler, managed_types):
+                continue
+            for log_filter in handler.filters:
+                if isinstance(log_filter, SecretRedactionFilter):
+                    log_filter.add_secrets(cleaned)
 
 
 @contextmanager
@@ -256,15 +347,59 @@ def _sync_file_handler(
     return new_handler
 
 
+def _sync_trace_handler(
+    trace_logger: logging.Logger,
+    trace_file: str | Path | None,
+    secrets: Iterable[str],
+) -> _HarnessTraceHandler | None:
+    existing = [h for h in trace_logger.handlers if isinstance(h, _HarnessTraceHandler)]
+    if trace_file is None:
+        for handler in existing:
+            trace_logger.removeHandler(handler)
+            handler.close()
+        trace_logger.setLevel(logging.NOTSET)
+        return None
+    target_path = Path(trace_file)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    if (
+        len(existing) == 1
+        and existing[0].target_path == target_path
+        and (existing[0].stream is None or not existing[0].stream.closed)
+    ):
+        trace_logger.propagate = True
+        trace_logger.setLevel(logging.DEBUG)
+        _set_redaction_filter(existing[0], secrets)
+        return existing[0]
+    new_handler = _HarnessTraceHandler(target_path)
+    new_handler.setLevel(logging.DEBUG)
+    new_handler.setFormatter(_JsonlTelemetryFormatter())
+    new_handler.addFilter(_TelemetryPayloadFilter())
+    _set_redaction_filter(new_handler, secrets)
+    for handler in existing:
+        trace_logger.removeHandler(handler)
+        handler.close()
+    trace_logger.propagate = True
+    trace_logger.setLevel(logging.DEBUG)
+    trace_logger.addHandler(new_handler)
+    return new_handler
+
+
+def _ensure_non_telemetry_filter(handler: logging.Handler) -> None:
+    if not any(isinstance(f, _NonTelemetryFilter) for f in handler.filters):
+        handler.addFilter(_NonTelemetryFilter())
+
+
 def _set_redaction_filter(handler: logging.Handler, secrets: Iterable[str]) -> None:
+    incoming = tuple(secrets)
     existing = [f for f in handler.filters if isinstance(f, SecretRedactionFilter)]
     if existing:
         redaction_filter = existing[0]
-        redaction_filter.set_secrets(secrets)
+        if incoming:
+            redaction_filter.set_secrets(incoming)
         for duplicate in existing[1:]:
             handler.removeFilter(duplicate)
         return
-    handler.addFilter(SecretRedactionFilter(secrets))
+    handler.addFilter(SecretRedactionFilter(incoming))
 
 
 def _configure_third_party_loggers(level: int) -> None:

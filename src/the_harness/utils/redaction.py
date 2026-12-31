@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -17,6 +17,10 @@ _SLACK_TOKEN_PATTERN = re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b")
 _KV_SECRET_PATTERN = re.compile(
     r"(?i)((?:api[_-]?key|authorization|token|secret|password)['\"]?\s*[:=]\s*)"
     r"(?:'((?:\\.|[^'\\])*)'|\"((?:\\.|[^\"\\])*)\"|([^'\"\s,;}{]+))"
+)
+_SENSITIVE_KEY_PATTERN = re.compile(
+    r"(?i)(?:^|[_-])(?:api[_-]?key|authorization|bearer[_-]?token|"
+    r"access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password)$"
 )
 _NON_SECRET_LITERALS: frozenset[str] = frozenset({"null", "true", "false", "[redacted]"})
 
@@ -36,6 +40,36 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
     sanitized = _AWS_ACCESS_KEY_PATTERN.sub("[REDACTED]", sanitized)
     sanitized = _SLACK_TOKEN_PATTERN.sub("[REDACTED]", sanitized)
     return _KV_SECRET_PATTERN.sub(_redact_kv_match, sanitized)
+
+
+def redact_value(value: Any, secrets: Iterable[str] = ()) -> Any:
+    """Recursively redact secrets from strings, sequences, and mappings."""
+    return _redact_value_recursive(value, tuple(secrets))
+
+
+def _redact_value_recursive(value: Any, secrets: tuple[str, ...]) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value, secrets)
+    if isinstance(value, list):
+        return [_redact_value_recursive(item, secrets) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value_recursive(item, secrets) for item in value)
+    if isinstance(value, dict):
+        redacted: dict[Any, Any] = {}
+        for raw_key, item in value.items():
+            key = redact_secrets(raw_key, secrets) if isinstance(raw_key, str) else raw_key
+            if (
+                isinstance(raw_key, str)
+                and _SENSITIVE_KEY_PATTERN.search(raw_key)
+                and isinstance(item, str)
+                and item
+                and item.lower() not in _NON_SECRET_LITERALS
+            ):
+                redacted[key] = "[REDACTED]"
+            else:
+                redacted[key] = _redact_value_recursive(item, secrets)
+        return redacted
+    return value
 
 
 def _redact_kv_match(match: re.Match[str]) -> str:

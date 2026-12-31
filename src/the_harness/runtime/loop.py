@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, replace
@@ -43,6 +44,14 @@ from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
 from the_harness.runtime.reasoning import ReasoningEffort, build_reasoning_request_kwargs
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
+from the_harness.runtime.telemetry import (
+    ApiTelemetryScope,
+    TelemetryError,
+    elapsed_ms,
+    extract_error_status_code,
+    is_telemetry_enabled,
+    optional_elapsed_ms,
+)
 from the_harness.runtime.tool_batching import (
     DEFAULT_MAX_TOOL_CONCURRENCY,
     run_tool_call_batches,
@@ -98,6 +107,9 @@ def format_unsupported_vision_error(config: Config) -> str:
 class _TurnStreamOutcome:
     accumulator: StreamAccumulator
     prepared: PreparedRequest
+    attempt_count: int = 1
+    latency_ms: float = 0.0
+    ttft_ms: float | None = None
 
 
 class AgentLoop:
@@ -124,6 +136,7 @@ class AgentLoop:
         hook_runner: HookRunner | None = None,
         enable_session_hooks: bool = True,
         steering_callback: SteeringCallback | None = None,
+        clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         if context_safety_reserve is not None and (
             isinstance(context_safety_reserve, bool)
@@ -158,6 +171,7 @@ class AgentLoop:
         self._include_usage = True
         self._enable_session_hooks = enable_session_hooks
         self._steering_callback = steering_callback
+        self._clock = clock
         self._hook_runner = (
             hook_runner if hook_runner is not None else self._build_default_hook_runner()
         )
@@ -249,19 +263,39 @@ class AgentLoop:
                     yield item
         if not outcome:
             return
-        accumulator = outcome[0].accumulator
-        prepared = outcome[0].prepared
+        stream_outcome = outcome[0]
+        accumulator = stream_outcome.accumulator
+        prepared = stream_outcome.prepared
+        telemetry = self._telemetry_scope(session, turn)
 
         if not accumulator.saw_choice:
+            error_message = "Error: no choices in response"
+            telemetry.emit_turn(
+                attempt_count=stream_outcome.attempt_count,
+                latency_ms=stream_outcome.latency_ms,
+                ttft_ms=stream_outcome.ttft_ms,
+                status="error",
+                error=TelemetryError(cause="empty_choices", message=error_message),
+            )
             yield TurnError(
                 turn=turn,
-                message="Error: no choices in response",
+                message=error_message,
                 cause="empty_choices",
             )
             return
 
         recorded = accumulator.record_assistant_message(session)
-        yield self._record_turn_usage(turn, accumulator, recorded, prepared, session)
+        usage_event = self._record_turn_usage(turn, accumulator, recorded, prepared, session)
+        telemetry.emit_turn(
+            attempt_count=stream_outcome.attempt_count,
+            latency_ms=stream_outcome.latency_ms,
+            ttft_ms=stream_outcome.ttft_ms,
+            finish_reason=accumulator.finish_reason,
+            usage=usage_event.usage,
+            usage_estimated=accumulator.usage is None,
+            status="ok",
+        )
+        yield usage_event
 
         terminal_event = self._terminal_event(turn, accumulator, session, recorded.tool_calls)
         if terminal_event is not None:
@@ -332,52 +366,152 @@ class AgentLoop:
         session: Session,
         tools_catalog: Any,
     ) -> AsyncIterator[AgentEvent | _TurnStreamOutcome]:
+        turn_start = self._clock()
+        telemetry = self._telemetry_scope(session, turn)
         prepared = self._preflight_request(turn, session, tools_catalog)
         if isinstance(prepared, TurnError):
+            telemetry.emit_turn(
+                attempt_count=0,
+                latency_ms=elapsed_ms(turn_start, self._clock()),
+                ttft_ms=None,
+                status="error",
+                error=TelemetryError(cause=prepared.cause, message=prepared.message),
+            )
             yield prepared
             return
 
         max_retries = max(0, self._retry_policy.max_retries)
         for attempt in range(max_retries + 1):
+            attempt_start = self._clock()
+            first_token_time: float | None = None
             accumulator = StreamAccumulator(turn)
             stream: Any = None
             try:
                 stream = await self._open_stream(session, tools_catalog, prepared=prepared)
                 async for chunk in stream:
-                    for event in accumulator.add_chunk(chunk):
+                    events = accumulator.add_chunk(chunk)
+                    if first_token_time is None and accumulator.has_received_token:
+                        first_token_time = self._clock()
+                    for event in events:
                         yield event
             except asyncio.CancelledError, GeneratorExit:
-                if stream is not None:
-                    await _close_stream(stream)
+                await _close_stream(stream)
                 raise
             except _RETRYABLE_EXC_TYPES as exc:
+                attempt_end = self._clock()
                 can_retry = (
                     attempt < max_retries
                     and not accumulator.has_emitted_output
                     and is_retryable_error(exc)
                 )
                 if not can_retry:
-                    message, cause = normalize_api_error(
-                        exc,
-                        provider=self._config.provider,
-                        attempts=attempt + 1,
-                        secrets=self._known_secrets(),
+                    yield self._finish_stream_error(
+                        telemetry=telemetry,
+                        exc=exc,
+                        attempt=attempt,
+                        turn_start=turn_start,
+                        attempt_start=attempt_start,
+                        attempt_end=attempt_end,
+                        first_token_time=first_token_time,
                     )
-                    yield TurnError(turn=turn, message=message, cause=cause)
                     return
-                delay = self._retry_policy.compute_delay(attempt, exc)
-                logger.info(
-                    "Retrying turn %d (attempt %d/%d) after %s in %.2fs",
-                    turn,
-                    attempt + 1,
-                    max_retries,
-                    type(exc).__name__,
-                    delay,
+                delay = self._record_stream_retry(
+                    telemetry=telemetry,
+                    exc=exc,
+                    attempt=attempt,
+                    max_retries=max_retries,
+                    attempt_start=attempt_start,
+                    attempt_end=attempt_end,
                 )
                 await self._retry_policy.sleep(delay)
             else:
-                yield _TurnStreamOutcome(accumulator=accumulator, prepared=prepared)
+                stream_end = self._clock()
+                yield _TurnStreamOutcome(
+                    accumulator=accumulator,
+                    prepared=prepared,
+                    attempt_count=attempt + 1,
+                    latency_ms=elapsed_ms(turn_start, stream_end),
+                    ttft_ms=optional_elapsed_ms(attempt_start, first_token_time),
+                )
                 return
+
+    def _telemetry_scope(self, session: Session, turn: int) -> ApiTelemetryScope:
+        return ApiTelemetryScope(
+            session_id=session.id,
+            turn=turn,
+            provider=self._config.provider,
+            model=self._config.model,
+            secrets=self._known_secrets(),
+        )
+
+    def _finish_stream_error(  # noqa: PLR0913
+        self,
+        *,
+        telemetry: ApiTelemetryScope,
+        exc: Exception,
+        attempt: int,
+        turn_start: float,
+        attempt_start: float,
+        attempt_end: float,
+        first_token_time: float | None,
+    ) -> TurnError:
+        message, cause = normalize_api_error(
+            exc,
+            provider=self._config.provider,
+            attempts=attempt + 1,
+            secrets=telemetry.secrets,
+        )
+        telemetry.emit_turn(
+            attempt_count=attempt + 1,
+            latency_ms=elapsed_ms(turn_start, attempt_end),
+            ttft_ms=optional_elapsed_ms(attempt_start, first_token_time),
+            status="error",
+            error=TelemetryError(
+                cause=cause,
+                message=message,
+                status_code=extract_error_status_code(exc),
+            ),
+        )
+        return TurnError(turn=telemetry.turn, message=message, cause=cause)
+
+    def _record_stream_retry(  # noqa: PLR0913
+        self,
+        *,
+        telemetry: ApiTelemetryScope,
+        exc: Exception,
+        attempt: int,
+        max_retries: int,
+        attempt_start: float,
+        attempt_end: float,
+    ) -> float:
+        delay = self._retry_policy.compute_delay(attempt, exc)
+        logger.info(
+            "Retrying turn %d (attempt %d/%d) after %s in %.2fs",
+            telemetry.turn,
+            attempt + 1,
+            max_retries,
+            type(exc).__name__,
+            delay,
+        )
+        if is_telemetry_enabled():
+            message, cause = normalize_api_error(
+                exc,
+                provider=self._config.provider,
+                attempts=attempt + 1,
+                secrets=telemetry.secrets,
+            )
+            telemetry.emit_retry(
+                attempt=attempt + 1,
+                max_retries=max_retries,
+                latency_ms=elapsed_ms(attempt_start, attempt_end),
+                retry_delay_ms=round(max(0.0, delay) * 1000.0, 3),
+                error=TelemetryError(
+                    cause=cause,
+                    message=message,
+                    status_code=extract_error_status_code(exc),
+                ),
+            )
+        return delay
 
     async def _open_stream(
         self,
@@ -481,6 +615,8 @@ class AgentLoop:
             session=session,
             checkpoint_store=self._checkpoint_store,
             hook_runner=self._hook_runner,
+            secrets=self._known_secrets(),
+            clock=self._clock,
         )
         async with aclosing(
             run_tool_call_batches(
@@ -599,6 +735,8 @@ async def _attach_new_diagnostics(session: Session, active_lsp: LSPTool | None) 
 
 
 async def _close_stream(stream: Any) -> None:
+    if stream is None:
+        return
     for attr in ("close", "aclose"):
         method = getattr(stream, attr, None)
         if inspect.iscoroutinefunction(method):

@@ -27,6 +27,7 @@ class TestCliDispatch:
         assert tui_args.verbose is False
         assert tui_args.debug is False
         assert tui_args.log_file is None
+        assert tui_args.trace_file is None
 
         flagged = parser.parse_args(
             [
@@ -42,6 +43,8 @@ class TestCliDispatch:
                 "--debug",
                 "--log-file",
                 "/tmp/th.log",
+                "--trace-file",
+                "/tmp/th-trace.jsonl",
             ]
         )
         assert flagged.p is None
@@ -52,6 +55,7 @@ class TestCliDispatch:
         assert flagged.verbose is True
         assert flagged.debug is True
         assert flagged.log_file == "/tmp/th.log"
+        assert flagged.trace_file == "/tmp/th-trace.jsonl"
 
     def test_parser_does_not_expose_quiet_flag(self) -> None:
         parser = _build_parser()
@@ -68,7 +72,32 @@ class TestCliDispatch:
         ):
             main(["-p", "hi", "--verbose", "--debug", "--log-file", "/tmp/debug.log"])
 
-        mock_cfg.assert_called_once_with(level=10, log_file="/tmp/debug.log")
+        mock_cfg.assert_called_once_with(level=10, log_file="/tmp/debug.log", trace_file=None)
+
+    def test_main_forwards_trace_file(self) -> None:
+        with (
+            patch.object(the_harness, "the_loop"),
+            patch.object(the_harness, "configure_logging") as mock_cfg,
+        ):
+            main(["-p", "hi", "--trace-file", "/tmp/trace.jsonl"])
+
+        mock_cfg.assert_called_once_with(level=30, log_file=None, trace_file="/tmp/trace.jsonl")
+
+    def test_main_exits_code_2_when_trace_file_unwritable(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with (
+            patch.object(the_harness, "the_loop") as mock_loop,
+            patch.object(
+                the_harness, "configure_logging", side_effect=OSError("Permission denied")
+            ),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main(["-p", "hi", "--trace-file", "/no/such/trace.jsonl"])
+
+        assert exc_info.value.code == 2
+        mock_loop.assert_not_called()
+        assert "Unable to open trace file" in capsys.readouterr().err
 
     def test_main_exits_code_2_when_log_file_unwritable(
         self, capsys: pytest.CaptureFixture[str]

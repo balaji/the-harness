@@ -8,6 +8,12 @@ from typing import TYPE_CHECKING, Any
 from the_harness.runtime.doom_loop import SKIPPED_DOOM_LOOP_RESULT, DoomLoopDetector, DoomLoopMatch
 from the_harness.runtime.events import AgentEvent, ToolCallResult, ToolCallStart, TurnError
 from the_harness.runtime.hooks import append_hook_annotations
+from the_harness.runtime.telemetry import (
+    PermissionDecisionLabel,
+    ToolCallTelemetry,
+    elapsed_ms,
+    emit_tool_call,
+)
 from the_harness.runtime.tool_conflicts import BatchItem, build_next_batch
 from the_harness.runtime.tool_execution import (
     ToolExecutionContext,
@@ -16,7 +22,7 @@ from the_harness.runtime.tool_execution import (
     classify_execution_result,
     execute_prepared_to_queue,
     refresh_file_snapshot,
-    request_tool_approval,
+    resolve_tool_approval,
 )
 from the_harness.session import ImageBlock
 
@@ -37,6 +43,7 @@ class _BatchState:
     completed_images: dict[int, tuple[ImagePayload, ...]] = field(default_factory=dict)
     completed_images_by_id: dict[str, tuple[ImagePayload, ...]] = field(default_factory=dict)
     pre_annotations: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    permission_decisions: dict[int, PermissionDecisionLabel] = field(default_factory=dict)
     approved: list[tuple[int, BatchItem]] = field(default_factory=list)
     tasks: list[asyncio.Task[None]] = field(default_factory=list)
     queue: asyncio.Queue[Any] = field(default_factory=asyncio.Queue)
@@ -210,14 +217,27 @@ class _BatchRunner:
         arguments = tc.arguments if tc.type == "function" else ""
         yield ToolCallStart(turn=self._turn, tool_call_id=tc.id, name=name, arguments=arguments)
         if item.immediate_event is not None:
-            state.record_result(batch_idx, item.immediate_event)
+            known_tool = self._exec_ctx.registry.get(name)
+            self._emit_and_record_denial(
+                state,
+                batch_idx,
+                item.immediate_event,
+                risk_tier=known_tool.risk_tier if known_tool is not None else None,
+                permission_decision="skipped",
+            )
             yield item.immediate_event
             return
         assert item.tool is not None and item.args is not None
         evaluation = self._exec_ctx.policy.evaluate(item.tool, item.args, self._exec_ctx.ctx)
         if evaluation.action == "deny":
             denied = _denied_result(self._turn, tc, evaluation.reason)
-            state.record_result(batch_idx, denied)
+            self._emit_and_record_denial(
+                state,
+                batch_idx,
+                denied,
+                risk_tier=item.tool.risk_tier,
+                permission_decision="deny",
+            )
             yield denied
             return
         if self._exec_ctx.hook_runner is not None:
@@ -231,23 +251,37 @@ class _BatchRunner:
             if pre_outcome.blocked:
                 reason = pre_outcome.feedback or "Error: Tool call blocked by PreToolUse hook."
                 denied = _denied_result(self._turn, tc, reason)
-                state.record_result(batch_idx, denied)
+                self._emit_and_record_denial(
+                    state,
+                    batch_idx,
+                    denied,
+                    risk_tier=item.tool.risk_tier,
+                    permission_decision="hook_deny",
+                )
                 yield denied
                 return
             if pre_outcome.annotations:
                 state.pre_annotations[batch_idx] = pre_outcome.annotations
+        permission_decision: PermissionDecisionLabel = "allow"
         if evaluation.action == "ask":
             yield build_approval_event(
                 self._turn, tc, item.tool, self._exec_ctx.policy.mode, evaluation
             )
-            denial = await request_tool_approval(
+            denial, permission_decision = await resolve_tool_approval(
                 self._exec_ctx.policy, tc, item.tool, item.args, evaluation
             )
             if denial is not None:
                 denied = _denied_result(self._turn, tc, denial)
-                state.record_result(batch_idx, denied)
+                self._emit_and_record_denial(
+                    state,
+                    batch_idx,
+                    denied,
+                    risk_tier=item.tool.risk_tier,
+                    permission_decision=permission_decision,
+                )
                 yield denied
                 return
+        state.permission_decisions[batch_idx] = permission_decision
         state.approved.append((batch_idx, item))
 
     async def _run_exec_phase(self, state: _BatchState) -> AsyncIterator[AgentEvent]:
@@ -258,6 +292,7 @@ class _BatchRunner:
                     item,
                     state.queue,
                     pre_annotations=state.pre_annotations.get(batch_idx, ()),
+                    permission_decision=state.permission_decisions.get(batch_idx, "allow"),
                 )
             )
             for batch_idx, item in state.approved
@@ -285,11 +320,14 @@ class _BatchRunner:
         queue: asyncio.Queue[Any],
         *,
         pre_annotations: tuple[str, ...] = (),
+        permission_decision: PermissionDecisionLabel = "allow",
     ) -> None:
         assert item.tool is not None and item.args is not None
+        exec_start: float | None = None
         try:
             async with self._semaphore:
                 await capture_pre_mutation(item.tool.name, item.args, self._exec_ctx)
+                exec_start = self._exec_ctx.clock()
                 result, images = await execute_prepared_to_queue(
                     self._turn,
                     item.tool_call,
@@ -298,6 +336,7 @@ class _BatchRunner:
                     exec_ctx=self._exec_ctx,
                     queue=queue,
                 )
+                duration_ms = elapsed_ms(exec_start, self._exec_ctx.clock())
             is_error, status = classify_execution_result(item.tool.name, result)
             post_annotations: tuple[str, ...] = ()
             if self._exec_ctx.hook_runner is not None:
@@ -317,6 +356,23 @@ class _BatchRunner:
         except asyncio.CancelledError:
             raise
         except BaseException as exc:  # noqa: BLE001
+            self._emit_tool_telemetry(
+                ToolCallResult(
+                    turn=self._turn,
+                    tool_call_id=item.tool_call.id,
+                    name=item.tool.name,
+                    result="",
+                    is_error=True,
+                    status="error",
+                ),
+                risk_tier=item.tool.risk_tier,
+                permission_decision=permission_decision,
+                duration_ms=(
+                    elapsed_ms(exec_start, self._exec_ctx.clock())
+                    if exec_start is not None
+                    else 0.0
+                ),
+            )
             queue.put_nowait(_CallFailed(exc))
             return
         combined_result = append_hook_annotations(
@@ -332,7 +388,53 @@ class _BatchRunner:
             is_error=is_error,
             status=status,
         )
+        self._emit_tool_telemetry(
+            result_event,
+            risk_tier=item.tool.risk_tier,
+            permission_decision=permission_decision,
+            duration_ms=duration_ms,
+        )
         queue.put_nowait(_CallCompleted(batch_idx, result_event, images))
+
+    def _emit_and_record_denial(
+        self,
+        state: _BatchState,
+        batch_idx: int,
+        event: ToolCallResult,
+        *,
+        risk_tier: str | None,
+        permission_decision: PermissionDecisionLabel,
+    ) -> None:
+        self._emit_tool_telemetry(
+            event,
+            risk_tier=risk_tier,
+            permission_decision=permission_decision,
+            duration_ms=0.0,
+        )
+        state.record_result(batch_idx, event)
+
+    def _emit_tool_telemetry(
+        self,
+        event: ToolCallResult,
+        *,
+        risk_tier: str | None,
+        permission_decision: PermissionDecisionLabel,
+        duration_ms: float,
+    ) -> None:
+        emit_tool_call(
+            ToolCallTelemetry(
+                session_id=self._exec_ctx.session.id,
+                turn=event.turn,
+                tool_call_id=event.tool_call_id,
+                tool_name=event.name,
+                risk_tier=risk_tier,
+                permission_decision=permission_decision,
+                duration_ms=duration_ms,
+                status=event.status,
+                is_error=event.is_error,
+            ),
+            secrets=self._exec_ctx.secrets,
+        )
 
     def _commit_ready(self, state: _BatchState) -> DoomLoopMatch | None:
         while state.next_commit in state.completed:

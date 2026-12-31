@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -22,8 +23,11 @@ from the_harness.runtime.permissions import (
 from the_harness.utils.files import capture_file_snapshot, resolve_tool_path
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from the_harness.runtime.checkpoints import CheckpointStore
     from the_harness.runtime.hooks import HookRunner
+    from the_harness.runtime.telemetry import PermissionDecisionLabel
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools import Tool, ToolContext, ToolRegistry
     from the_harness.tools.protocol import ToolOutputStream
@@ -58,19 +62,21 @@ class ToolExecutionContext:
     session: Session
     checkpoint_store: CheckpointStore | None = None
     hook_runner: HookRunner | None = None
+    secrets: tuple[str, ...] = ()
+    clock: Callable[[], float] = time.perf_counter
 
 
-async def request_tool_approval(
+async def resolve_tool_approval(
     policy: PermissionPolicy,
     tool_call: ToolCallRecord,
     tool: Tool,
     args: dict[str, Any],
     evaluation: PermissionEvaluation,
-) -> str | None:
-    """Await user approval for a gated call, returning a denial message or ``None``."""
+) -> tuple[str | None, PermissionDecisionLabel]:
+    """Await user approval and return ``(denial_message_or_none, decision_label)``."""
     callback = policy.approval_callback
     if callback is None:
-        return format_fail_closed_denial(evaluation.reason)
+        return format_fail_closed_denial(evaluation.reason), "fail_closed_deny"
     request = ApprovalRequest(
         tool_call_id=tool_call.id,
         tool_name=tool.name,
@@ -87,13 +93,25 @@ async def request_tool_approval(
     )
     decision = await callback(request)
     if decision.action == "allow_once":
-        return None
+        return None, "allow_once"
     if decision.action == "allow_session":
         policy.record_session_grant(evaluation.session_scope, is_sensitive=evaluation.is_sensitive)
-        return None
+        return None, "allow_session"
     if decision.action == "deny":
-        return format_user_denial(decision.feedback)
-    return format_fail_closed_denial(evaluation.reason)
+        return format_user_denial(decision.feedback), "user_deny"
+    return format_fail_closed_denial(evaluation.reason), "fail_closed_deny"
+
+
+async def request_tool_approval(
+    policy: PermissionPolicy,
+    tool_call: ToolCallRecord,
+    tool: Tool,
+    args: dict[str, Any],
+    evaluation: PermissionEvaluation,
+) -> str | None:
+    """Await user approval for a gated call, returning a denial message or ``None``."""
+    denial, _ = await resolve_tool_approval(policy, tool_call, tool, args, evaluation)
+    return denial
 
 
 def build_approval_event(

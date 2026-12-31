@@ -119,6 +119,16 @@ from the_harness.runtime.reasoning import (
     parse_reasoning_effort,
 )
 from the_harness.runtime.retry import RetryPolicy
+from the_harness.runtime.telemetry import (
+    TELEMETRY_LOGGER_NAME,
+    TELEMETRY_SCHEMA_VERSION,
+    ApiRetryTelemetry,
+    ApiTurnTelemetry,
+    PermissionDecisionLabel,
+    TelemetryError,
+    ToolCallTelemetry,
+    is_telemetry_enabled,
+)
 from the_harness.runtime.tool_batching import DEFAULT_MAX_TOOL_CONCURRENCY
 from the_harness.runtime.tool_execution import classify_execution_result
 
@@ -133,11 +143,15 @@ __all__ = [
     "DOOM_LOOP_CAUSE",
     "NOTHING_TO_COMPACT",
     "REASONING_EFFORT_CYCLE",
+    "TELEMETRY_LOGGER_NAME",
+    "TELEMETRY_SCHEMA_VERSION",
     "UNSUPPORTED_VISION_CAUSE",
     "AgentBackend",
     "AgentEvent",
     "AgentLoop",
     "AgyAcpBackend",
+    "ApiRetryTelemetry",
+    "ApiTurnTelemetry",
     "ApprovalAction",
     "ApprovalCallback",
     "ApprovalDecision",
@@ -163,6 +177,7 @@ __all__ = [
     "HookRunResult",
     "HookRunner",
     "PermissionAction",
+    "PermissionDecisionLabel",
     "PermissionEvaluation",
     "PermissionMode",
     "PermissionPolicy",
@@ -174,10 +189,12 @@ __all__ = [
     "RetryPolicy",
     "SessionStartSource",
     "SteeringCallback",
+    "TelemetryError",
     "TextDelta",
     "ToolCallResult",
     "ToolCallStart",
     "ToolCallStatus",
+    "ToolCallTelemetry",
     "ToolOutputDelta",
     "TurnCheckpoint",
     "TurnComplete",
@@ -210,6 +227,7 @@ __all__ = [
     "is_compaction_continuation",
     "is_compaction_summary",
     "is_model_priced",
+    "is_telemetry_enabled",
     "next_permission_mode",
     "next_reasoning_effort",
     "parse_reasoning_effort",

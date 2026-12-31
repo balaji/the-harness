@@ -88,6 +88,17 @@ class StreamAccumulator:
         return bool(self._content_parts or self._reasoning_parts)
 
     @property
+    def has_received_token(self) -> bool:
+        """Whether any assistant text, reasoning, tool-call, or refusal delta has been received."""
+        return bool(
+            self._content_parts
+            or self._reasoning_parts
+            or self._reasoning_details
+            or self._tool_calls
+            or self._refusal_parts
+        )
+
+    @property
     def content(self) -> str | None:
         """Concatenated assistant text content, or ``None`` if empty."""
         return "".join(self._content_parts) if self._content_parts else None

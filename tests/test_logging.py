@@ -18,6 +18,7 @@ from the_harness.logging import (
     DEFAULT_LOG_LEVEL,
     NOISY_THIRD_PARTY_LOGGERS,
     PACKAGE_LOGGER_NAME,
+    TRACE_LOGGER_NAME,
     SecretRedactionFilter,
     configure_logging,
     is_logging_configured,
@@ -38,23 +39,43 @@ _REQUEST = httpx2.Request("POST", "https://openrouter.ai/api/v1/chat/completions
 @pytest.fixture(autouse=True)
 def _restore_logging_state() -> Iterator[None]:
     pkg_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    trace_logger = logging.getLogger(TRACE_LOGGER_NAME)
     saved_level = pkg_logger.level
     saved_handlers = list(pkg_logger.handlers)
     saved_filters = list(pkg_logger.filters)
     saved_propagate = pkg_logger.propagate
+    saved_trace_level = trace_logger.level
+    saved_trace_handlers = list(trace_logger.handlers)
+    saved_trace_filters = list(trace_logger.filters)
+    saved_trace_propagate = trace_logger.propagate
     saved_third_party = {name: logging.getLogger(name).level for name in NOISY_THIRD_PARTY_LOGGERS}
     pkg_logger.handlers.clear()
     pkg_logger.filters.clear()
     pkg_logger.setLevel(logging.NOTSET)
+    trace_logger.handlers.clear()
+    trace_logger.filters.clear()
+    trace_logger.setLevel(logging.NOTSET)
     try:
         yield
     finally:
+        for handler in list(trace_logger.handlers):
+            if handler not in saved_trace_handlers:
+                handler.close()
+        for handler in list(pkg_logger.handlers):
+            if handler not in saved_handlers:
+                handler.close()
         pkg_logger.handlers.clear()
         pkg_logger.handlers.extend(saved_handlers)
         pkg_logger.filters.clear()
         pkg_logger.filters.extend(saved_filters)
         pkg_logger.setLevel(saved_level)
         pkg_logger.propagate = saved_propagate
+        trace_logger.handlers.clear()
+        trace_logger.handlers.extend(saved_trace_handlers)
+        trace_logger.filters.clear()
+        trace_logger.filters.extend(saved_trace_filters)
+        trace_logger.setLevel(saved_trace_level)
+        trace_logger.propagate = saved_trace_propagate
         for name, level in saved_third_party.items():
             logging.getLogger(name).setLevel(level)
 

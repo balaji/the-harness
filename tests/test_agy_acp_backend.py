@@ -30,6 +30,7 @@ from the_harness.runtime import (
     TurnUsage,
     preflight_cli_backend_sync,
 )
+from the_harness.runtime.backends.agy_acp import _AcpTurnState
 from the_harness.runtime.backends.process import StdioJsonProcess
 from the_harness.session import Session, SessionStore
 
@@ -716,3 +717,92 @@ class TestAgyAcpBackend:
 
         cycled = harness.cycle_reasoning_effort()
         assert cycled is ReasoningEffort.low
+
+    def test_unknown_acp_updates_and_notifications_log_at_debug(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        cfg = _make_config(tmp_path)
+        backend = AgyAcpBackend(
+            cfg,
+            workspace_root=tmp_path,
+            permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+        )
+        backend._active_session_id = "sid-parent"
+        session = Session(workspace_root=tmp_path)
+        state = _AcpTurnState(turn=1)
+        secret = "sk-secret-value-1234567890123456"
+
+        async def _run() -> None:
+            with caplog.at_level(logging.DEBUG, logger="the_harness.runtime.backends.agy_acp"):
+                events = [
+                    event
+                    async for event in backend._dispatch_acp_message(
+                        None,  # type: ignore[arg-type]
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": "sid-child",
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": {"type": "text", "text": f"child leak {secret}"},
+                                },
+                            },
+                        },
+                        session,
+                        state,
+                    )
+                ]
+                assert events == []
+                assert state.text_parts == []
+                events = [
+                    event
+                    async for event in backend._dispatch_acp_message(
+                        None,  # type: ignore[arg-type]
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": "sid-parent",
+                                "update": {
+                                    "sessionUpdate": "subagent_update",
+                                    "status": "running",
+                                    "token": secret,
+                                },
+                            },
+                        },
+                        session,
+                        state,
+                    )
+                ]
+                assert events == []
+                events = [
+                    event
+                    async for event in backend._dispatch_acp_message(
+                        None,  # type: ignore[arg-type]
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "subagent/progress",
+                            "params": {"conversationId": "sub-1", "step": "searching"},
+                        },
+                        session,
+                        state,
+                    )
+                ]
+                assert events == []
+
+        asyncio.run(_run())
+        messages = [record.getMessage() for record in caplog.records]
+        assert any(
+            "non-active sessionId='sid-child'" in msg
+            and "active='sid-parent'" in msg
+            and secret not in msg
+            for msg in messages
+        )
+        assert any(
+            "unknown ACP sessionUpdate='subagent_update'" in msg
+            and "session_id='sid-parent'" in msg
+            and secret not in msg
+            for msg in messages
+        )
+        assert any("unknown ACP notification method='subagent/progress'" in msg for msg in messages)

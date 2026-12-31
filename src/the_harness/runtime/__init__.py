@@ -62,6 +62,8 @@ from the_harness.runtime.events import (
     CompactionStart,
     CompactionTriggerKind,
     ReasoningDelta,
+    SubagentState,
+    SubagentStatus,
     TextDelta,
     TodoUpdated,
     ToolCallResult,
@@ -136,7 +138,11 @@ from the_harness.runtime.telemetry import (
     is_telemetry_enabled,
 )
 from the_harness.runtime.tool_batching import DEFAULT_MAX_TOOL_CONCURRENCY
-from the_harness.runtime.tool_execution import classify_execution_result
+from the_harness.runtime.tool_execution import (
+    ActiveSubagentEmitter,
+    classify_execution_result,
+    current_subagent_emitter,
+)
 from the_harness.runtime.turns import (
     RewindOutcome,
     UserTurnEntry,
@@ -175,6 +181,7 @@ __all__ = [
     "UNSUPPORTED_VISION_CAUSE",
     "AcpConfigOption",
     "AcpEffortState",
+    "ActiveSubagentEmitter",
     "AgentBackend",
     "AgentEvent",
     "AgentLoop",
@@ -219,6 +226,8 @@ __all__ = [
     "RewindOutcome",
     "SessionStartSource",
     "SteeringCallback",
+    "SubagentState",
+    "SubagentStatus",
     "TelemetryError",
     "TextDelta",
     "TodoUpdated",
@@ -253,6 +262,7 @@ __all__ = [
     "classify_execution_result",
     "count_user_turns",
     "create_cli_backend",
+    "current_subagent_emitter",
     "display_model_key",
     "estimate_assistant_output_tokens",
     "estimate_message_tokens",

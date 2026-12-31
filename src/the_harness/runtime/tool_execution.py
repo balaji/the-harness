@@ -4,10 +4,13 @@ import asyncio
 import inspect
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.events import (
+    AgentEvent,
     ApprovalRequired,
     TodoUpdated,
     ToolCallStatus,
@@ -26,7 +29,7 @@ from the_harness.tools import SANDBOX_WARNING_PREFIX
 from the_harness.utils.files import capture_file_snapshot, resolve_tool_path
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from the_harness.runtime.checkpoints import CheckpointStore
     from the_harness.runtime.hooks import HookRunner
@@ -55,6 +58,37 @@ _NON_COLON_ERROR_PREFIXES: tuple[str, ...] = (
     "Error reading file ",
     "Error executing command:",
 )
+
+
+@dataclass(frozen=True)
+class ActiveSubagentEmitter:
+    """Task-scoped sink forwarding nested subagent status events to the root loop queue."""
+
+    turn: int
+    emit: Callable[[AgentEvent], None]
+
+
+_ACTIVE_SUBAGENT_EMITTER: ContextVar[ActiveSubagentEmitter | None] = ContextVar(
+    "active_subagent_emitter",
+    default=None,
+)
+
+
+def current_subagent_emitter() -> ActiveSubagentEmitter | None:
+    """Return the active root-loop subagent event emitter for the current task, if any."""
+    return _ACTIVE_SUBAGENT_EMITTER.get()
+
+
+@contextmanager
+def _bind_subagent_emitter(turn: int, emit: Callable[[AgentEvent], None]) -> Iterator[None]:
+    if _ACTIVE_SUBAGENT_EMITTER.get() is not None:
+        yield
+        return
+    token = _ACTIVE_SUBAGENT_EMITTER.set(ActiveSubagentEmitter(turn=turn, emit=emit))
+    try:
+        yield
+    finally:
+        _ACTIVE_SUBAGENT_EMITTER.reset(token)
 
 
 @dataclass(frozen=True)
@@ -273,5 +307,6 @@ async def execute_prepared_to_queue(  # noqa: PLR0913
         on_todo_update=_on_todo_update,
         result_images=call_images,
     )
-    result = await exec_ctx.registry.execute_prepared(tool, args, call_ctx)
+    with _bind_subagent_emitter(turn, queue.put_nowait):
+        result = await exec_ctx.registry.execute_prepared(tool, args, call_ctx)
     return result, tuple(call_images)

@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from the_harness.utils.todos import TodoItem
 
 ToolCallStatus = Literal["success", "error", "timeout", "denied"]
+SubagentState = Literal["running", "waiting", "completed", "error"]
 CompactionTriggerKind = Literal["manual", "auto"]
 
 
@@ -170,6 +171,19 @@ class TodoUpdated:
     todos: tuple[TodoItem, ...]
 
 
+@dataclass(frozen=True)
+class SubagentStatus:
+    """Emitted as a subagent starts, advances steps, waits, completes, or fails."""
+
+    turn: int
+    subagent_id: str
+    label: str
+    status: SubagentState
+    step: str
+    parent_id: str | None = None
+    step_turn: int | None = None
+
+
 AgentEvent = (
     TurnStart
     | TextDelta
@@ -186,4 +200,5 @@ AgentEvent = (
     | CompactionComplete
     | CompactionFailed
     | TodoUpdated
+    | SubagentStatus
 )

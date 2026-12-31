@@ -12,6 +12,7 @@ from the_harness.runtime import (
     CompactionFailed,
     CompactionStart,
     ReasoningDelta,
+    SubagentStatus,
     TextDelta,
     TodoUpdated,
     ToolCallResult,
@@ -76,6 +77,7 @@ class TranscriptEventController:
         set_activity: Callable[[str], None] = lambda _label: None,
         on_effort_sync: Callable[[], None] = lambda: None,
         on_todos_updated: Callable[[tuple[TodoItem, ...]], None] = lambda _items: None,
+        on_subagent_status: Callable[[SubagentStatus], None] = lambda _event: None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._workspace_root = workspace_root
@@ -86,6 +88,7 @@ class TranscriptEventController:
         self._set_activity = set_activity
         self._on_effort_sync = on_effort_sync
         self._on_todos_updated = on_todos_updated
+        self._on_subagent_status = on_subagent_status
         self._clock = clock
         self._activity = TurnActivityTracker(get_secrets=get_secrets)
         self._active_assistant: AssistantMessage | None = None
@@ -157,7 +160,7 @@ class TranscriptEventController:
             await self._handle_tool_result(transcript, event)
         elif isinstance(event, TurnError):
             await self._mount_error_notice(transcript, event)
-        elif isinstance(event, (TurnUsage, TodoUpdated)):
+        elif isinstance(event, (TurnUsage, TodoUpdated, SubagentStatus)):
             self._handle_state_event(event)
         elif isinstance(event, (CompactionStart, CompactionComplete, CompactionFailed)):
             await self._handle_compaction(transcript, event)
@@ -356,11 +359,13 @@ class TranscriptEventController:
         await transcript.mount(TranscriptNotice(text, classes=css_class))
         transcript.follow_if_enabled()
 
-    def _handle_state_event(self, event: TurnUsage | TodoUpdated) -> None:
+    def _handle_state_event(self, event: TurnUsage | TodoUpdated | SubagentStatus) -> None:
         if isinstance(event, TurnUsage):
             self._update_usage(event)
-        else:
+        elif isinstance(event, TodoUpdated):
             self._on_todos_updated(event.todos)
+        else:
+            self._on_subagent_status(event)
 
     def _update_usage(self, event: TurnUsage) -> None:
         session = self._get_session()

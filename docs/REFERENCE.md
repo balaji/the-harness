@@ -33,7 +33,7 @@ cat diff.txt | th -p "Review these changes" [options]
 ### Headless Output Formats & Exit Codes
 
 - `text` — Streams assistant output text directly.
-- `json` — Emits a single JSON summary object (`result`, `session_id`, `model`, `turns`, stop reason, and usage/cost).
+- `json` — Emits a single JSON summary object (`result`, `session_id`, `model`, `turns`, stop reason, and usage/cost including `usage.cache_hit_ratio`).
 - `stream-json` — Emits incremental JSONL event records as the turn executes.
 
 | Exit Code | Stop Reason | Meaning |
@@ -85,7 +85,7 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | :--- | :--- |
 | `/clear` | Clear the conversation and start a new session. |
 | `/compact` | Summarize older conversation turns into a structured continuation state to free context (optional focus: `/compact <focus>`), preserving the full raw transcript on disk. |
-| `/cost` | Open a dismissible overlay dialog above the composer showing session token usage and estimated USD cost breakdown (including per-model totals after switches; `Esc`/`Enter`/`q`/click hint to dismiss). |
+| `/cost` | Open a dismissible overlay dialog above the composer showing session token usage, cache hit ratio, and estimated USD cost breakdown (including per-model totals after switches; `Esc`/`Enter`/`q`/click hint to dismiss). |
 | `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
 | `/exit` | Exit `the-harness`. |
 | `/export` | Export the active transcript as redacted Markdown or JSON (`/export [md\|json] [path]`, defaulting to `md` and `<session-id>.<ext>` in `workspace_root`). Writes atomically with mode `0600` and rejects unsafe overwrites, symlinks, directories, sensitive paths, `.git/`, and internal session storage paths. |

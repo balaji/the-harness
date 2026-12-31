@@ -25,6 +25,7 @@ _PROTECTED_TOOL_CALL_KEYS: frozenset[str] = frozenset({"id", "type", "function"}
 _KNOWN_RAW_MESSAGE_KEYS: frozenset[str] = frozenset(
     {"role", "content", "tool_calls", "tool_call_id"}
 )
+_HISTORY_CACHE_ROLES: frozenset[str] = frozenset({"user", "assistant", "tool"})
 
 
 def is_tool_image_message(message: Mapping[str, Any]) -> bool:
@@ -93,6 +94,7 @@ def to_openai_messages(
     *,
     max_image_bytes: int | None = None,
     strip_images: bool = False,
+    cache_control: Mapping[str, Any] | None = None,
 ) -> list[ChatCompletionMessageParam]:
     """Project domain messages into API-ready OpenAI message params.
 
@@ -102,6 +104,8 @@ def to_openai_messages(
     by flushing tool-attached images into a separate following ``user`` message.
     When ``strip_images`` is ``True``, image blocks are replaced with plain-text
     placeholders without mutating the canonical session.
+    When ``cache_control`` is provided, attaches cache breakpoints to the leading
+    system message and the last eligible message in the stable history prefix.
     """
     messages = (
         session_or_messages.messages
@@ -149,13 +153,58 @@ def to_openai_messages(
             )
         )
 
+    return _finalize_projected_messages(system_parts, projected, cache_control=cache_control)
+
+
+def _finalize_projected_messages(
+    system_parts: list[str],
+    projected: list[ChatCompletionMessageParam],
+    *,
+    cache_control: Mapping[str, Any] | None = None,
+) -> list[ChatCompletionMessageParam]:
     if system_parts:
         merged_system = cast(
             "ChatCompletionMessageParam",
             {"role": "system", "content": "\n\n".join(system_parts)},
         )
-        return [merged_system, *projected]
-    return projected
+        result = [merged_system, *projected]
+    else:
+        result = projected
+    if cache_control is not None:
+        return apply_cache_control(result, cache_control)
+    return result
+
+
+def apply_cache_control(
+    messages: Sequence[ChatCompletionMessageParam],
+    cache_control: Mapping[str, Any],
+) -> list[ChatCompletionMessageParam]:
+    """Return projected messages with ``cache_control`` breakpoints on stable prefixes.
+
+    Places a breakpoint on the leading ``system`` message (when present) and on the
+    last eligible history message strictly before the final message in ``messages``.
+    Does not mutate input message dicts or nested content lists.
+    """
+    if not messages:
+        return []
+    result = list(messages)
+    history_start = 0
+    first = cast("Mapping[str, Any]", result[0])
+    if first.get("role") == "system":
+        marked = _with_cache_control(result[0], cache_control)
+        if marked is not None:
+            result[0] = marked
+        history_start = 1
+
+    for index in range(len(result) - 2, history_start - 1, -1):
+        candidate = cast("Mapping[str, Any]", result[index])
+        if candidate.get("role") not in _HISTORY_CACHE_ROLES:
+            continue
+        marked = _with_cache_control(result[index], cache_control)
+        if marked is not None:
+            result[index] = marked
+            break
+    return result
 
 
 def _parse_raw_content(
@@ -346,3 +395,31 @@ def _project_tool_call(tool_call: ToolCallRecord) -> dict[str, Any]:
         if key not in _PROTECTED_TOOL_CALL_KEYS:
             projected[key] = copy.deepcopy(value)
     return projected
+
+
+def _with_cache_control(
+    message: ChatCompletionMessageParam,
+    cache_control: Mapping[str, Any],
+) -> ChatCompletionMessageParam | None:
+    data = cast("Mapping[str, Any]", message)
+    content = data.get("content")
+    if isinstance(content, str):
+        if not content:
+            return None
+        updated = dict(data)
+        updated["content"] = [
+            {"type": "text", "text": content, "cache_control": dict(cache_control)}
+        ]
+        return cast("ChatCompletionMessageParam", updated)
+    if isinstance(content, list) and content:
+        last_part = content[-1]
+        if not isinstance(last_part, Mapping):
+            return None
+        new_parts = list(content)
+        new_last = dict(last_part)
+        new_last["cache_control"] = dict(cache_control)
+        new_parts[-1] = new_last
+        updated = dict(data)
+        updated["content"] = new_parts
+        return cast("ChatCompletionMessageParam", updated)
+    return None

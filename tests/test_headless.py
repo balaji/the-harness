@@ -296,6 +296,7 @@ class TestHeadlessOutputFormats:
             "input_tokens": 1000,
             "output_tokens": 500,
             "cached_tokens": 200,
+            "cache_hit_ratio": pytest.approx(0.2),
         }
         assert payload["cost_usd"] == pytest.approx(0.0182)
         assert payload["stop_reason"] == "end_turn"

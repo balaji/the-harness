@@ -41,6 +41,12 @@ from the_harness.runtime.events import (
 from the_harness.runtime.hooks import HookRunner
 from the_harness.runtime.permissions import DEFAULT_PERMISSION_MODE, PermissionPolicy
 from the_harness.runtime.pricing import attach_estimated_cost, is_model_priced
+from the_harness.runtime.prompt_cache import (
+    is_cache_control_rejection,
+    messages_have_cache_control,
+    resolve_prompt_cache_control,
+    strip_cache_control,
+)
 from the_harness.runtime.reasoning import ReasoningEffort, build_reasoning_request_kwargs
 from the_harness.runtime.retry import RetryPolicy
 from the_harness.runtime.streaming import StreamAccumulator
@@ -169,6 +175,7 @@ class AgentLoop:
         self._max_tool_concurrency = max_tool_concurrency
         self._checkpoint_store = checkpoint_store
         self._include_usage = True
+        self._prompt_cache_enabled = True
         self._enable_session_hooks = enable_session_hooks
         self._steering_callback = steering_callback
         self._clock = clock
@@ -523,9 +530,12 @@ class AgentLoop:
         active_prepared = (
             prepared if prepared is not None else self._prepare_request(session, tools_catalog)
         )
+        messages = active_prepared.messages
+        if not self._prompt_cache_enabled and messages_have_cache_control(messages):
+            messages = strip_cache_control(messages)
         kwargs: dict[str, Any] = {
             "model": self._config.model,
-            "messages": active_prepared.messages,
+            "messages": messages,
             "stream": True,
         }
         if tools_catalog:
@@ -539,17 +549,33 @@ class AgentLoop:
                 self._resolve_model_spec(),
             )
         )
-        try:
-            return await self._client.chat.completions.create(**kwargs)
-        except APIError as exc:
-            if self._include_usage and _is_stream_options_rejection(exc):
-                logger.debug(
-                    "Provider rejected stream_options.include_usage; retrying without stream_options"
-                )
-                self._include_usage = False
-                kwargs.pop("stream_options", None)
+        return await self._create_stream_with_fallbacks(kwargs)
+
+    async def _create_stream_with_fallbacks(self, kwargs: dict[str, Any]) -> AsyncIterator[Any]:
+        for _ in range(3):
+            try:
                 return await self._client.chat.completions.create(**kwargs)
-            raise
+            except APIError as exc:
+                if self._include_usage and _is_stream_options_rejection(exc):
+                    logger.debug(
+                        "Provider rejected stream_options.include_usage; retrying without stream_options"
+                    )
+                    self._include_usage = False
+                    kwargs.pop("stream_options", None)
+                    continue
+                if (
+                    self._prompt_cache_enabled
+                    and messages_have_cache_control(kwargs["messages"])
+                    and is_cache_control_rejection(exc)
+                ):
+                    logger.debug(
+                        "Provider rejected prompt cache_control hints; retrying without cache_control"
+                    )
+                    self._prompt_cache_enabled = False
+                    kwargs["messages"] = strip_cache_control(kwargs["messages"])
+                    continue
+                raise
+        raise AssertionError("Unreachable compatibility retry loop exit")
 
     def _prepare_request(
         self,
@@ -563,12 +589,16 @@ class AgentLoop:
             self._resolve_model_spec(),
             safety_reserve_override=self._context_safety_reserve,
         )
+        cache_control = (
+            resolve_prompt_cache_control(self._config) if self._prompt_cache_enabled else None
+        )
         return prepare_request_messages(
             session,
             tools=tools_catalog,
             budget=budget,
             max_image_bytes=self._config.max_image_bytes,
             strip_images=strip_images,
+            cache_control=cache_control,
         )
 
     def _resolve_turn_usage(

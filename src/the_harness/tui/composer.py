@@ -160,6 +160,16 @@ class PromptComposer(Vertical):
         """Return whether one or more prompts are waiting in the queue."""
         return bool(self._queue)
 
+    @property
+    def is_history_navigating(self) -> bool:
+        """Return whether the composer is currently browsing recalled prompt history."""
+        return self._history.is_navigating
+
+    @property
+    def current_history_entry(self) -> str | None:
+        """Return the recalled history entry currently active, if any."""
+        return self._history.current_entry
+
     def enqueue_prompt(self, text: str, images: Sequence[ImagePayload] = ()) -> QueuedPrompt:
         """Queue a follow-up or steering prompt and refresh the queue bar."""
         item = self._queue.enqueue(text, images=images)
@@ -283,6 +293,10 @@ class PromptComposer(Vertical):
         """Return the next history entry or restore the stashed draft."""
         return self._history.next()
 
+    def reset_history_navigation(self) -> None:
+        """Exit history browsing mode and clear any stashed draft."""
+        self._history.reset_navigation()
+
     def suppress_autocomplete_once(self) -> None:
         """Skip opening the autocomplete popup on the next programmatic text change."""
         self._suppress_autocomplete_once = True
@@ -364,8 +378,10 @@ class PromptComposer(Vertical):
         self._set_indicator("", visible=False)
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
-        """Refresh slash-command or file-mention autocomplete when prompt text changes."""
+        """Refresh autocomplete and exit history browsing when prompt text is edited."""
         if event.text_area.id == "prompt-input":
+            if self._history.is_navigating and event.text_area.text != self._history.current_entry:
+                self._history.reset_navigation()
             self._refresh_autocomplete()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:

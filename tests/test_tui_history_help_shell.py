@@ -89,18 +89,30 @@ class TestComposerHistoryPilot:
                 prompt_input = app.query_one("#prompt-input", PromptInput)
                 prompt_input.insert("draft text")
                 await pilot.press("up")
+                assert prompt_input.text == "draft text"
+                assert prompt_input.cursor_location == (0, len("draft text"))
+                await pilot.press("down")
+                assert prompt_input.text == "draft text"
+                assert prompt_input.cursor_location == (0, len("draft text"))
+
+                prompt_input.clear()
+                await pilot.pause()
+                await pilot.press("up")
                 assert prompt_input.text == "second prompt"
                 await pilot.press("up")
                 assert prompt_input.text == "first prompt"
+                await pilot.press("up")
+                assert prompt_input.text == "first prompt"
+                assert prompt_input.cursor_location == (0, len("first prompt"))
                 await pilot.press("down")
                 assert prompt_input.text == "second prompt"
                 await pilot.press("down")
-                assert prompt_input.text == "draft text"
+                assert prompt_input.text == ""
 
         asyncio.run(_session1())
         asyncio.run(_session2())
 
-    def test_multiline_cursor_movement_precedes_history_and_autocomplete_wins(
+    def test_multiline_cursor_movement_does_not_cycle_history_and_autocomplete_wins(
         self, tmp_path: Path
     ) -> None:
         history_file = tmp_path / "history.jsonl"
@@ -115,13 +127,26 @@ class TestComposerHistoryPilot:
                 prompt_input.move_cursor((1, 2))
                 await pilot.press("up")
                 assert prompt_input.text == "line1\nline2\nline3"
-                assert prompt_input.cursor_location[0] == 0
+                assert prompt_input.cursor_location == (0, 2)
+
+                await pilot.press("up")
+                assert prompt_input.text == "line1\nline2\nline3"
+                assert prompt_input.cursor_location == (0, 2)
 
                 await pilot.press("down")
                 assert prompt_input.text == "line1\nline2\nline3"
-                assert prompt_input.cursor_location[0] == 1
+                assert prompt_input.cursor_location == (1, 2)
 
-                await pilot.press("up")
+                await pilot.press("down")
+                assert prompt_input.text == "line1\nline2\nline3"
+                assert prompt_input.cursor_location == (2, 2)
+
+                await pilot.press("down")
+                assert prompt_input.text == "line1\nline2\nline3"
+                assert prompt_input.cursor_location == (2, 2)
+
+                prompt_input.clear()
+                await pilot.pause()
                 await pilot.press("up")
                 assert prompt_input.text == "old entry"
 
@@ -132,6 +157,40 @@ class TestComposerHistoryPilot:
                 assert popup.is_visible
                 await pilot.press("down")
                 assert prompt_input.text == "/"
+
+        asyncio.run(_run())
+
+    def test_editing_recalled_history_exits_history_navigation(self, tmp_path: Path) -> None:
+        history_file = tmp_path / "history.jsonl"
+        history = ComposerHistory(history_file)
+        history.append("older entry")
+        history.append("newer entry")
+
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]), history_path=history_file)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                composer = app.query_one("#composer", PromptComposer)
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+
+                await pilot.press("up")
+                assert prompt_input.text == "newer entry"
+                assert composer.is_history_navigating is True
+
+                prompt_input.insert(" edited")
+                await pilot.pause()
+                assert prompt_input.text == "newer entry edited"
+                assert composer.is_history_navigating is False
+
+                await pilot.press("up")
+                assert prompt_input.text == "newer entry edited"
+                await pilot.press("down")
+                assert prompt_input.text == "newer entry edited"
+
+                prompt_input.clear()
+                await pilot.pause()
+                await pilot.press("up")
+                assert prompt_input.text == "newer entry"
 
         asyncio.run(_run())
 
@@ -146,7 +205,14 @@ class TestComposerHistoryPilot:
             async with app.run_test() as pilot:
                 await pilot.pause()
                 prompt_input = app.query_one("#prompt-input", PromptInput)
-                prompt_input.insert("draft")
+
+                await pilot.press("up")
+                assert prompt_input.text == "row1\nrow2\nrow3"
+                assert prompt_input.cursor_location[0] == 0
+
+                await pilot.press("down")
+                assert prompt_input.text == "row1\nrow2\nrow3"
+                assert prompt_input.cursor_location[0] == 1
 
                 await pilot.press("up")
                 assert prompt_input.text == "row1\nrow2\nrow3"
@@ -160,7 +226,42 @@ class TestComposerHistoryPilot:
                 assert prompt_input.cursor_location[0] == 2
 
                 await pilot.press("down")
-                assert prompt_input.text == "draft"
+                assert prompt_input.text == ""
+
+        asyncio.run(_run())
+
+    def test_soft_wrapped_user_text_moves_visually_and_stops_at_top(self, tmp_path: Path) -> None:
+        history_file = tmp_path / "history.jsonl"
+        ComposerHistory(history_file).append("old entry")
+
+        async def _run() -> None:
+            app = make_app(tmp_path, FakeStreamClient([]), history_path=history_file)
+            async with app.run_test(size=(30, 20)) as pilot:
+                await pilot.pause()
+                prompt_input = app.query_one("#prompt-input", PromptInput)
+                prompt_input.insert("word " * 12)
+                await pilot.pause()
+                assert (
+                    prompt_input.navigator.is_first_wrapped_line(prompt_input.cursor_location)
+                    is False
+                )
+
+                start_col = prompt_input.cursor_location[1]
+                await pilot.press("up")
+                assert prompt_input.text == "word " * 12
+                assert prompt_input.cursor_location[1] < start_col
+
+                for _ in range(5):
+                    await pilot.press("up")
+                assert prompt_input.text == "word " * 12
+                assert (
+                    prompt_input.navigator.is_first_wrapped_line(prompt_input.cursor_location)
+                    is True
+                )
+                top_loc = prompt_input.cursor_location
+                await pilot.press("up")
+                assert prompt_input.text == "word " * 12
+                assert prompt_input.cursor_location == top_loc
 
         asyncio.run(_run())
 

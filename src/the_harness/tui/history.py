@@ -40,6 +40,13 @@ class ComposerHistory:
         """Return whether the cursor is currently browsing a recalled history entry."""
         return self._index is not None
 
+    @property
+    def current_entry(self) -> str | None:
+        """Return the history entry currently being browsed, if any."""
+        if self._index is None:
+            return None
+        return self._entries[self._index]
+
     def append(self, text: str) -> None:
         """Record a non-empty entry, suppressing consecutive duplicates, and persist."""
         cleaned = text.strip()

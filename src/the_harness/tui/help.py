@@ -22,7 +22,7 @@ _LABEL_STYLE = "bold"
 _EXTRA_KEYBINDINGS: tuple[tuple[str, str], ...] = (
     ("Enter", "Submit prompt or accept autocomplete suggestion"),
     ("Ctrl+V", "Paste clipboard image (or text) into composer"),
-    ("Up / Down", "Navigate prompt history at first/last line"),
+    ("Up / Down", "Cycle history when empty; move cursor in text"),
     ("Alt+F / Alt+B", "Move cursor forward / backward by word"),
     ("PageUp / PageDown", "Scroll transcript when composer is not scrollable"),
 )

@@ -500,3 +500,30 @@ ContinuationPrompt {
 .continuation-option.selected { background: transparent; color: $primary; text-style: bold; }
 .continuation-hint { height: 1; margin: 1 0 0 0; color: $text-muted; }
 """
+
+REWIND_PICKER_CSS = """
+RewindPicker {
+    height: auto;
+    max-height: 18;
+    margin: 0 1 0 1;
+    padding: 0 1;
+    border: round $primary;
+    background: $surface;
+}
+.rewind-picker-header {
+    height: 1;
+    text-style: bold;
+    color: $text;
+}
+#rewind-picker-list {
+    height: auto;
+    max-height: 14;
+    overflow-y: auto;
+    border: none;
+    background: transparent;
+}
+.rewind-picker-hint {
+    height: 1;
+    color: $text-muted;
+}
+"""

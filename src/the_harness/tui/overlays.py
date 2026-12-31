@@ -10,17 +10,23 @@ from the_harness.tui.cost_dialog import CostDialog
 from the_harness.tui.help import HelpDialog
 from the_harness.tui.model_picker import ModelPicker
 from the_harness.tui.reasoning_picker import ReasoningPicker
+from the_harness.tui.rewind_picker import RewindPicker
 from the_harness.tui.session_picker import SessionPicker
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from pathlib import Path
 
     from rich.text import Text
     from textual.widget import Widget
 
     from the_harness.config import ConfiguredModel
-    from the_harness.runtime import ApprovalDecision, ApprovalRequest, ReasoningEffort
+    from the_harness.runtime import (
+        ApprovalDecision,
+        ApprovalRequest,
+        ReasoningEffort,
+        UserTurnEntry,
+    )
     from the_harness.session import SessionSummary
     from the_harness.tui.info_dialog import InfoDialog
     from the_harness.tui.widgets import TranscriptView
@@ -51,6 +57,7 @@ class OverlayController:
         self._active_model_picker: ModelPicker | None = None
         self._active_reasoning_picker: ReasoningPicker | None = None
         self._active_session_picker: SessionPicker | None = None
+        self._active_rewind_picker: RewindPicker | None = None
         self._active_info_dialog: InfoDialog | None = None
 
     @property
@@ -62,6 +69,7 @@ class OverlayController:
             or self._active_model_picker is not None
             or self._active_reasoning_picker is not None
             or self._active_session_picker is not None
+            or self._active_rewind_picker is not None
             or self._active_info_dialog is not None
         )
 
@@ -80,6 +88,7 @@ class OverlayController:
             self._active_model_picker,
             self._active_reasoning_picker,
             self._active_session_picker,
+            self._active_rewind_picker,
             self._active_info_dialog,
         ):
             if overlay is not None:
@@ -230,6 +239,32 @@ class OverlayController:
                 await picker.remove()
             self._on_overlay_change()
 
+    async def open_rewind_picker(
+        self,
+        turns: Sequence[UserTurnEntry],
+        *,
+        checkpoints_after_map: Mapping[int, int] | None = None,
+    ) -> None:
+        """Replace any open picker with a rewind turn picker mounted above the composer."""
+        await self._close_dismissible_overlays()
+        picker = RewindPicker(
+            turns,
+            checkpoints_after_map=checkpoints_after_map,
+            id="rewind-picker",
+        )
+        self._active_rewind_picker = picker
+        self._on_overlay_change()
+        await self._mount_before_composer(picker)
+
+    async def close_rewind_picker(self) -> None:
+        """Remove the active rewind picker if one is mounted."""
+        if self._active_rewind_picker is not None:
+            picker = self._active_rewind_picker
+            self._active_rewind_picker = None
+            if picker.is_mounted:
+                await picker.remove()
+            self._on_overlay_change()
+
     async def open_cost_dialog(self, report: str) -> None:
         """Replace any open overlay with a dismissible cost summary dialog."""
         await self._close_dismissible_overlays()
@@ -259,4 +294,5 @@ class OverlayController:
         await self.close_model_picker()
         await self.close_reasoning_picker()
         await self.close_session_picker()
+        await self.close_rewind_picker()
         await self.close_info_dialog()

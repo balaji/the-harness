@@ -133,6 +133,18 @@ from the_harness.runtime.telemetry import (
 )
 from the_harness.runtime.tool_batching import DEFAULT_MAX_TOOL_CONCURRENCY
 from the_harness.runtime.tool_execution import classify_execution_result
+from the_harness.runtime.turns import (
+    RewindOutcome,
+    UserTurnEntry,
+    count_user_turns,
+    fork_session,
+    format_turn_preview,
+    is_user_turn_message,
+    list_user_turns,
+    parse_turn_argument,
+    rewind_session,
+    slice_messages_through_turn,
+)
 
 __all__ = [
     "AUTO_COMPACT_THRESHOLD",
@@ -191,6 +203,7 @@ __all__ = [
     "ReasoningDelta",
     "ReasoningEffort",
     "RetryPolicy",
+    "RewindOutcome",
     "SessionStartSource",
     "SteeringCallback",
     "TelemetryError",
@@ -206,6 +219,7 @@ __all__ = [
     "TurnStart",
     "TurnUsage",
     "UndoResult",
+    "UserTurnEntry",
     "allowed_reasoning_efforts",
     "append_hook_annotations",
     "auto_compact_limit",
@@ -214,6 +228,7 @@ __all__ = [
     "build_subprocess_env",
     "clamp_reasoning_effort",
     "classify_execution_result",
+    "count_user_turns",
     "create_cli_backend",
     "display_model_key",
     "estimate_assistant_output_tokens",
@@ -221,7 +236,9 @@ __all__ = [
     "estimate_request_tokens",
     "estimate_session_tokens",
     "estimate_text_tokens",
+    "fork_session",
     "format_cost_report",
+    "format_turn_preview",
     "format_unsupported_vision_error",
     "format_untrusted_project_hooks_warning",
     "format_usage_summary",
@@ -232,9 +249,12 @@ __all__ = [
     "is_compaction_summary",
     "is_model_priced",
     "is_telemetry_enabled",
+    "is_user_turn_message",
+    "list_user_turns",
     "next_permission_mode",
     "next_reasoning_effort",
     "parse_reasoning_effort",
+    "parse_turn_argument",
     "plan_compaction",
     "preflight_cli_backend",
     "preflight_cli_backend_sync",
@@ -243,6 +263,8 @@ __all__ = [
     "resolve_context_budget",
     "resolve_model_billing_mode",
     "resolve_spec_for_key",
+    "rewind_session",
     "session_has_images",
     "session_has_pending_images",
+    "slice_messages_through_turn",
 ]

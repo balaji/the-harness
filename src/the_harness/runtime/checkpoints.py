@@ -53,6 +53,7 @@ class TurnCheckpoint:
     """Collection of pre-turn file states recorded during a single user turn."""
 
     entries: tuple[FileCheckpointEntry, ...]
+    user_turn: int | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,7 @@ class CheckpointStore:
         self._storage_finalizer: weakref.finalize[[Path], None] | None = None
         self._stack: list[TurnCheckpoint] = []
         self._active_turn: dict[Path, FileCheckpointEntry] | None = None
+        self._active_user_turn: int | None = None
         self._turn_depth = 0
         self._lock = threading.RLock()
 
@@ -100,11 +102,14 @@ class CheckpointStore:
             return self._active_turn is not None
 
     @contextmanager
-    def turn(self) -> Iterator[None]:
+    def turn(self, *, user_turn: int | None = None) -> Iterator[None]:
         """Open a per-turn checkpoint scope, committing changed entries on exit."""
         with self._lock:
             if self._turn_depth == 0:
                 self._active_turn = {}
+                self._active_user_turn = user_turn
+            elif self._active_user_turn is None and user_turn is not None:
+                self._active_user_turn = user_turn
             self._turn_depth += 1
         try:
             yield
@@ -125,6 +130,43 @@ class CheckpointStore:
             entry = self._snapshot_path(resolved)
             if entry is not None:
                 self._active_turn[resolved] = entry
+
+    def count_after_turn(self, user_turn: int) -> int:
+        """Return how many stacked checkpoints belong to turns strictly after ``user_turn``."""
+        with self._lock:
+            return sum(
+                1 for cp in self._stack if cp.user_turn is not None and cp.user_turn > user_turn
+            )
+
+    def rollback_after_turn(
+        self,
+        user_turn: int,
+        *,
+        file_snapshots: dict[Path, FileSnapshot] | None = None,
+        lsp_tool: LspNotifier | None = None,
+    ) -> UndoResult:
+        """Roll back all checkpoints strictly after ``user_turn`` in LIFO order."""
+        with self._lock:
+            restored: list[Path] = []
+            deleted: list[Path] = []
+            errors: list[str] = []
+            while self._stack:
+                top = self._stack[-1]
+                if top.user_turn is None or top.user_turn <= user_turn:
+                    break
+                result = self.undo(file_snapshots=file_snapshots, lsp_tool=lsp_tool)
+                if result is None:
+                    break
+                restored.extend(result.restored)
+                deleted.extend(result.deleted)
+                errors.extend(result.errors)
+                if result.errors:
+                    break
+            return UndoResult(
+                restored=tuple(restored),
+                deleted=tuple(deleted),
+                errors=tuple(errors),
+            )
 
     def undo(
         self,
@@ -153,7 +195,9 @@ class CheckpointStore:
                     errors.append(f"{entry.path}: {exc}")
                     failed_entries.append(entry)
             if failed_entries:
-                self._stack.append(TurnCheckpoint(entries=tuple(failed_entries)))
+                self._stack.append(
+                    TurnCheckpoint(entries=tuple(failed_entries), user_turn=checkpoint.user_turn)
+                )
             return UndoResult(
                 restored=tuple(restored),
                 deleted=tuple(deleted),
@@ -165,6 +209,7 @@ class CheckpointStore:
         with self._lock:
             self._stack.clear()
             self._active_turn = None
+            self._active_user_turn = None
             self._turn_depth = 0
             if self._storage_finalizer is not None:
                 self._storage_finalizer()
@@ -174,12 +219,14 @@ class CheckpointStore:
 
     def _commit_active_turn(self) -> None:
         active = self._active_turn
+        user_turn = self._active_user_turn
         self._active_turn = None
+        self._active_user_turn = None
         if not active:
             return
         changed = tuple(entry for entry in active.values() if _has_changed_since(entry))
         if changed:
-            self._stack.append(TurnCheckpoint(entries=changed))
+            self._stack.append(TurnCheckpoint(entries=changed, user_turn=user_turn))
             logger.debug("Recorded checkpoint with %d file(s)", len(changed))
 
     def _snapshot_path(self, resolved: Path) -> FileCheckpointEntry | None:

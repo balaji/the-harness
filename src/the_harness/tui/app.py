@@ -19,6 +19,8 @@ from the_harness.runtime import (
     TurnComplete,
     TurnError,
     allowed_reasoning_efforts,
+    count_user_turns,
+    estimate_session_tokens,
     format_unsupported_vision_error,
     next_permission_mode,
 )
@@ -36,6 +38,15 @@ from the_harness.tui.continuation import CONTINUATION_PROMPT_TEXT
 from the_harness.tui.event_controller import TranscriptEventController
 from the_harness.tui.exit_guard import ExitConfirmGuard
 from the_harness.tui.export import run_export_command
+from the_harness.tui.fork_rewind import (
+    NO_TURNS_TO_REWIND_NOTICE,
+    build_rewind_picker_data,
+    format_fork_notice,
+    format_rewind_notice,
+    parse_rewind_args,
+    run_fork_command,
+    run_rewind_to_turn,
+)
 from the_harness.tui.help import render_help_content
 from the_harness.tui.hydration import hydrate_transcript, status_updates_for_session
 from the_harness.tui.notices import mount_notice
@@ -76,6 +87,7 @@ if TYPE_CHECKING:
     from the_harness.tui.model_picker import ModelPicker
     from the_harness.tui.queue import QueuedPrompt
     from the_harness.tui.reasoning_picker import ReasoningPicker
+    from the_harness.tui.rewind_picker import RewindPicker
     from the_harness.tui.session_picker import SessionPicker
     from the_harness.tui.theme import TerminalThemeMode
 
@@ -386,10 +398,14 @@ class HarnessTuiApp(App[None]):
             self._run_diff()
         elif command == "export":
             self._run_export(args)
+        elif command == "fork":
+            self._run_fork(args)
         elif command == "help":
             await self._run_help()
         elif command == "resume":
             self._run_resume()
+        elif command == "rewind":
+            self._run_rewind(args)
         elif command == "undo":
             self._run_undo()
         else:
@@ -487,6 +503,18 @@ class HarnessTuiApp(App[None]):
         """Dismiss the session picker and return focus to the composer."""
         event.stop()
         await self._overlays.close_session_picker()
+        self.query_one("#composer", PromptComposer).focus_input()
+
+    async def on_rewind_picker_selected(self, event: RewindPicker.Selected) -> None:
+        """Rewind the active session to the selected turn and re-hydrate UI state."""
+        event.stop()
+        await self._overlays.close_rewind_picker()
+        await self._apply_rewind(event.turn, rollback_files=event.rollback_files)
+
+    async def on_rewind_picker_cancelled(self, event: RewindPicker.Cancelled) -> None:
+        """Dismiss the rewind picker and return focus to the composer."""
+        event.stop()
+        await self._overlays.close_rewind_picker()
         self.query_one("#composer", PromptComposer).focus_input()
 
     async def on_info_dialog_dismissed(self, event: InfoDialog.Dismissed) -> None:
@@ -751,6 +779,91 @@ class HarnessTuiApp(App[None]):
         )
 
     @work(exclusive=True, group="turn")
+    async def _run_fork(self, args: str) -> None:
+        transcript = self.query_one("#transcript", TranscriptView)
+        composer = self.query_one("#composer", PromptComposer)
+        original_id = self._session.id if self._session is not None else ""
+        result = await run_fork_command(
+            self._harness,
+            self._session,
+            args,
+            transcript=transcript,
+            composer=composer,
+            is_mounted=lambda: self.is_running,
+        )
+        if result is None or not self.is_running:
+            return
+        forked, up_to_turn = result
+        await self._event_controller.finalize_assistant()
+        self._event_controller.reset()
+        self._harness.reset_turn_state()
+        self._pending_queued_dispatch = None
+        composer.clear_queue()
+        self._session = forked
+        await self._hydrate_current_session()
+        self._sync_model_status()
+        await mount_notice(
+            transcript,
+            format_fork_notice(original_id, forked.id, up_to_turn=up_to_turn),
+            "notice-info",
+        )
+        composer.focus_input()
+
+    @work(exclusive=True, group="turn")
+    async def _run_rewind(self, args: str) -> None:
+        transcript = self.query_one("#transcript", TranscriptView)
+        composer = self.query_one("#composer", PromptComposer)
+        try:
+            target_turn, rollback_files = parse_rewind_args(args)
+        except ValueError as exc:
+            await mount_notice(transcript, f"[error] {exc}", "notice-error")
+            composer.focus_input()
+            return
+        if target_turn is not None:
+            await self._apply_rewind(target_turn, rollback_files=rollback_files)
+            return
+        turns, checkpoints_map = build_rewind_picker_data(self._harness, self._session)
+        if not turns:
+            await mount_notice(transcript, NO_TURNS_TO_REWIND_NOTICE, "notice-info")
+            composer.focus_input()
+            return
+        await self._overlays.open_rewind_picker(turns, checkpoints_after_map=checkpoints_map)
+
+    async def _apply_rewind(self, target_turn: int, *, rollback_files: bool) -> None:
+        transcript = self.query_one("#transcript", TranscriptView)
+        composer = self.query_one("#composer", PromptComposer)
+        if self._session is None:
+            await mount_notice(transcript, NO_TURNS_TO_REWIND_NOTICE, "notice-info")
+            composer.focus_input()
+            return
+        result = await run_rewind_to_turn(
+            self._harness,
+            self._session,
+            target_turn,
+            rollback_files=rollback_files,
+            transcript=transcript,
+            composer=composer,
+            forget_created_files=self._event_controller.forget_created_files,
+            refresh_git_branch=self._refresh_git_branch,
+            is_mounted=lambda: self.is_running,
+        )
+        if result is None or not self.is_running:
+            return
+        outcome, undo_result = result
+        await self._event_controller.finalize_assistant()
+        self._event_controller.reset()
+        self._pending_queued_dispatch = None
+        composer.clear_queue()
+        await self._hydrate_current_session()
+        self.query_one("#status-bar", StatusBar).update_fields(
+            context_tokens=estimate_session_tokens(self._session)
+        )
+        self._sync_model_status()
+        notice, css_class = format_rewind_notice(outcome, undo_result, self._harness.workspace_root)
+        await mount_notice(transcript, notice, css_class)
+        composer.focus_input()
+
+    @work(exclusive=True, group="turn")
     async def _run_resume(self) -> None:
         summaries = await list_saved_sessions(
             self._harness,
@@ -839,7 +952,7 @@ class HarnessTuiApp(App[None]):
                 if from_queue:
                     self._restore_rejected_draft_if_empty(composer, prompt, images)
                 return
-            with self._harness.turn_checkpoint():
+            with self._harness.turn_checkpoint(user_turn=count_user_turns(session.messages)):
                 auto_dispatch = await self._stream_with_continuation(transcript)
         except asyncio.CancelledError:
             if self.is_running:

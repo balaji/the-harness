@@ -88,10 +88,12 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
 | `/exit` | Exit `the-harness`. |
 | `/export` | Export the active transcript as redacted Markdown or JSON (`/export [md\|json] [path]`, defaulting to `md` and `<session-id>.<ext>` in `workspace_root`). Writes atomically with mode `0600` and rejects unsafe overwrites, symlinks, directories, sensitive paths, `.git/`, and internal session storage paths. |
+| `/fork` | Clone the active session (or up through a specified 1-based user turn: `/fork [turn]`) into a new independent persisted session ID without mutating the original, and switch the active TUI session to the fork. |
 | `/help` | Open a scrollable, dismissible overlay dialog displaying built-in slash commands, loaded skills, `!command` usage, and active keybindings (`↑`/`↓`, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `Esc`/`Enter`/`q`) without starting an LLM turn. |
 | `/model` | Open the interactive filterable model picker (`/model`, `/model <query>` — `↑`/`↓`, `PgUp`/`PgDn`, live filter, `Enter` select, `Esc` cancel), or switch directly with `/model <id>`, `/model <provider>:<id>` (including unlisted models), or `/model <#>`. |
 | `/effort` | Open the interactive effort picker (`/effort` — `↑`/`↓`, `Enter` select, `Esc` cancel), or set explicitly with `/effort off\|minimal\|low\|medium\|high\|xhigh\|max`. |
 | `/resume` | Open the interactive session picker to load a saved session for the current workspace, re-hydrating the transcript and status bar. |
+| `/rewind` | Open an interactive prior-turn picker (`/rewind`) or jump directly (`/rewind <turn> [--rollback]`) to keep conversation history through an earlier user turn, optionally rolling back matching in-session file checkpoints (`r`/`Space` toggle in picker), and re-hydrate the transcript and status bar. |
 | `/undo` | Roll back file edits and deletions created by `Write`/`Edit` in the last checkpointed turn (LIFO, without touching git state). |
 
 ## Built-in Tools

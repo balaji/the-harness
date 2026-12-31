@@ -22,6 +22,7 @@ from the_harness.runtime import (
     HookRunResult,
     PermissionPolicy,
     ReasoningEffort,
+    RewindOutcome,
     SessionStartSource,
     UndoResult,
     allowed_reasoning_efforts,
@@ -29,6 +30,8 @@ from the_harness.runtime import (
     next_reasoning_effort,
     preflight_cli_backend_sync,
 )
+from the_harness.runtime import fork_session as _fork_session
+from the_harness.runtime import rewind_session as _rewind_session
 from the_harness.session import Message, Session, SessionStore
 from the_harness.skills.loader import identified_claude_skills
 from the_harness.tools import (
@@ -231,9 +234,13 @@ class Harness:
         self._known_models.add((config.provider, config.model))
         return frozenset(self._known_models)
 
-    def turn_checkpoint(self) -> AbstractContextManager[None]:
+    def turn_checkpoint(self, *, user_turn: int | None = None) -> AbstractContextManager[None]:
         """Return a context manager grouping mutations within a single user turn."""
-        return self._checkpoint_store.turn()
+        return self._checkpoint_store.turn(user_turn=user_turn)
+
+    def checkpoints_after_turn(self, user_turn: int) -> int:
+        """Return how many recorded checkpoints belong to turns strictly after ``user_turn``."""
+        return self._checkpoint_store.count_after_turn(user_turn)
 
     def undo_last_turn(self) -> UndoResult | None:
         """Roll back the most recent checkpointed turn and sync snapshots/LSP state."""
@@ -241,6 +248,33 @@ class Harness:
             file_snapshots=self._file_snapshots,
             lsp_tool=self._resources.lsp_tool_if_initialized,
         )
+
+    def rollback_to_turn(self, user_turn: int) -> UndoResult:
+        """Roll back all checkpoints strictly after ``user_turn`` and sync snapshots/LSP state."""
+        return self._checkpoint_store.rollback_after_turn(
+            user_turn,
+            file_snapshots=self._file_snapshots,
+            lsp_tool=self._resources.lsp_tool_if_initialized,
+        )
+
+    def fork_session(self, session: Session, *, up_to_turn: int | None = None) -> Session:
+        """Clone ``session`` into a new persisted session without mutating the original."""
+        forked = _fork_session(session, up_to_turn=up_to_turn)
+        self._session_store.save_session(forked)
+        return forked
+
+    def rewind_session(
+        self,
+        session: Session,
+        *,
+        to_turn: int,
+        rollback_files: bool = False,
+    ) -> tuple[RewindOutcome, UndoResult | None]:
+        """Rewind ``session`` through ``to_turn``, persist it, and optionally roll back files."""
+        outcome = _rewind_session(session, to_turn=to_turn)
+        self._session_store.save_session(session)
+        undo_result = self.rollback_to_turn(to_turn) if rollback_files else None
+        return outcome, undo_result
 
     def reset_turn_state(self) -> None:
         """Clear file checkpoints, read snapshots, and idle CLI backend subprocesses."""

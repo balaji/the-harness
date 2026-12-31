@@ -41,10 +41,18 @@ BUILTIN_SLASH_COMMANDS: tuple[SlashCommand, ...] = (
         name="export",
         description="Export redacted transcript to Markdown or JSON ([md|json] [path])",
     ),
+    SlashCommand(
+        name="fork",
+        description="Fork the session into a new ID (optionally through a turn number)",
+    ),
     SlashCommand(name="help", description="Show slash commands, skills, and keybindings"),
     SlashCommand(name="model", description="List, filter, or switch the active model"),
     SlashCommand(name="effort", description="Choose or set effort level"),
     SlashCommand(name="resume", description="Resume a saved session for this workspace"),
+    SlashCommand(
+        name="rewind",
+        description="Rewind conversation to an earlier user turn (optional file rollback)",
+    ),
     SlashCommand(name="undo", description="Undo file edits and creations from the last turn"),
 )
 

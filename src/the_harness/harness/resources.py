@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from the_harness.config import Config, ConfigError
@@ -12,6 +13,7 @@ from the_harness.mcp import build_server_specs as build_mcp_server_specs
 from the_harness.runtime import HookRunner, PermissionPolicy
 from the_harness.tools import (
     BackgroundTaskManager,
+    SandboxSpec,
     ToolRegistry,
     WebSearchProvider,
     build_mcp_tools,
@@ -20,12 +22,22 @@ from the_harness.tools import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from the_harness.lsp import LSPManager
     from the_harness.tools.lsp import LSPTool
 
 logger = logging.getLogger(__name__)
+
+
+def sandbox_spec_from_config(config: Config) -> SandboxSpec:
+    """Convert ``config.sandbox`` into a runtime ``SandboxSpec`` for ``ToolContext``."""
+    sandbox = config.sandbox
+    return SandboxSpec(
+        enabled=sandbox.enabled,
+        allow_network=sandbox.allow_network,
+        writable_paths=tuple(Path(p).expanduser() for p in sandbox.writable_paths),
+        on_missing_binary=sandbox.on_missing_binary,
+    )
 
 
 def collect_known_secrets(config: object, client: object) -> tuple[str, ...]:

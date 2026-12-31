@@ -68,6 +68,7 @@ class ApprovalRequired:
     mode: PermissionMode
     is_sensitive: bool = False
     is_external: bool = False
+    is_sandbox_escalation: bool = False
     allow_session_allowed: bool = True
     session_scope: str | None = None
     target_paths: tuple[str, ...] = ()

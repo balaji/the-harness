@@ -16,6 +16,7 @@ from the_harness.harness import (
     _prompt_skill_registry,
     build_async_client,
 )
+from the_harness.harness.resources import sandbox_spec_from_config
 from the_harness.harness.subagents import DEFAULT_MAX_SUBAGENT_DEPTH, resolve_subagent_target
 from the_harness.mcp import MCPManager
 from the_harness.mcp import build_server_specs as build_mcp_server_specs
@@ -298,6 +299,7 @@ async def _run_eval_async(
                 max_image_bytes=config.max_image_bytes,
                 user_config_dir=user_config_dir,
                 include_user_global=include_user_global,
+                sandbox=sandbox_spec_from_config(config),
             )
             loop = AgentLoop(
                 config=config,
@@ -486,6 +488,7 @@ def _make_subagent_runner(
             allowed_read_paths=shared_read_paths,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            sandbox=sandbox_spec_from_config(sub_config),
         )
         sub_effort = clamp_reasoning_effort(reasoning_effort, sub_config.active_model_spec())
         sub_loop = AgentLoop(

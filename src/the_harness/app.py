@@ -381,6 +381,7 @@ def _cli_overrides(args: Any) -> dict[str, Any]:
         "provider": getattr(args, "provider", None),
         "model": getattr(args, "model", None),
         "base_url": getattr(args, "base_url", None),
+        "sandbox": getattr(args, "sandbox", None),
     }
 
 

@@ -49,6 +49,7 @@ from the_harness.config.models import (
     ModelSpec,
     PermissionRules,
     ProviderProfile,
+    SandboxConfig,
     TransportKind,
     WebSearchConfig,
     fallback_model_spec,
@@ -64,6 +65,10 @@ from the_harness.config.models_dev_catalog import (
     map_catalog_models_for_providers,
     parse_models_dev_provider_shard,
     resolve_catalog_provider,
+)
+from the_harness.config.sandbox_models import (
+    VALID_MISSING_BINARY_POLICIES,
+    SandboxMissingBinaryPolicy,
 )
 from the_harness.config.switching import (
     ConfiguredModel,
@@ -98,6 +103,7 @@ __all__ = [
     "PROJECT_CONFIG_RELATIVE_PATH",
     "USER_CONFIG_PATH",
     "VALID_MCP_TRANSPORTS",
+    "VALID_MISSING_BINARY_POLICIES",
     "VALID_TRANSPORTS",
     "Config",
     "ConfigError",
@@ -117,6 +123,8 @@ __all__ = [
     "ModelsDevCatalogSource",
     "PermissionRules",
     "ProviderProfile",
+    "SandboxConfig",
+    "SandboxMissingBinaryPolicy",
     "TransportKind",
     "WebSearchConfig",
     "build_models_dev_sources",

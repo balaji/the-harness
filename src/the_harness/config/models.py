@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from the_harness.config.hooks_models import HooksConfig
 from the_harness.config.mcp_models import MCPConfig
+from the_harness.config.sandbox_models import SandboxConfig
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -271,6 +272,7 @@ class Config:
     mcp: MCPConfig = field(default_factory=MCPConfig)
     web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
     hooks: HooksConfig = field(default_factory=HooksConfig)
+    sandbox: SandboxConfig = field(default_factory=SandboxConfig)
 
     @property
     def transport(self) -> TransportKind:

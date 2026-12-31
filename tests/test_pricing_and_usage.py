@@ -18,7 +18,7 @@ from the_harness.runtime import (
     format_cost_report,
     format_usage_summary,
 )
-from the_harness.runtime.pricing import estimate_cost
+from the_harness.runtime.pricing import cache_hit_ratio, estimate_cost, format_cache_hit_ratio
 from the_harness.session import Session, TokenUsage
 from the_harness.tools import ToolContext, ToolRegistry
 
@@ -156,18 +156,47 @@ class TestPricingMath:
             input_tokens=100, output_tokens=20, cached_tokens=10, estimated_cost=0.00025
         )
         assert (
-            format_usage_summary(priced) == "[usage] input=100 output=20 cached=10 cost=$0.000250"
+            format_usage_summary(priced)
+            == "[usage] input=100 output=20 cached=10 cache_hit=10.0% cost=$0.000250"
         )
 
         larger = TokenUsage(
             input_tokens=100, output_tokens=20, cached_tokens=0, estimated_cost=0.12345
         )
-        assert format_usage_summary(larger) == "[usage] input=100 output=20 cached=0 cost=$0.1235"
+        assert (
+            format_usage_summary(larger)
+            == "[usage] input=100 output=20 cached=0 cache_hit=0.0% cost=$0.1235"
+        )
 
         unpriced = TokenUsage(
             input_tokens=100, output_tokens=20, cached_tokens=0, estimated_cost=None
         )
-        assert format_usage_summary(unpriced) == "[usage] input=100 output=20 cached=0"
+        assert (
+            format_usage_summary(unpriced) == "[usage] input=100 output=20 cached=0 cache_hit=0.0%"
+        )
+
+        zero_input = TokenUsage(input_tokens=0, output_tokens=0, cached_tokens=0)
+        assert format_usage_summary(zero_input) == "[usage] input=0 output=0 cached=0"
+
+    def test_cache_hit_ratio_edge_cases(self) -> None:
+        assert cache_hit_ratio(TokenUsage(input_tokens=0, output_tokens=5, cached_tokens=0)) is None
+        assert (
+            format_cache_hit_ratio(TokenUsage(input_tokens=0, output_tokens=5, cached_tokens=0))
+            is None
+        )
+        assert cache_hit_ratio(
+            TokenUsage(input_tokens=200, output_tokens=10, cached_tokens=50)
+        ) == pytest.approx(0.25)
+        assert (
+            format_cache_hit_ratio(TokenUsage(input_tokens=200, output_tokens=10, cached_tokens=50))
+            == "25.0%"
+        )
+        assert (
+            cache_hit_ratio(TokenUsage(input_tokens=100, output_tokens=0, cached_tokens=500)) == 1.0
+        )
+        assert (
+            cache_hit_ratio(TokenUsage(input_tokens=100, output_tokens=0, cached_tokens=-10)) == 0.0
+        )
 
     def test_format_cost_report_zero_single_and_multimodel(self) -> None:
         priced_cfg = _config()
@@ -177,6 +206,7 @@ class TestPricingMath:
         empty_unpriced = format_cost_report(Session(), unpriced_cfg)
         assert "unpriced" in empty_unpriced
         assert "turns: 0" in empty_unpriced
+        assert "cache hit ratio: n/a" in empty_unpriced
 
         single_priced = Session()
         single_priced.record_usage(
@@ -190,6 +220,7 @@ class TestPricingMath:
         assert "input=1,000" in report_single
         assert "output=200" in report_single
         assert "cached=100" in report_single
+        assert "cache hit ratio: 10.0%" in report_single
         assert "$0.002000" in report_single
         assert "Per-model breakdown:" not in report_single
 
@@ -235,7 +266,8 @@ class TestPricingMath:
         report_mixed = format_cost_report(multi_mixed, mixed_cfg)
         assert "partial ($0.001000 + unpriced models)" in report_mixed
         assert (
-            "openai/unlisted (1 turn): input=200 output=100 cached=0 cost=unpriced" in report_mixed
+            "openai/unlisted (1 turn): input=200 output=100 cached=0 cache_hit=0.0% cost=unpriced"
+            in report_mixed
         )
 
 
@@ -306,7 +338,7 @@ class TestLoopAndCliUsageAccounting:
 
         captured = capsys.readouterr()
         assert result == "hello"
-        assert "[usage] input=100 output=20 cached=10 cost=$" in captured.err
+        assert "[usage] input=100 output=20 cached=10 cache_hit=10.0% cost=$" in captured.err
 
         with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             mock_client.return_value.chat.completions.create = AsyncMock(
@@ -320,5 +352,5 @@ class TestLoopAndCliUsageAccounting:
             )
 
         captured_unpriced = capsys.readouterr()
-        assert "[usage] input=100 output=20 cached=0" in captured_unpriced.err
+        assert "[usage] input=100 output=20 cached=0 cache_hit=0.0%" in captured_unpriced.err
         assert "cost=$" not in captured_unpriced.err

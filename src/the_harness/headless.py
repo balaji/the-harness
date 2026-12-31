@@ -19,6 +19,7 @@ from the_harness.runtime import (
     TurnComplete,
     TurnError,
     TurnStart,
+    cache_hit_ratio,
     format_usage_summary,
 )
 from the_harness.session.models import Session, TokenUsage
@@ -129,6 +130,7 @@ class HeadlessEventTracker:
                 "input_tokens": usage.input_tokens,
                 "output_tokens": usage.output_tokens,
                 "cached_tokens": usage.cached_tokens,
+                "cache_hit_ratio": cache_hit_ratio(usage),
             },
             "cost_usd": usage.estimated_cost,
             "stop_reason": stop_reason,

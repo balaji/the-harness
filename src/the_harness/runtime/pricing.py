@@ -62,13 +62,32 @@ def format_usd(amount: float) -> str:
     return f"${amount:.4f}"
 
 
+def cache_hit_ratio(usage: TokenUsage) -> float | None:
+    """Return ``cached_tokens / input_tokens`` clamped to ``[0.0, 1.0]``, or ``None`` if no input."""
+    if usage.input_tokens <= 0:
+        return None
+    cached = min(max(usage.cached_tokens, 0), usage.input_tokens)
+    return cached / usage.input_tokens
+
+
+def format_cache_hit_ratio(usage: TokenUsage) -> str | None:
+    """Format cache hit ratio as a percentage string, or ``None`` when ``input_tokens == 0``."""
+    ratio = cache_hit_ratio(usage)
+    if ratio is None:
+        return None
+    return f"{ratio * 100:.1f}%"
+
+
 def format_usage_summary(usage: TokenUsage) -> str:
-    """Format a concise stderr summary of token counts and optional USD cost."""
+    """Format a concise stderr summary of token counts, cache hit ratio, and optional USD cost."""
     summary = (
         f"[usage] input={usage.input_tokens} "
         f"output={usage.output_tokens} "
         f"cached={usage.cached_tokens}"
     )
+    ratio_text = format_cache_hit_ratio(usage)
+    if ratio_text is not None:
+        summary += f" cache_hit={ratio_text}"
     if usage.estimated_cost is not None:
         summary += f" cost={format_usd(usage.estimated_cost)}"
     return summary
@@ -88,6 +107,7 @@ def format_cost_report(session: Session | None, config: Config) -> str:
             if config.billing_label == "api-key"
             else "subscription (CLI-managed; USD cost N/A)"
         )
+        ratio_text = format_cache_hit_ratio(usage) or "n/a"
         return "\n".join(
             [
                 "Session usage summary:",
@@ -97,6 +117,7 @@ def format_cost_report(session: Session | None, config: Config) -> str:
                     f"  tokens: input={usage.input_tokens:,} "
                     f"output={usage.output_tokens:,} cached={usage.cached_tokens:,}"
                 ),
+                f"  cache hit ratio: {ratio_text}",
                 f"  billing: {billing}",
             ]
         )
@@ -135,6 +156,7 @@ def _format_summary_lines(
     lines = ["Session cost summary:"]
     if model_label is not None:
         lines.append(f"  model: {model_label}")
+    ratio_text = format_cache_hit_ratio(usage) or "n/a"
     lines.extend(
         [
             f"  turns: {turns}",
@@ -142,6 +164,7 @@ def _format_summary_lines(
                 f"  tokens: input={usage.input_tokens:,} "
                 f"output={usage.output_tokens:,} cached={usage.cached_tokens:,}"
             ),
+            f"  cache hit ratio: {ratio_text}",
             f"  estimated cost: {cost_text}",
         ]
     )
@@ -185,10 +208,12 @@ def _format_model_breakdown(
             if is_model_priced(spec) and entry.estimated_cost is not None
             else "unpriced"
         )
+        ratio_text = format_cache_hit_ratio(entry)
+        cache_segment = f" cache_hit={ratio_text}" if ratio_text is not None else ""
         lines.append(
             f"    - {display_model_key(key)} ({turn_label}): "
             f"input={entry.input_tokens:,} output={entry.output_tokens:,} "
-            f"cached={entry.cached_tokens:,} cost={cost_label}"
+            f"cached={entry.cached_tokens:,}{cache_segment} cost={cost_label}"
         )
     return "\n".join(lines)
 

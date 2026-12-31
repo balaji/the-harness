@@ -5,7 +5,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from the_harness.session import is_tool_image_message, to_openai_messages
+from the_harness.session import apply_cache_control, is_tool_image_message, to_openai_messages
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -144,13 +144,14 @@ def estimate_assistant_output_tokens(message: Message) -> int:
     return total
 
 
-def prepare_request_messages(
+def prepare_request_messages(  # noqa: PLR0913
     session: Session,
     *,
     tools: Sequence[Mapping[str, Any]] | None = None,
     budget: ContextBudget | None = None,
     max_image_bytes: int | None = None,
     strip_images: bool = False,
+    cache_control: Mapping[str, Any] | None = None,
 ) -> PreparedRequest:
     """Project session messages and prune stale tool outputs to fit ``budget``."""
     projected = to_openai_messages(
@@ -160,13 +161,23 @@ def prepare_request_messages(
     )
     original_tokens = estimate_request_tokens(projected, tools=tools)
     if budget is None:
-        return PreparedRequest(projected, original_tokens, original_tokens, budget=None)
+        final_messages = (
+            apply_cache_control(projected, cache_control)
+            if cache_control is not None
+            else projected
+        )
+        return PreparedRequest(final_messages, original_tokens, original_tokens, budget=None)
     if budget.effective_limit <= 0:
         raise ContextBudgetExceededError(
             estimated_tokens=original_tokens, budget=budget, pruned_count=0
         )
     if original_tokens <= budget.effective_limit:
-        return PreparedRequest(projected, original_tokens, original_tokens, budget=budget)
+        final_messages = (
+            apply_cache_control(projected, cache_control)
+            if cache_control is not None
+            else projected
+        )
+        return PreparedRequest(final_messages, original_tokens, original_tokens, budget=budget)
     current_tokens, pruned_ids = _prune_stale_tool_outputs(projected, original_tokens, budget)
     if current_tokens > budget.effective_limit:
         raise ContextBudgetExceededError(
@@ -179,7 +190,12 @@ def prepare_request_messages(
         current_tokens,
         budget.effective_limit,
     )
-    return PreparedRequest(projected, current_tokens, original_tokens, tuple(pruned_ids), budget)
+    final_messages = (
+        apply_cache_control(projected, cache_control) if cache_control is not None else projected
+    )
+    return PreparedRequest(
+        final_messages, current_tokens, original_tokens, tuple(pruned_ids), budget
+    )
 
 
 def _prune_stale_tool_outputs(

@@ -40,7 +40,12 @@ def test_headless_json_output_schema(
     assert payload["session_id"]
     assert payload["model"] == eval_config.model
     assert payload["turns"] >= 1
-    assert set(payload["usage"]) == {"input_tokens", "output_tokens", "cached_tokens"}
+    assert set(payload["usage"]) == {
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "cache_hit_ratio",
+    }
     assert payload["stop_reason"] == "end_turn"
     assert isinstance(payload["result"], str)
     assert "ok" in payload["result"].lower()

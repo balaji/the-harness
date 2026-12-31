@@ -9,6 +9,7 @@ from the_harness.session.models import (
 )
 from the_harness.session.projection import (
     TOOL_IMAGE_MESSAGE_PREFIX,
+    apply_cache_control,
     is_tool_image_message,
     session_from_raw_messages,
     to_openai_messages,
@@ -39,6 +40,7 @@ __all__ = [
     "TodoStatus",
     "TokenUsage",
     "ToolCallRecord",
+    "apply_cache_control",
     "canonical_workspace_root",
     "default_sessions_dir",
     "is_tool_image_message",

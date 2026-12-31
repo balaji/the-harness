@@ -105,7 +105,9 @@ from the_harness.runtime.permissions import (
     next_permission_mode,
 )
 from the_harness.runtime.pricing import (
+    cache_hit_ratio,
     display_model_key,
+    format_cache_hit_ratio,
     format_cost_report,
     format_usage_summary,
     format_usd,
@@ -246,6 +248,7 @@ __all__ = [
     "build_continuation_message",
     "build_reasoning_request_kwargs",
     "build_subprocess_env",
+    "cache_hit_ratio",
     "clamp_reasoning_effort",
     "classify_execution_result",
     "count_user_turns",
@@ -257,6 +260,7 @@ __all__ = [
     "estimate_session_tokens",
     "estimate_text_tokens",
     "fork_session",
+    "format_cache_hit_ratio",
     "format_cost_report",
     "format_turn_preview",
     "format_unsupported_vision_error",

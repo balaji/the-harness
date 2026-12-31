@@ -1,5 +1,7 @@
 from the_harness.runtime.auto_compaction import AutoCompactor, auto_compact_limit
 from the_harness.runtime.backends import (
+    AcpConfigOption,
+    AcpEffortState,
     AgentBackend,
     AgyAcpBackend,
     BackendError,
@@ -146,6 +148,8 @@ __all__ = [
     "TELEMETRY_LOGGER_NAME",
     "TELEMETRY_SCHEMA_VERSION",
     "UNSUPPORTED_VISION_CAUSE",
+    "AcpConfigOption",
+    "AcpEffortState",
     "AgentBackend",
     "AgentEvent",
     "AgentLoop",

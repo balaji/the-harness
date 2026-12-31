@@ -21,6 +21,7 @@ from the_harness.runtime import (
     PermissionMode,
     PermissionPolicy,
     ReasoningDelta,
+    ReasoningEffort,
     ToolCallResult,
     ToolCallStart,
     ToolOutputDelta,
@@ -395,3 +396,323 @@ class TestAgyAcpBackend:
 
         assert rc is not None
         assert not any("Unknown child process pid" in r.getMessage() for r in caplog.records)
+
+    def test_config_options_model_and_thought_level_sync(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = Config(
+            provider="agy",
+            model="claude-opus-5-5",
+            base_url="",
+            api_key_env=None,
+            requires_api_key=False,
+            request_timeout_seconds=30,
+            providers={
+                "agy": ProviderProfile(
+                    name="agy",
+                    transport="agy_acp",
+                    requires_api_key=False,
+                    command=(sys.executable, str(FAKE_AGY)),
+                )
+            },
+        )
+
+        async def _run() -> None:
+            backend = AgyAcpBackend(
+                cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+            )
+            session = Session(workspace_root=tmp_path)
+            try:
+                # Default turn discovers dynamic configOptions for claude-opus-5-5
+                events1 = [e async for e in backend.run(session, "CHECK_ENV")]
+                done1 = next(e for e in events1 if isinstance(e, TurnComplete))
+                data1 = json.loads(done1.content or "{}")
+                assert data1["model"] == "claude-opus-5-5"
+                assert data1["thought_level"] == "high"
+                assert data1["set_model_calls"] == []
+                assert data1["set_config_calls"] == [
+                    {"configId": "model", "value": "claude-opus-5-5"}
+                ]
+                assert backend.has_config_options is True
+                assert backend.effort_state is not None
+                assert backend.effort_state.available == ("low", "medium", "high")
+                assert backend.effort_state.current == "high"
+
+                # Unsupported effort (off/none, xhigh) is skipped without triggering -32602
+                backend.set_reasoning_effort(ReasoningEffort.off)
+                events2 = [e async for e in backend.run(session, "CHECK_ENV")]
+                done2 = next(e for e in events2 if isinstance(e, TurnComplete))
+                data2 = json.loads(done2.content or "{}")
+                assert data2["thought_level"] == "high"
+                assert len(data2["set_config_calls"]) == 1
+
+                backend.set_reasoning_effort(ReasoningEffort.xhigh)
+                events2b = [e async for e in backend.run(session, "CHECK_ENV")]
+                done2b = next(e for e in events2b if isinstance(e, TurnComplete))
+                data2b = json.loads(done2b.content or "{}")
+                assert data2b["thought_level"] == "high"
+                assert len(data2b["set_config_calls"]) == 1
+
+                # Supported effort syncs live before the next prompt
+                backend.set_reasoning_effort(ReasoningEffort.medium)
+                events3 = [e async for e in backend.run(session, "CHECK_ENV")]
+                done3 = next(e for e in events3 if isinstance(e, TurnComplete))
+                data3 = json.loads(done3.content or "{}")
+                assert data3["thought_level"] == "medium"
+                assert data3["set_config_calls"][-1] == {
+                    "configId": "thought_level",
+                    "value": "medium",
+                }
+                assert backend.effort_state.current == "medium"
+            finally:
+                await backend.aclose()
+
+        asyncio.run(_run())
+
+    def test_pre_spawn_effort_override_and_orchestrator_omits_thought_level(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = Config(
+            provider="agy",
+            model="gemini-helium",
+            base_url="",
+            api_key_env=None,
+            requires_api_key=False,
+            request_timeout_seconds=30,
+            providers={
+                "agy": ProviderProfile(
+                    name="agy",
+                    transport="agy_acp",
+                    requires_api_key=False,
+                    command=(sys.executable, str(FAKE_AGY)),
+                )
+            },
+        )
+
+        async def _run() -> None:
+            backend = AgyAcpBackend(
+                cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+            )
+            backend.set_reasoning_effort(ReasoningEffort.xhigh)
+            session = Session(workspace_root=tmp_path)
+            try:
+                events = [e async for e in backend.run(session, "CHECK_ENV")]
+                done = next(e for e in events if isinstance(e, TurnComplete))
+                data = json.loads(done.content or "{}")
+                assert data["model"] == "gemini-helium"
+                assert data["thought_level"] == "xhigh"
+                assert backend.effort_state is not None
+                assert backend.effort_state.available == ("low", "medium", "high", "xhigh")
+            finally:
+                await backend.aclose()
+
+            orch_cfg = Config(
+                provider="agy",
+                model="gemini-pro-orchestrator",
+                base_url="",
+                api_key_env=None,
+                requires_api_key=False,
+                request_timeout_seconds=30,
+                providers=cfg.providers,
+            )
+            orch = AgyAcpBackend(
+                orch_cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+            )
+            try:
+                events = [e async for e in orch.run(Session(workspace_root=tmp_path), "CHECK_ENV")]
+                done = next(e for e in events if isinstance(e, TurnComplete))
+                data = json.loads(done.content or "{}")
+                assert data["model"] == "gemini-pro-orchestrator"
+                assert data["thought_level"] is None
+                assert orch.has_config_options is True
+                assert orch.effort_state is None
+            finally:
+                await orch.aclose()
+
+        asyncio.run(_run())
+
+    def test_set_model_fallback_when_config_options_absent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        monkeypatch.setenv("FAKE_AGY_CONFIG_OPTIONS", "none")
+        cfg = Config(
+            provider="agy",
+            model="gemini-helium",
+            base_url="",
+            api_key_env=None,
+            requires_api_key=False,
+            request_timeout_seconds=30,
+            providers={
+                "agy": ProviderProfile(
+                    name="agy",
+                    transport="agy_acp",
+                    requires_api_key=False,
+                    command=(sys.executable, str(FAKE_AGY)),
+                )
+            },
+        )
+
+        async def _run() -> None:
+            backend = AgyAcpBackend(
+                cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+            )
+            try:
+                events = [
+                    e async for e in backend.run(Session(workspace_root=tmp_path), "CHECK_ENV")
+                ]
+                done = next(e for e in events if isinstance(e, TurnComplete))
+                data = json.loads(done.content or "{}")
+                assert data["set_model_calls"] == ["gemini-helium"]
+                assert data["set_config_calls"] == []
+                assert backend.has_config_options is False
+                assert backend.effort_state is None
+            finally:
+                await backend.aclose()
+
+        asyncio.run(_run())
+
+    def test_live_usage_updates_context_window_and_config_option_update(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_config(tmp_path)
+
+        async def _run() -> None:
+            backend = AgyAcpBackend(
+                cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+            )
+            session = Session(workspace_root=tmp_path)
+            try:
+                events = [e async for e in backend.run(session, "LIVE_USAGE")]
+                usage_events = [e for e in events if isinstance(e, TurnUsage)]
+                assert len(usage_events) == 4
+                # Initial used=0 update publishes window size without resetting context_tokens
+                assert usage_events[0].context_tokens is None
+                assert usage_events[0].context_window == 1048576
+                # Mid-turn updates reflect live used occupancy
+                assert usage_events[1].context_tokens == 14095
+                assert usage_events[1].context_window == 1048576
+                assert usage_events[2].context_tokens == 14223
+                # Final TurnUsage records cumulative prompt usage once while preserving live used
+                assert usage_events[3].context_tokens == 14223
+                assert usage_events[3].context_window == 1048576
+                assert session.usage.input_tokens == 16426
+                assert session.usage.output_tokens == 127
+                # config_option_update refreshes effort_state mid-turn
+                assert backend.effort_state is not None
+                assert backend.effort_state.current == "low"
+            finally:
+                await backend.aclose()
+
+        asyncio.run(_run())
+
+    def test_sync_thought_level_edge_cases(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        class _FakeProc:
+            def __init__(self, responses: list[dict[str, object]]) -> None:
+                self._responses = responses
+                self.sent: list[dict[str, object]] = []
+
+            async def write_json(self, payload: dict[str, object]) -> None:
+                self.sent.append(payload)
+
+            async def read_json(self) -> dict[str, object]:
+                return self._responses.pop(0)
+
+        cfg = _make_config(tmp_path)
+        backend = AgyAcpBackend(
+            cfg,
+            workspace_root=tmp_path,
+            permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+        )
+        backend._update_config_options(
+            {
+                "configOptions": [
+                    {
+                        "id": "thought_level",
+                        "category": "thought_level",
+                        "currentValue": "high",
+                        "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}],
+                    }
+                ]
+            }
+        )
+
+        async def _run() -> None:
+            # Matching current clears pending flag without sending a request.
+            proc = _FakeProc([])
+            backend.set_reasoning_effort(ReasoningEffort.high)
+            await backend._sync_thought_level(proc, "sid-1")  # type: ignore[arg-type]
+            assert backend.has_pending_effort is False
+            assert proc.sent == []
+
+            # Unsupported effort logs warning and clears pending flag.
+            backend.set_reasoning_effort(ReasoningEffort.off)
+            with caplog.at_level(logging.WARNING, logger="the_harness.runtime.backends.agy_acp"):
+                await backend._sync_thought_level(proc, "sid-1")  # type: ignore[arg-type]
+            assert backend.has_pending_effort is False
+            assert any("unsupported ACP thought_level" in r.getMessage() for r in caplog.records)
+
+            # Response without configOptions still updates effort_state.current.
+            proc2 = _FakeProc([{"jsonrpc": "2.0", "id": 1, "result": {}}])
+            backend.set_reasoning_effort(ReasoningEffort.low)
+            await backend._sync_thought_level(proc2, "sid-1")  # type: ignore[arg-type]
+            assert backend.effort_state is not None
+            assert backend.effort_state.current == "low"
+            assert backend.has_pending_effort is False
+
+            # Sync error is logged at WARNING instead of silently dropped.
+            proc3 = _FakeProc(
+                [{"jsonrpc": "2.0", "id": 2, "error": {"code": -32602, "message": "bad value"}}]
+            )
+            backend.set_reasoning_effort(ReasoningEffort.medium)
+            caplog.clear()
+            with caplog.at_level(logging.WARNING, logger="the_harness.runtime.backends.agy_acp"):
+                await backend._sync_thought_level(proc3, "sid-1")  # type: ignore[arg-type]
+            assert any("Failed to set ACP thought_level" in r.getMessage() for r in caplog.records)
+
+        asyncio.run(_run())
+
+    def test_effort_status_normalizes_none_to_off(self, tmp_path: Path) -> None:
+        cfg = _make_config(tmp_path)
+        harness = Harness(config=cfg, workspace_root=tmp_path)
+        backend = AgyAcpBackend(
+            cfg,
+            workspace_root=tmp_path,
+            permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+        )
+        backend._update_config_options(
+            {
+                "configOptions": [
+                    {
+                        "id": "thought_level",
+                        "category": "thought_level",
+                        "currentValue": "none",
+                        "options": [{"value": "none"}, {"value": "low"}, {"value": "high"}],
+                    }
+                ]
+            }
+        )
+        harness._backends._backend = backend
+
+        label, allowed, supported = harness.effort_status()
+        assert supported is True
+        assert label == "off"
+        assert allowed == (ReasoningEffort.off, ReasoningEffort.low, ReasoningEffort.high)
+
+        cycled = harness.cycle_reasoning_effort()
+        assert cycled is ReasoningEffort.low

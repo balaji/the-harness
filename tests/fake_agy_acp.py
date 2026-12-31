@@ -164,10 +164,82 @@ def _handle_tool_turn(
     )
 
 
+_FAKE_MODELS: dict[str, tuple[str, tuple[tuple[str, str], ...], str | None]] = {
+    "gemini-helium": (
+        "Gemini Helium",
+        (("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra")),
+        "high",
+    ),
+    "claude-opus-5-5": (
+        "Claude Opus 5.5",
+        (("low", "Low"), ("medium", "Medium"), ("high", "High")),
+        "medium",
+    ),
+    "gemini-pro-orchestrator": ("Orchestrator", (), None),
+}
+
+
+def _build_config_options(
+    model_id: str,
+    thought_level: str | None,
+    mode_id: str,
+) -> list[dict[str, Any]]:
+    options: list[dict[str, Any]] = [
+        {
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": model_id,
+            "options": [
+                {"value": mid, "name": label}
+                for mid, (label, _levels, _def) in _FAKE_MODELS.items()
+            ],
+        }
+    ]
+    _label, levels, default_level = _FAKE_MODELS.get(model_id, _FAKE_MODELS["gemini-helium"])
+    if levels:
+        current_level = (
+            thought_level
+            if thought_level and any(val == thought_level for val, _ in levels)
+            else default_level
+        )
+        options.append(
+            {
+                "id": "thought_level",
+                "name": "Thinking Level",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": current_level,
+                "options": [{"value": val, "name": name} for val, name in levels],
+            }
+        )
+    options.append(
+        {
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": mode_id,
+            "options": [
+                {"value": "plan", "name": "Plan"},
+                {"value": "ask", "name": "Ask"},
+                {"value": "accept-edits", "name": "Accept edits"},
+                {"value": "auto", "name": "Auto"},
+            ],
+        }
+    )
+    return options
+
+
 def _run_acp() -> int:  # noqa: C901, PLR0912, PLR0915
     session_id = "agy-sess-456"
     current_mode = "ask"
-    current_model = "default"
+    current_model = "gemini-helium"
+    current_thought_level: str | None = "high"
+    use_config_options = os.environ.get("FAKE_AGY_CONFIG_OPTIONS", "default") != "none"
+    set_model_calls: list[str] = []
+    set_config_calls: list[dict[str, Any]] = []
     loaded_from: str | None = None
     while True:
         msg = _read_msg()
@@ -188,23 +260,22 @@ def _run_acp() -> int:  # noqa: C901, PLR0912, PLR0915
                 }
             )
         elif method == "session/new":
-            _emit(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "sessionId": session_id,
-                        "modes": {
-                            "availableModes": [
-                                {"id": "plan", "name": "Plan"},
-                                {"id": "ask", "name": "Ask"},
-                                {"id": "accept-edits", "name": "Accept edits"},
-                                {"id": "auto", "name": "Auto"},
-                            ]
-                        },
-                    },
-                }
-            )
+            result: dict[str, Any] = {
+                "sessionId": session_id,
+                "modes": {
+                    "availableModes": [
+                        {"id": "plan", "name": "Plan"},
+                        {"id": "ask", "name": "Ask"},
+                        {"id": "accept-edits", "name": "Accept edits"},
+                        {"id": "auto", "name": "Auto"},
+                    ]
+                },
+            }
+            if use_config_options:
+                result["configOptions"] = _build_config_options(
+                    current_model, current_thought_level, current_mode
+                )
+            _emit({"jsonrpc": "2.0", "id": req_id, "result": result})
         elif method == "session/load":
             session_id = str(params.get("sessionId") or session_id)
             loaded_from = session_id
@@ -215,22 +286,66 @@ def _run_acp() -> int:  # noqa: C901, PLR0912, PLR0915
                     "content": {"type": "text", "text": "historical replay"},
                 },
             )
-            _emit(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "sessionId": session_id,
-                        "modes": {"availableModes": [{"id": "ask", "name": "Ask"}]},
-                    },
-                }
-            )
+            result = {
+                "sessionId": session_id,
+                "modes": {"availableModes": [{"id": "ask", "name": "Ask"}]},
+            }
+            if use_config_options:
+                result["configOptions"] = _build_config_options(
+                    current_model, current_thought_level, current_mode
+                )
+            _emit({"jsonrpc": "2.0", "id": req_id, "result": result})
         elif method == "session/set_mode":
             current_mode = str(params.get("modeId") or current_mode)
             _emit({"jsonrpc": "2.0", "id": req_id, "result": {}})
         elif method == "session/set_model":
             current_model = str(params.get("modelId") or current_model)
+            set_model_calls.append(current_model)
             _emit({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        elif method == "session/set_config_option":
+            config_id = str(params.get("configId") or "")
+            value = str(params.get("value") or "")
+            set_config_calls.append({"configId": config_id, "value": value})
+            if config_id == "model":
+                current_model = value
+                _label, levels, default_level = _FAKE_MODELS.get(
+                    current_model, _FAKE_MODELS["gemini-helium"]
+                )
+                if not levels:
+                    current_thought_level = None
+                elif not any(val == current_thought_level for val, _ in levels):
+                    current_thought_level = default_level
+            elif config_id == "thought_level":
+                label, levels, _default = _FAKE_MODELS.get(
+                    current_model, _FAKE_MODELS["gemini-helium"]
+                )
+                allowed_vals = [val for val, _ in levels]
+                if value not in allowed_vals:
+                    _emit(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": -32602,
+                                "message": (
+                                    f'Thinking level "{value}" is not offered for model "{label}"'
+                                ),
+                            },
+                        }
+                    )
+                    continue
+                current_thought_level = value
+            _emit(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "configOptions": _build_config_options(
+                            current_model, current_thought_level, current_mode
+                        )
+                    },
+                }
+            )
         elif method == "session/prompt":
             prompt = _extract_prompt_text(params)
             if "CANCEL_HANG" in prompt:
@@ -287,6 +402,67 @@ def _run_acp() -> int:  # noqa: C901, PLR0912, PLR0915
                     suppress_result=suppress_result,
                 )
                 continue
+            if "LIVE_USAGE" in prompt:
+                _update(
+                    session_id,
+                    {"sessionUpdate": "usage_update", "used": 0, "size": 1048576},
+                )
+                _update(
+                    session_id,
+                    {
+                        "sessionUpdate": "usage_update",
+                        "used": 14095,
+                        "size": 1048576,
+                        "_meta": {
+                            "antigravity": {
+                                "turnUsage": {"inputTokens": 13977, "outputTokens": 118}
+                            }
+                        },
+                    },
+                )
+                _update(
+                    session_id,
+                    {
+                        "sessionUpdate": "config_option_update",
+                        "configOptions": _build_config_options(current_model, "low", current_mode),
+                    },
+                )
+                current_thought_level = "low"
+                _update(
+                    session_id,
+                    {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "live ok"},
+                    },
+                )
+                _update(
+                    session_id,
+                    {
+                        "sessionUpdate": "usage_update",
+                        "used": 14223,
+                        "size": 1048576,
+                        "_meta": {
+                            "antigravity": {
+                                "turnUsage": {"inputTokens": 16426, "outputTokens": 127}
+                            }
+                        },
+                    },
+                )
+                _emit(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "stopReason": "end_turn",
+                            "usage": {
+                                "inputTokens": 16426,
+                                "outputTokens": 127,
+                                "cachedReadTokens": 11765,
+                            },
+                        },
+                    }
+                )
+                continue
             if "CHECK_ENV" in prompt:
                 text = json.dumps(
                     {
@@ -295,6 +471,9 @@ def _run_acp() -> int:  # noqa: C901, PLR0912, PLR0915
                         "pid": os.getpid(),
                         "mode": current_mode,
                         "model": current_model,
+                        "thought_level": current_thought_level,
+                        "set_model_calls": set_model_calls,
+                        "set_config_calls": set_config_calls,
                         "loaded_from": loaded_from,
                     },
                     sort_keys=True,

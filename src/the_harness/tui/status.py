@@ -30,6 +30,8 @@ class StatusSnapshot:
     reasoning_effort: ReasoningEffort = ReasoningEffort.off
     is_cli_backend: bool = False
     billing_label: str | None = None
+    effort_label: str | None = None
+    effort_supported: bool = True
 
 
 def resolve_context_window(config: Config) -> int | None:
@@ -74,11 +76,21 @@ def _split_status_bar(snapshot: StatusSnapshot) -> tuple[str, str]:
         if snapshot.is_cli_backend
         else f"cost:{format_cost(snapshot.estimated_cost)}"
     )
+    effort_segment = _format_effort_segment(snapshot)
     prefix = (
         f"{snapshot.provider}/{snapshot.model} | {cwd} | git:{branch} | "
-        f"ctx:{context} | {billing} | reasoning:{snapshot.reasoning_effort.value} | "
+        f"ctx:{context} | {billing} | {effort_segment}"
     )
     return prefix, f"mode:{snapshot.permission_mode.value}"
+
+
+def _format_effort_segment(snapshot: StatusSnapshot) -> str:
+    if snapshot.is_cli_backend:
+        if not snapshot.effort_supported:
+            return ""
+        label = snapshot.effort_label or "default"
+        return f"effort:{label} | "
+    return f"effort:{snapshot.reasoning_effort.value} | "
 
 
 def format_status_bar(snapshot: StatusSnapshot) -> str:

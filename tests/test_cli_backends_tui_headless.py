@@ -16,6 +16,7 @@ from the_harness.runtime import CompactionError, PermissionMode, PermissionPolic
 from the_harness.session import Session, SessionStore
 from the_harness.tui import HarnessTuiApp
 from the_harness.tui.composer import PromptComposer
+from the_harness.tui.reasoning_picker import ReasoningPicker
 from the_harness.tui.session_picker import SessionPicker
 from the_harness.tui.status import StatusBar, StatusSnapshot, format_status_bar
 from the_harness.tui.widgets import TranscriptNotice, TranscriptView
@@ -118,7 +119,20 @@ class TestCliBackendsHeadlessAndTui:
         )
         rendered = format_status_bar(cli_snap)
         assert "plan:subscription" in rendered
+        assert "effort:default" in rendered
         assert "cost:" not in rendered
+        assert "reasoning:" not in rendered
+
+        hidden_snap = StatusSnapshot(
+            model="gemini-pro-orchestrator",
+            provider="agy",
+            workspace_root=tmp_path,
+            permission_mode=PermissionMode.ask,
+            is_cli_backend=True,
+            billing_label="subscription",
+            effort_supported=False,
+        )
+        assert "effort:" not in format_status_bar(hidden_snap)
 
     def test_tui_streaming_status_compact_and_switch_guard(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -140,6 +154,7 @@ class TestCliBackendsHeadlessAndTui:
                 status = app.query_one("#status-bar", StatusBar)
                 assert status.snapshot.is_cli_backend is True
                 assert "plan:subscription" in format_status_bar(status.snapshot)
+                assert "effort:default" in str(status.render())
 
                 # Compact raises clear delegated message
                 assert app.session is not None
@@ -162,6 +177,7 @@ class TestCliBackendsHeadlessAndTui:
                 assert not composer.is_busy
                 assert app.session is not None
                 assert app.session.backend_session_id == "agy-sess-456"
+                assert "effort:high" in str(status.render())
                 transcript = app.query_one("#transcript", TranscriptView)
                 assert len(transcript.children) >= 2
 
@@ -226,3 +242,167 @@ class TestCliBackendsHeadlessAndTui:
             )
         assert exc_info.value.code == EXIT_INVALID_ARGS
         assert "not configured in this workspace" in capsys.readouterr().err
+
+    def test_tui_cli_effort_discovery_and_cycling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_agy_config(tmp_path)
+        store = SessionStore(base_dir=tmp_path / "sessions")
+
+        async def _run() -> None:
+            harness = Harness(
+                config=cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+                session_store=store,
+            )
+            app = HarnessTuiApp(harness, include_user_global=False)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                status = app.query_one("#status-bar", StatusBar)
+                composer = app.query_one("#composer", PromptComposer)
+                assert "effort:default" in str(status.render())
+
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "tui hi", "images": ()})()
+                )
+                for _ in range(100):
+                    await pilot.pause(0.05)
+                    if (
+                        not composer.is_busy
+                        and app.session is not None
+                        and app.session.backend_session_id == "agy-sess-456"
+                    ):
+                        break
+                assert "effort:high" in str(status.render())
+
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "/effort off", "images": ()})()
+                )
+                await pilot.pause()
+                assert "effort:high" in str(status.render())
+                transcript = app.query_one("#transcript", TranscriptView)
+                notices = [str(w.render()) for w in transcript.query(TranscriptNotice)]
+                assert any("not supported by agy/default" in n for n in notices)
+
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "/effort medium", "images": ()})()
+                )
+                await pilot.pause()
+                assert "effort:medium" in str(status.render())
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                assert "effort:high" in str(status.render())
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                assert "effort:xhigh" in str(status.render())
+
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "LIVE_USAGE", "images": ()})()
+                )
+                for _ in range(100):
+                    await pilot.pause(0.05)
+                    if not composer.is_busy and "1,048,576" in str(status.render()):
+                        break
+                rendered = str(status.render())
+                assert "ctx:14,223/1,048,576 (1.4%)" in rendered
+                assert "effort:low" in rendered
+
+        asyncio.run(_run())
+
+    def test_tui_cli_effort_picker_probes_before_first_turn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_agy_config(tmp_path)
+        store = SessionStore(base_dir=tmp_path / "sessions")
+
+        async def _run() -> None:
+            harness = Harness(
+                config=cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+                session_store=store,
+            )
+            app = HarnessTuiApp(harness, include_user_global=False)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                status = app.query_one("#status-bar", StatusBar)
+                assert "effort:default" in str(status.render())
+
+                # Running /effort before turn 1 connects agy acp and loads exact model options
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "/effort", "images": ()})()
+                )
+                await pilot.pause()
+                assert "effort:high" in str(status.render())
+                picker = app.query_one(ReasoningPicker)
+                header = str(picker.query_one("#reasoning-picker-header").render())
+                assert "agy/default" in header
+                option_list = picker.query_one("#reasoning-picker-list")
+                assert [opt.id for opt in option_list.options] == [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                ]
+                labels = [str(opt.prompt) for opt in option_list.options]
+                assert any(
+                    "high" in lbl and "default" in lbl and "current" in lbl for lbl in labels
+                )
+                await pilot.press("escape")
+                await pilot.pause()
+
+                # Switching to medium keeps high labeled as (default) and marks medium (current)
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "/effort medium", "images": ()})()
+                )
+                await pilot.pause()
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "/effort", "images": ()})()
+                )
+                await pilot.pause()
+                option_list = app.query_one(ReasoningPicker).query_one("#reasoning-picker-list")
+                labels = [str(opt.prompt) for opt in option_list.options]
+                assert any("high" in lbl and "(default)" in lbl for lbl in labels)
+                assert any("medium" in lbl and "(current)" in lbl for lbl in labels)
+
+        asyncio.run(_run())
+
+    def test_tui_cli_effort_arg_before_first_turn_probes_first(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_agy_config(tmp_path)
+        store = SessionStore(base_dir=tmp_path / "sessions")
+
+        async def _run() -> None:
+            harness = Harness(
+                config=cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+                session_store=store,
+            )
+            app = HarnessTuiApp(harness, include_user_global=False)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                status = app.query_one("#status-bar", StatusBar)
+                # Pre-connect /effort xhigh probes live options and succeeds (xhigh is advertised)
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "/effort xhigh", "images": ()})()
+                )
+                await pilot.pause()
+                assert "effort:xhigh" in str(status.render())
+
+                # /effort off is rejected cleanly against the live advertised options
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "/effort off", "images": ()})()
+                )
+                await pilot.pause()
+                assert "effort:xhigh" in str(status.render())
+                transcript = app.query_one("#transcript", TranscriptView)
+                notices = [str(w.render()) for w in transcript.query(TranscriptNotice)]
+                assert any("not supported by agy/default" in n for n in notices)
+
+        asyncio.run(_run())

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from the_harness.session.models import Message, Session, TokenUsage
+from the_harness.utils.todos import TodoItem
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -57,6 +58,7 @@ class _ReplayState:
     active_messages: list[Message] = field(default_factory=list)
     raw_messages: list[Message] = field(default_factory=list)
     compaction_count: int = 0
+    todos: list[TodoItem] = field(default_factory=list)
     backend_transport: str | None = None
     backend_provider: str | None = None
     backend_session_id: str | None = None
@@ -67,6 +69,8 @@ class _ReplayState:
             self._apply_meta(record)
         elif record_type == "backend_meta":
             self._apply_backend_meta(record)
+        elif record_type == "todos":
+            self._apply_todos(record)
         elif record_type == "message":
             self._apply_message(record)
         elif record_type == "message_update":
@@ -89,7 +93,16 @@ class _ReplayState:
         raw_model_turns = record.get("model_turns") or {}
         self.model_usage = {k: TokenUsage.from_dict(v) for k, v in raw_model_usage.items()}
         self.model_turns = {k: int(v) for k, v in raw_model_turns.items()}
+        self.todos = [TodoItem.from_dict(item) for item in record.get("todos") or ()]
         self._set_backend_meta(record)
+
+    def _apply_todos(self, record: Mapping[str, Any]) -> None:
+        raw_todos = record.get("todos")
+        if not isinstance(raw_todos, list):
+            raise TypeError("Todos record 'todos' must be a list")
+        self.todos = [TodoItem.from_dict(item) for item in raw_todos]
+        if record.get("updated_at"):
+            self.updated_at = str(record["updated_at"])
 
     def _apply_backend_meta(self, record: Mapping[str, Any]) -> None:
         self._set_backend_meta(record)
@@ -164,6 +177,7 @@ class _ReplayState:
             turn_usage=self.turn_usage,
             model_usage=self.model_usage,
             model_turns=self.model_turns,
+            todos=self.todos,
             backend_transport=self.backend_transport,
             backend_provider=self.backend_provider,
             backend_session_id=self.backend_session_id,

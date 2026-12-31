@@ -137,6 +137,7 @@ def fork_session(session: Session, *, up_to_turn: int | None = None) -> Session:
         turn_usage=turn_usage,
         model_usage=model_usage,
         model_turns=model_turns,
+        todos=list(session.todos),
     )
 
 

@@ -16,6 +16,7 @@ from the_harness.session.delta import (
     compute_message_delta,
     make_backend_meta_record,
     make_compaction_record,
+    make_todos_record,
     state_from_replay,
 )
 from the_harness.session.index import (
@@ -180,6 +181,9 @@ class SessionStore:
         delta.records.extend(
             build_usage_records(session, persisted.turn_usage_count, persisted.usage)
         )
+        current_todos = tuple(session.todos)
+        if current_todos != persisted.todos:
+            delta.records.append(make_todos_record(current_todos, updated_at=session.updated_at))
         current_backend_meta = (
             session.backend_transport,
             session.backend_provider,
@@ -235,6 +239,7 @@ class SessionStore:
             usage=session.usage,
             mtime_ns=st.st_mtime_ns,
             size=st.st_size,
+            todos=tuple(session.todos),
             backend_meta=(
                 session.backend_transport,
                 session.backend_provider,

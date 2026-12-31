@@ -43,6 +43,7 @@ _TOOL_VERBS: dict[str, str] = {
     "WebFetch": "Fetching",
     "WebSearch": "Searching web",
     "Skill": "Running skill",
+    "Todo": "Updating tasks",
 }
 
 

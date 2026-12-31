@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from the_harness.runtime.permissions import PermissionMode
     from the_harness.session.models import TokenUsage
     from the_harness.tools.protocol import RiskTier, ToolOutputStream
+    from the_harness.utils.todos import TodoItem
 
 ToolCallStatus = Literal["success", "error", "timeout", "denied"]
 CompactionTriggerKind = Literal["manual", "auto"]
@@ -160,6 +161,14 @@ class UserInputRequired:
     question_count: int = 0
 
 
+@dataclass(frozen=True)
+class TodoUpdated:
+    """Emitted when the session's structured todo checklist is updated."""
+
+    turn: int
+    todos: tuple[TodoItem, ...]
+
+
 AgentEvent = (
     TurnStart
     | TextDelta
@@ -175,4 +184,5 @@ AgentEvent = (
     | CompactionStart
     | CompactionComplete
     | CompactionFailed
+    | TodoUpdated
 )

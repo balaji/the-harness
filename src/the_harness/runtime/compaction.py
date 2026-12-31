@@ -15,6 +15,7 @@ from the_harness.runtime.compaction_prompt import (
     build_compaction_request,
     build_summary_messages,
     can_compact,
+    merge_summary_with_todos,
     plan_compaction,
     tail_token_limit_for_budget,
 )
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
 
     from the_harness.config import Config
     from the_harness.session import Message, Session
+    from the_harness.utils.todos import TodoItem
 
     CompactionApplier = Callable[[Session, list[Message], str], None]
 
@@ -164,11 +166,17 @@ class Compactor:
         )
         if not plan.head:
             raise CompactionError(NOTHING_TO_COMPACT)
-        summary, usage = await self._summarize(plan.head, focus=focus, budget=budget)
+        summary, usage = await self._summarize(
+            plan.head, focus=focus, budget=budget, todos=session.todos
+        )
+        effective_summary = merge_summary_with_todos(summary, session.todos)
         snapshot = _SessionSnapshot.capture(session)
         session.record_usage(usage, model_key=f"{self._config.provider}:{self._config.model}")
-        summary_msgs = build_summary_messages(summary, turn_usage_count=len(session.turn_usage))
-        self._apply(session, [*plan.system, *summary_msgs, *plan.tail], summary, snapshot)
+        summary_msgs = build_summary_messages(
+            effective_summary,
+            turn_usage_count=len(session.turn_usage),
+        )
+        self._apply(session, [*plan.system, *summary_msgs, *plan.tail], effective_summary, snapshot)
         tokens_after = estimate_session_tokens(session, tools)
         logger.info(
             "Compacted session %s: %d messages summarized (%d -> %d tokens)",
@@ -177,7 +185,9 @@ class Compactor:
             tokens_before,
             tokens_after,
         )
-        return CompactionResult(summary, tokens_before, tokens_after, len(plan.head), usage=usage)
+        return CompactionResult(
+            effective_summary, tokens_before, tokens_after, len(plan.head), usage=usage
+        )
 
     def _budget(self) -> ContextBudget | None:
         return resolve_context_budget(
@@ -196,9 +206,16 @@ class Compactor:
             raise CompactionError(f"Failed to persist compacted session: {exc}") from exc
 
     async def _summarize(
-        self, head: Sequence[Message], *, focus: str | None, budget: ContextBudget | None
+        self,
+        head: Sequence[Message],
+        *,
+        focus: str | None,
+        budget: ContextBudget | None,
+        todos: Sequence[TodoItem] = (),
     ) -> tuple[str, TokenUsage]:
-        request = build_compaction_request(head, focus=focus, max_chars=_request_chars(budget))
+        request = build_compaction_request(
+            head, focus=focus, todos=todos, max_chars=_request_chars(budget)
+        )
         kwargs: dict[str, Any] = {"model": self._config.model, "messages": request, "stream": True}
         kwargs.update(
             build_reasoning_request_kwargs(

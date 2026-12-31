@@ -10,6 +10,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
+    from the_harness.utils.todos import TodoItem
+
 
 @dataclass
 class SyncState:
@@ -24,6 +26,7 @@ class SyncState:
     usage: TokenUsage
     mtime_ns: int
     size: int
+    todos: tuple[TodoItem, ...] = ()
     backend_meta: tuple[str | None, str | None, str | None] = (None, None, None)
 
 
@@ -53,6 +56,8 @@ def make_meta_record(
         record["model_usage"] = {k: v.to_dict() for k, v in session.model_usage.items()}
     if not session.turn_usage and session.model_turns:
         record["model_turns"] = dict(session.model_turns)
+    if session.todos:
+        record["todos"] = [item.to_dict() for item in session.todos]
     if session.backend_transport is not None:
         record["backend_transport"] = session.backend_transport
     if session.backend_provider is not None:
@@ -60,6 +65,15 @@ def make_meta_record(
     if session.backend_session_id is not None:
         record["backend_session_id"] = session.backend_session_id
     return record
+
+
+def make_todos_record(todos: Sequence[TodoItem], *, updated_at: str) -> dict[str, Any]:
+    """Build a ``todos`` JSONL record persisting the session's structured checklist."""
+    return {
+        "type": "todos",
+        "todos": [item.to_dict() for item in todos],
+        "updated_at": updated_at,
+    }
 
 
 def make_backend_meta_record(session: Session, *, updated_at: str) -> dict[str, Any]:
@@ -140,6 +154,7 @@ def state_from_replay(replayed: ReplayedTranscript, mtime_ns: int, size: int) ->
         usage=replayed.session.usage,
         mtime_ns=mtime_ns,
         size=size,
+        todos=tuple(replayed.session.todos),
         backend_meta=(
             replayed.session.backend_transport,
             replayed.session.backend_provider,

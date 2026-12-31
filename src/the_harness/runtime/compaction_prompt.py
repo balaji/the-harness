@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from the_harness.runtime.context_budget import ContextBudget, estimate_request_tokens
 from the_harness.session import Message, to_openai_messages
+from the_harness.utils.todos import TodoItem, format_todo_compaction_block
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -120,11 +121,19 @@ def build_compaction_request(
     messages: Sequence[Message],
     *,
     focus: str | None = None,
+    todos: Sequence[TodoItem] = (),
     max_chars: int,
 ) -> list[dict[str, Any]]:
     """Build the summarization request messages for ``messages`` with optional ``focus``."""
     transcript = render_transcript(messages, max_chars=max_chars)
     parts = [f"Summarize this transcript.\n\n<transcript>\n{transcript}\n</transcript>"]
+    todo_block = format_todo_compaction_block(todos)
+    if todo_block:
+        parts.append(
+            "The session has the following active todo list (it will be appended verbatim "
+            "after your summary; keep Active Tasks & Next Steps consistent with it):\n\n"
+            f"{todo_block}"
+        )
     if focus:
         parts.append(
             "The user asked to emphasize the following when compacting; give it priority "
@@ -141,6 +150,14 @@ def render_transcript(messages: Sequence[Message], *, max_chars: int) -> str:
     tool_names = {tc.id: tc.name for msg in messages for tc in msg.tool_calls}
     blocks = [_render_message(msg, tool_names) for msg in messages]
     return _fit_text("\n\n".join(block for block in blocks if block), max_chars)
+
+
+def merge_summary_with_todos(summary: str, todos: Sequence[TodoItem]) -> str:
+    """Append active todo items verbatim to a compaction summary when present."""
+    todo_block = format_todo_compaction_block(todos)
+    if not todo_block or todo_block in summary:
+        return summary
+    return f"{summary.rstrip()}\n\n{todo_block}"
 
 
 def build_summary_messages(

@@ -63,6 +63,7 @@ from the_harness.tui.shell import (
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
 from the_harness.tui.theme import apply_terminal_theme, detect_terminal_theme
+from the_harness.tui.todo_panel import TodoPanel
 from the_harness.tui.undo import run_undo_command
 from the_harness.tui.widgets import TranscriptView, UserMessage
 from the_harness.utils.git import detect_git_branch
@@ -90,6 +91,7 @@ if TYPE_CHECKING:
     from the_harness.tui.rewind_picker import RewindPicker
     from the_harness.tui.session_picker import SessionPicker
     from the_harness.tui.theme import TerminalThemeMode
+    from the_harness.utils.todos import TodoItem
 
 
 class CatalogRefreshed(Message):
@@ -162,6 +164,7 @@ class HarnessTuiApp(App[None]):
             get_secrets=harness.known_secrets,
             set_activity=self._set_busy_activity,
             on_effort_sync=self._sync_effort_status,
+            on_todos_updated=self._update_todo_panel,
             clock=clock,
         )
         self._overlays = OverlayController(
@@ -174,8 +177,9 @@ class HarnessTuiApp(App[None]):
         )
 
     def compose(self) -> ComposeResult:
-        """Compose the transcript, sticky prompt composer, and live status bar."""
+        """Compose the transcript, todo panel, sticky prompt composer, and live status bar."""
         yield TranscriptView(id="transcript")
+        yield TodoPanel(id="todo-panel")
         yield PromptComposer(
             id="composer",
             history_path=self._history_path,
@@ -591,6 +595,7 @@ class HarnessTuiApp(App[None]):
             self._session,
             secrets=self._harness.known_secrets(),
         )
+        self._update_todo_panel(self._session.todos, reset_expanded=True)
         status_bar.update_fields(**status_updates_for_session(self._session))
 
     async def _mount_before_composer(self, widget: Widget) -> None:
@@ -712,6 +717,7 @@ class HarnessTuiApp(App[None]):
         composer.clear_attachments()
         composer.clear_hint()
         await transcript.clear_entries()
+        self._update_todo_panel((), reset_expanded=True)
         self._session = await asyncio.to_thread(self._create_session)
         effort_label, _, effort_supported = self._harness.effort_status()
         status_bar.update_fields(
@@ -1121,6 +1127,21 @@ class HarnessTuiApp(App[None]):
     def _clear_exit_hint(self) -> None:
         if self.is_running:
             self.query_one("#composer", PromptComposer).clear_hint()
+
+    def _update_todo_panel(
+        self,
+        items: tuple[TodoItem, ...] | list[TodoItem],
+        *,
+        reset_expanded: bool = False,
+    ) -> None:
+        if not self.is_running:
+            return
+        with suppress(NoMatches):
+            self.query_one("#todo-panel", TodoPanel).set_todos(
+                items,
+                secrets=self._harness.known_secrets(),
+                reset_expanded=reset_expanded,
+            )
 
     def _set_busy_activity(self, label: str) -> None:
         if not self.is_running:

@@ -25,6 +25,7 @@ from the_harness.tools.protocol import (
     FileSnapshot,
     RiskTier,
     SubagentRunner,
+    TodoUpdateCallback,
     Tool,
     ToolContext,
     ToolOutputCallback,
@@ -38,6 +39,7 @@ from the_harness.tools.subagent import (
     MAX_SUBAGENT_TURNS,
     SubagentTool,
 )
+from the_harness.tools.todo import TodoTool
 from the_harness.tools.web_fetch import WebFetchTool
 from the_harness.tools.web_search import WebSearchTool
 from the_harness.tools.write import WriteTool
@@ -64,6 +66,7 @@ def build_default_registry() -> ToolRegistry:
             WebFetchTool(),
             WebSearchTool(),
             AskQuestionTool(),
+            TodoTool(),
         ]
     )
 
@@ -88,6 +91,8 @@ __all__ = [
     "SubagentTool",
     "TaskOutputTool",
     "TaskStopTool",
+    "TodoTool",
+    "TodoUpdateCallback",
     "Tool",
     "ToolContext",
     "ToolOutputCallback",

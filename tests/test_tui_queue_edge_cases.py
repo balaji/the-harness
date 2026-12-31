@@ -486,7 +486,10 @@ async def _wait_for_idle(app: HarnessTuiApp, *, timeout_seconds: float = 5.0) ->
 
 async def _wait_for_overlay(app: HarnessTuiApp, *, timeout_seconds: float = 5.0) -> None:
     elapsed = 0.0
-    while not app._overlays.has_active:
+    while True:
+        prompt = app._overlays._active_continuation
+        if prompt is not None and prompt.is_mounted and app.focused is prompt:
+            return
         await asyncio.sleep(0.02)
         elapsed += 0.02
         if elapsed >= timeout_seconds:

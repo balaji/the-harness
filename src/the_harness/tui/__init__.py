@@ -20,6 +20,7 @@ from the_harness.tui.theme import (
     detect_terminal_theme,
 )
 from the_harness.tui.tool_card import ToolCard, ToolCardExpansion, ToolCardState
+from the_harness.tui.user_input import UserInputPrompt
 
 __all__ = [
     "DARK_THEME_NAME",
@@ -45,5 +46,6 @@ __all__ = [
     "ToolCard",
     "ToolCardExpansion",
     "ToolCardState",
+    "UserInputPrompt",
     "detect_terminal_theme",
 ]

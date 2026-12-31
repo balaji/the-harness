@@ -71,6 +71,7 @@ from the_harness.runtime.events import (
     TurnError,
     TurnStart,
     TurnUsage,
+    UserInputRequired,
 )
 from the_harness.runtime.hooks import (
     HookRunner,
@@ -144,6 +145,15 @@ from the_harness.runtime.turns import (
     parse_turn_argument,
     rewind_session,
     slice_messages_through_turn,
+)
+from the_harness.runtime.user_input import (
+    UserInputAction,
+    UserInputAnswerValue,
+    UserInputCallback,
+    UserInputOption,
+    UserInputQuestion,
+    UserInputRequest,
+    UserInputResponse,
 )
 
 __all__ = [
@@ -219,6 +229,14 @@ __all__ = [
     "TurnStart",
     "TurnUsage",
     "UndoResult",
+    "UserInputAction",
+    "UserInputAnswerValue",
+    "UserInputCallback",
+    "UserInputOption",
+    "UserInputQuestion",
+    "UserInputRequest",
+    "UserInputRequired",
+    "UserInputResponse",
     "UserTurnEntry",
     "allowed_reasoning_efforts",
     "append_hook_annotations",

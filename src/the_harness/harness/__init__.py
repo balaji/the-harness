@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
 
     from the_harness.mcp import MCPManager
-    from the_harness.runtime import RetryPolicy, SteeringCallback
+    from the_harness.runtime import RetryPolicy, SteeringCallback, UserInputCallback
     from the_harness.skills.skill import AsyncSubagentRunner, Skill
 
 SUBAGENT_SYSTEM_PROMPT = (
@@ -226,6 +226,16 @@ class Harness:
     def reasoning_effort(self) -> ReasoningEffort:
         """Return the active reasoning-effort setting."""
         return self._reasoning_effort
+
+    @property
+    def user_input_callback(self) -> UserInputCallback | None:
+        """Return the configured async callback for interactive user-input prompts."""
+        return self._backends.user_input_callback
+
+    @user_input_callback.setter
+    def user_input_callback(self, callback: UserInputCallback | None) -> None:
+        """Attach or clear the async callback for interactive user-input prompts."""
+        self._backends.set_user_input_callback(callback)
 
     @property
     def known_models(self) -> frozenset[tuple[str, str]]:

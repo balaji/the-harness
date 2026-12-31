@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
     from the_harness.config import Config, TransportKind
     from the_harness.runtime.permissions import PermissionPolicy
+    from the_harness.runtime.user_input import UserInputCallback
 
 BackendBuilder = Callable[..., AgentBackend]
 
@@ -19,11 +20,12 @@ _CLI_BACKEND_BUILDERS: dict[TransportKind, BackendBuilder] = {
 }
 
 
-def create_cli_backend(
+def create_cli_backend(  # noqa: PLR0913
     config: Config,
     *,
     workspace_root: Path,
     permission_policy: PermissionPolicy,
+    user_input_callback: UserInputCallback | None = None,
     max_turns: int | None = None,
     skip_preflight: bool = False,
 ) -> AgentBackend:
@@ -37,6 +39,7 @@ def create_cli_backend(
         config,
         workspace_root=workspace_root,
         permission_policy=permission_policy,
+        user_input_callback=user_input_callback,
         max_turns=max_turns,
         skip_preflight=skip_preflight,
     )

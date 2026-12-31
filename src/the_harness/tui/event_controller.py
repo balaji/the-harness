@@ -20,6 +20,7 @@ from the_harness.runtime import (
     TurnError,
     TurnStart,
     TurnUsage,
+    UserInputRequired,
 )
 from the_harness.tui.activity import TurnActivityTracker
 from the_harness.tui.compaction import (
@@ -146,8 +147,8 @@ class TranscriptEventController:
             await self._handle_tool_start(transcript, event)
         elif isinstance(event, ToolOutputDelta):
             self._handle_tool_output(transcript, event)
-        elif isinstance(event, ApprovalRequired):
-            self._handle_approval_required(transcript, event)
+        elif isinstance(event, (ApprovalRequired, UserInputRequired)):
+            self._handle_prompt_required(transcript, event)
         elif isinstance(event, ToolCallResult):
             await self._handle_tool_result(transcript, event)
         elif isinstance(event, TurnError):
@@ -242,6 +243,16 @@ class TranscriptEventController:
         card.append_output(event.chunk)
         transcript.follow_if_enabled()
 
+    def _handle_prompt_required(
+        self,
+        transcript: TranscriptView,
+        event: ApprovalRequired | UserInputRequired,
+    ) -> None:
+        if isinstance(event, ApprovalRequired):
+            self._handle_approval_required(transcript, event)
+        else:
+            self._handle_user_input_required(transcript, event)
+
     def _handle_approval_required(
         self,
         transcript: TranscriptView,
@@ -251,6 +262,19 @@ class TranscriptEventController:
         card = self._tool_cards.get(event.tool_call_id)
         if card is not None:
             card.set_awaiting_approval(event.reason)
+            transcript.follow_if_enabled()
+
+    def _handle_user_input_required(
+        self,
+        transcript: TranscriptView,
+        event: UserInputRequired,
+    ) -> None:
+        self._set_activity(self._activity.on_user_input_required())
+        if event.tool_call_id is None:
+            return
+        card = self._tool_cards.get(event.tool_call_id)
+        if card is not None:
+            card.set_awaiting_input(event.message or None)
             transcript.follow_if_enabled()
 
     async def _handle_tool_result(

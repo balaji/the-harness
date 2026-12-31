@@ -88,8 +88,13 @@ def build_agy_acp_command(profile: ProviderProfile) -> tuple[str, ...]:
     return tuple(base_cmd)
 
 
-def encode_initialize_request(req_id: int) -> dict[str, Any]:
+def encode_initialize_request(
+    req_id: int,
+    *,
+    enable_elicitation: bool = False,
+) -> dict[str, Any]:
     """Encode an ACP ``initialize`` JSON-RPC 2.0 request."""
+    capabilities: dict[str, Any] = {"elicitation": {"form": {}}} if enable_elicitation else {}
     return {
         "jsonrpc": "2.0",
         "id": req_id,
@@ -97,7 +102,7 @@ def encode_initialize_request(req_id: int) -> dict[str, Any]:
         "params": {
             "protocolVersion": ACP_PROTOCOL_VERSION,
             "clientInfo": {"name": "the-harness", "version": "0.1.0"},
-            "clientCapabilities": {},
+            "clientCapabilities": capabilities,
         },
     }
 

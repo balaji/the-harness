@@ -149,6 +149,17 @@ class CompactionFailed:
     message: str
 
 
+@dataclass(frozen=True)
+class UserInputRequired:
+    """Emitted immediately before awaiting structured user input for a backend request."""
+
+    turn: int
+    request_id: str
+    tool_call_id: str | None = None
+    message: str = ""
+    question_count: int = 0
+
+
 AgentEvent = (
     TurnStart
     | TextDelta
@@ -156,6 +167,7 @@ AgentEvent = (
     | ToolCallStart
     | ToolOutputDelta
     | ApprovalRequired
+    | UserInputRequired
     | ToolCallResult
     | TurnUsage
     | TurnError

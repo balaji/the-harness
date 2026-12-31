@@ -40,7 +40,9 @@ if TYPE_CHECKING:
 
     from the_harness.runtime import ToolCallResult, ToolCallStart
 
-ToolCardState = Literal["running", "awaiting_approval", "success", "error", "timeout", "denied"]
+ToolCardState = Literal[
+    "running", "awaiting_approval", "awaiting_input", "success", "error", "timeout", "denied"
+]
 ToolCardExpansion = Literal["collapsed", "preview", "full"]
 
 SPINNER_FRAMES: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -50,6 +52,7 @@ LIVE_OUTPUT_FLUSH_INTERVAL_SECONDS = 0.05
 _STATUS_CLASSES: dict[ToolCardState, str] = {
     "running": "status-running",
     "awaiting_approval": "status-awaiting-approval",
+    "awaiting_input": "status-awaiting-input",
     "success": "status-success",
     "error": "status-error",
     "timeout": "status-timeout",
@@ -57,6 +60,7 @@ _STATUS_CLASSES: dict[ToolCardState, str] = {
 }
 _STATUS_ICONS: dict[ToolCardState, str] = {
     "awaiting_approval": "?",
+    "awaiting_input": "?",
     "success": "✓",
     "error": "✗",
     "timeout": "⏱",
@@ -64,6 +68,7 @@ _STATUS_ICONS: dict[ToolCardState, str] = {
 }
 _STATUS_LABELS: dict[ToolCardState, str] = {
     "awaiting_approval": "awaiting approval",
+    "awaiting_input": "awaiting input",
     "success": "",
     "error": "error",
     "timeout": "timed out",
@@ -143,7 +148,7 @@ class ToolCard(VerticalGroup):
 
     def on_click(self, event: Click) -> None:
         """Toggle collapsed header or second-level full output when clicked."""
-        if not self._has_body or self._state in {"running", "awaiting_approval"}:
+        if not self._has_body or self._state in {"running", "awaiting_approval", "awaiting_input"}:
             return
         target = event.widget
         if target is not None and target.has_class("tool-card-toggle"):
@@ -219,6 +224,14 @@ class ToolCard(VerticalGroup):
         self._set_state("awaiting_approval")
         self._sync_view()
 
+    def set_awaiting_input(self, message: str | None = None) -> None:
+        """Transition the card into the awaiting-input state."""
+        self._stop_spinner()
+        self._stop_flush_timer()
+        self._approval_reason = message
+        self._set_state("awaiting_input")
+        self._sync_view()
+
     def set_running(self) -> None:
         """Transition the card back into the active running state."""
         self._approval_reason = None
@@ -259,7 +272,7 @@ class ToolCard(VerticalGroup):
 
     def toggle_collapsed(self) -> None:
         """Toggle between the single-line header and first-level expansion."""
-        if not self._has_body or self._state in {"running", "awaiting_approval"}:
+        if not self._has_body or self._state in {"running", "awaiting_approval", "awaiting_input"}:
             return
         if self._expansion == "collapsed":
             self._expansion = "preview" if self._has_second_level else "full"
@@ -272,7 +285,7 @@ class ToolCard(VerticalGroup):
         if (
             not self._has_second_level
             or self._expansion == "collapsed"
-            or self._state in {"running", "awaiting_approval"}
+            or self._state in {"running", "awaiting_approval", "awaiting_input"}
         ):
             return
         self._expansion = "preview" if self._expansion == "full" else "full"
@@ -280,7 +293,7 @@ class ToolCard(VerticalGroup):
 
     def toggle_output(self) -> None:
         """Cycle through collapsed, preview (if available), and full expansion levels."""
-        if not self._has_body or self._state in {"running", "awaiting_approval"}:
+        if not self._has_body or self._state in {"running", "awaiting_approval", "awaiting_input"}:
             return
         if self._expansion == "collapsed":
             self._expansion = "preview" if self._has_second_level else "full"
@@ -395,6 +408,8 @@ class ToolCard(VerticalGroup):
             meta.append("running")
         elif self._state == "awaiting_approval":
             meta.append("awaiting approval")
+        elif self._state == "awaiting_input":
+            meta.append("awaiting input")
         else:
             status_parts = [p for p in (_STATUS_LABELS[self._state], self._elapsed_label()) if p]
             if status_parts:
@@ -409,7 +424,7 @@ class ToolCard(VerticalGroup):
     def _build_body(self) -> str | Text | None:
         if self._state == "running":
             return self._live_output.tail_preview(secrets=self._secrets) or None
-        if self._state == "awaiting_approval":
+        if self._state in {"awaiting_approval", "awaiting_input"}:
             return self._approval_reason or None
         if self._expansion == "collapsed":
             return None

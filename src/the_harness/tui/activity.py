@@ -223,6 +223,11 @@ class TurnActivityTracker:
         self._current_label = f"Awaiting approval: {event.name}"
         return self._current_label
 
+    def on_user_input_required(self) -> str:
+        """Show that execution is paused waiting for user input."""
+        self._current_label = "Awaiting user input"
+        return self._current_label
+
     def on_tool_approved(self, tool_call_id: str) -> str:
         """Restore the approved tool's activity label."""
         self._current_label = self._active_tools.get(tool_call_id, DEFAULT_ACTIVITY_LABEL)

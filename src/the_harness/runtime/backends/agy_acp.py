@@ -77,6 +77,7 @@ if TYPE_CHECKING:
 
 HANDSHAKE_TIMEOUT_SECONDS = 20.0
 CANCEL_WAIT_TIMEOUT_SECONDS = 2.0
+_UNKNOWN_UPDATE_PREVIEW_MAX_CHARS = 400
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +285,7 @@ class AgyAcpBackend:
                 ),
             )
             agent_caps = init_resp.get("agentCapabilities")
+            logger.debug("ACP initialize agentCapabilities=%r", agent_caps)
             self._supports_load_session = bool(
                 isinstance(agent_caps, Mapping) and agent_caps.get("loadSession")
             )
@@ -484,16 +486,8 @@ class AgyAcpBackend:
     ) -> AsyncIterator[AgentEvent]:
         method = msg.get("method")
         if method == "session/update":
-            params = msg.get("params") if isinstance(msg.get("params"), Mapping) else {}
-            update = params.get("update") if isinstance(params.get("update"), Mapping) else {}
-            if update.get("sessionUpdate") == "config_option_update":
-                self._desired_effort = None
-                self._last_synced_effort = None
-                self._update_config_options(update)
-                return
-            for event in _handle_session_update(msg, session, state):
+            async for event in self._dispatch_session_update(msg, session, state):
                 yield event
-            self._context_window = state.context_window
         elif method == "session/request_permission" and "id" in msg:
             async for event in self._handle_permission_request(proc, msg, state):
                 yield event
@@ -502,6 +496,57 @@ class AgyAcpBackend:
                 yield event
         elif method and "id" in msg:
             await proc.write_json(encode_method_not_found_error(msg["id"], str(method)))
+        elif method:
+            params = msg.get("params") if isinstance(msg.get("params"), Mapping) else {}
+            logger.debug(
+                "Ignoring unknown ACP notification method=%r (keys=%s)",
+                method,
+                sorted(params.keys()),
+            )
+
+    async def _dispatch_session_update(
+        self,
+        msg: Mapping[str, Any],
+        session: Session,
+        state: _AcpTurnState,
+    ) -> AsyncIterator[AgentEvent]:
+        params = msg.get("params") if isinstance(msg.get("params"), Mapping) else {}
+        update = params.get("update") if isinstance(params.get("update"), Mapping) else {}
+        if self._log_foreign_session_update(params, update):
+            return
+        if update.get("sessionUpdate") == "config_option_update":
+            self._desired_effort = None
+            self._last_synced_effort = None
+            self._update_config_options(update)
+            return
+        for event in _handle_session_update(msg, session, state):
+            yield event
+        self._context_window = state.context_window
+
+    def _log_foreign_session_update(
+        self,
+        params: Mapping[str, Any],
+        update: Mapping[str, Any],
+    ) -> bool:
+        update_sid = params.get("sessionId")
+        if (
+            isinstance(update_sid, str)
+            and update_sid
+            and self._active_session_id
+            and update_sid != self._active_session_id
+        ):
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "Ignoring ACP session/update for non-active sessionId=%r "
+                    "(active=%r, kind=%r, keys=%s): %s",
+                    update_sid,
+                    self._active_session_id,
+                    update.get("sessionUpdate"),
+                    sorted(update.keys()),
+                    _preview_acp_update(update),
+                )
+            return True
+        return False
 
     async def _handle_permission_request(
         self,
@@ -640,7 +685,26 @@ def _handle_session_update(
         return _handle_tool_call_update(update, session, state)
     elif kind == "usage_update":
         return _handle_usage_update(update, session, state)
+    elif logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "Ignoring unknown ACP sessionUpdate=%r (session_id=%r, keys=%s): %s",
+            kind,
+            params.get("sessionId"),
+            sorted(update.keys()),
+            _preview_acp_update(update),
+        )
     return []
+
+
+def _preview_acp_update(update: Mapping[str, Any]) -> str:
+    try:
+        serialized = json.dumps(dict(update), ensure_ascii=False, default=str)
+    except TypeError, ValueError:
+        serialized = repr(update)
+    redacted = redact_secrets(serialized)
+    if len(redacted) <= _UNKNOWN_UPDATE_PREVIEW_MAX_CHARS:
+        return redacted
+    return redacted[: _UNKNOWN_UPDATE_PREVIEW_MAX_CHARS - 1] + "…"
 
 
 def _handle_usage_update(

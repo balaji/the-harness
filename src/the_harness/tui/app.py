@@ -63,6 +63,7 @@ from the_harness.tui.shell import (
 )
 from the_harness.tui.status import StatusBar, StatusSnapshot, resolve_context_window
 from the_harness.tui.styles import APP_CSS
+from the_harness.tui.subagent_panel import SubagentPanel
 from the_harness.tui.theme import apply_terminal_theme, detect_terminal_theme
 from the_harness.tui.todo_panel import TodoPanel
 from the_harness.tui.undo import run_undo_command
@@ -82,7 +83,7 @@ if TYPE_CHECKING:
 
     from the_harness.config import ConfiguredModel
     from the_harness.harness import Harness
-    from the_harness.runtime import ApprovalCallback, UserInputCallback
+    from the_harness.runtime import ApprovalCallback, SubagentStatus, UserInputCallback
     from the_harness.session import Session
     from the_harness.tui.clipboard import ClipboardImageReader
     from the_harness.tui.info_dialog import InfoDialog
@@ -184,6 +185,7 @@ class HarnessTuiApp(App[None]):
             set_activity=self._set_busy_activity,
             on_effort_sync=self._sync_effort_status,
             on_todos_updated=self._update_todo_panel,
+            on_subagent_status=self._update_subagent_panel,
             clock=clock,
         )
         self._overlays = OverlayController(
@@ -196,9 +198,10 @@ class HarnessTuiApp(App[None]):
         )
 
     def compose(self) -> ComposeResult:
-        """Compose the transcript, todo panel, sticky prompt composer, and live status bar."""
+        """Compose the transcript, todo/subagent panels, sticky composer, and live status bar."""
         yield TranscriptView(id="transcript")
         yield TodoPanel(id="todo-panel")
+        yield SubagentPanel(id="subagent-panel", clock=self._clock)
         yield PromptComposer(
             id="composer",
             history_path=self._history_path,
@@ -747,6 +750,7 @@ class HarnessTuiApp(App[None]):
         composer.clear_hint()
         await transcript.clear_entries()
         self._update_todo_panel((), reset_expanded=True)
+        self._clear_subagent_panel()
         self._session = await asyncio.to_thread(self._create_session)
         effort_label, _, effort_supported = self._harness.effort_status()
         status_bar.update_fields(
@@ -839,6 +843,7 @@ class HarnessTuiApp(App[None]):
         self._pending_queued_dispatch = None
         self._active_turn_started_at = None
         composer.clear_queue()
+        self._clear_subagent_panel()
         self._session = forked
         await self._hydrate_current_session()
         self._sync_model_status()
@@ -899,6 +904,7 @@ class HarnessTuiApp(App[None]):
         self._pending_queued_dispatch = None
         self._active_turn_started_at = None
         composer.clear_queue()
+        self._clear_subagent_panel()
         await self._hydrate_current_session()
         self.query_one("#status-bar", StatusBar).update_fields(
             context_tokens=estimate_session_tokens(self._session)
@@ -1018,6 +1024,7 @@ class HarnessTuiApp(App[None]):
                 with suppress(NoMatches):
                     await self._event_controller.finalize_assistant()
                     self._event_controller.reset_activity()
+                    self._clear_subagent_panel()
                     self._finish_turn_worker(
                         composer,
                         auto_dispatch=auto_dispatch,
@@ -1220,6 +1227,21 @@ class HarnessTuiApp(App[None]):
                 secrets=self._harness.known_secrets(),
                 reset_expanded=reset_expanded,
             )
+
+    def _update_subagent_panel(self, event: SubagentStatus) -> None:
+        if not self.is_running:
+            return
+        with suppress(NoMatches):
+            self.query_one("#subagent-panel", SubagentPanel).update_status(
+                event,
+                secrets=self._harness.known_secrets(),
+            )
+
+    def _clear_subagent_panel(self) -> None:
+        if not self.is_running:
+            return
+        with suppress(NoMatches):
+            self.query_one("#subagent-panel", SubagentPanel).clear()
 
     def _set_busy_activity(self, label: str) -> None:
         if not self.is_running:

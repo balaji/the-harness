@@ -251,6 +251,7 @@ class HarnessExecutor:
             shared_read_paths=allowed_read_paths if allowed_read_paths is not None else set(),
             lsp_tool=self._resources.get_lsp_tool(),
             on_event=on_event,
+            get_secrets=self._get_secrets,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
             parent_max_turns=self._max_turns,

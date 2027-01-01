@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from rich.text import Text
-from textual.containers import VerticalGroup
-from textual.widgets import Static
 
 from the_harness.tui.diff import (
     DIFF_META_STYLE,
@@ -16,20 +14,13 @@ from the_harness.tui.diff import (
     parse_unified_diff,
     render_unified_diff,
 )
-from the_harness.tui.styles import SESSION_DIFF_CSS
 from the_harness.tui.tool_format import parse_tool_arguments
-from the_harness.tui.widgets import TranscriptNotice
 from the_harness.utils.files import display_path, resolve_tool_path
 from the_harness.utils.git import collect_git_diff, list_tracked_paths
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
-
-    from textual.app import ComposeResult
-
-    from the_harness.tui.composer import PromptComposer
-    from the_harness.tui.widgets import TranscriptView
 
 MAX_SESSION_DIFF_LINES = 500
 MAX_UNTRACKED_DIFF_BYTES = 256 * 1024
@@ -81,43 +72,6 @@ class SessionDiffReport:
     def has_changes(self) -> bool:
         """Return whether at least one file entry is present."""
         return bool(self.entries)
-
-
-class SessionDiffView(VerticalGroup):
-    """Transcript widget rendering a session diff summary and syntax-colored unified diffs."""
-
-    DEFAULT_CSS = SESSION_DIFF_CSS
-
-    def __init__(
-        self,
-        report: SessionDiffReport,
-        *,
-        max_lines: int | None = MAX_SESSION_DIFF_LINES,
-    ) -> None:
-        super().__init__(classes="session-diff")
-        self._report = report
-        self._summary = format_session_diff_summary(report)
-        self._rendered = render_session_diff(report, max_lines=max_lines)
-
-    @property
-    def report(self) -> SessionDiffReport:
-        """Return the underlying ``SessionDiffReport`` displayed by this widget."""
-        return self._report
-
-    @property
-    def summary(self) -> str:
-        """Return the formatted summary header line."""
-        return self._summary
-
-    @property
-    def rendered_text(self) -> Text:
-        """Return the rendered syntax-colored ``rich.text.Text`` diff body."""
-        return self._rendered
-
-    def compose(self) -> ComposeResult:
-        """Render the summary header and colored diff body."""
-        yield Static(self._summary, classes="session-diff-header", markup=False)
-        yield Static(self._rendered, classes="session-diff-body", markup=False)
 
 
 def extract_created_write_path(
@@ -232,22 +186,6 @@ def format_session_diff_notice(report: SessionDiffReport) -> tuple[str, str] | N
     if not report.has_changes:
         return (CLEAN_WORKSPACE_NOTICE, "notice-info")
     return None
-
-
-async def present_session_diff(
-    report: SessionDiffReport,
-    *,
-    transcript: TranscriptView,
-    composer: PromptComposer,
-) -> None:
-    """Mount the ``/diff`` notice and diff view into the transcript, then refocus the composer."""
-    notice = format_session_diff_notice(report)
-    if notice is not None:
-        await transcript.mount(TranscriptNotice(notice[0], classes=notice[1]))
-    if report.has_changes:
-        await transcript.mount(SessionDiffView(report))
-    transcript.follow_if_enabled(force=True)
-    composer.focus_input()
 
 
 def render_session_diff(

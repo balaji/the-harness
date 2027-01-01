@@ -183,25 +183,6 @@ Input > .input--cursor {
 """
 )
 
-SESSION_DIFF_CSS = """
-SessionDiffView {
-    height: auto;
-    margin: 1 0 0 0;
-    padding: 0 1;
-    border-left: thick $primary;
-    background: $surface;
-}
-.session-diff-header {
-    height: auto;
-    text-style: bold;
-    color: $text;
-}
-.session-diff-body {
-    height: auto;
-    padding: 0 0 0 1;
-}
-"""
-
 SHELL_COMMAND_CSS = """
 ShellCommandView {
     height: auto;
@@ -440,6 +421,39 @@ InfoDialog {
     color: $text-muted;
 }
 .info-dialog-hint:hover {
+    color: $text;
+}
+"""
+
+FULL_SCREEN_INFO_DIALOG_CSS = """
+InfoDialog.full-screen {
+    overlay: screen;
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    margin: 0;
+    border: none;
+    padding: 1 2;
+    background: $surface;
+}
+InfoDialog.full-screen .info-dialog-header {
+    height: 1;
+    dock: top;
+    margin: 0 0 1 0;
+    text-style: bold;
+    color: $text;
+}
+InfoDialog.full-screen .info-dialog-scroll {
+    height: 1fr;
+    max-height: 100%;
+}
+InfoDialog.full-screen .info-dialog-hint {
+    height: 1;
+    dock: bottom;
+    margin: 1 0 0 0;
+    color: $text-muted;
+}
+InfoDialog.full-screen .info-dialog-hint:hover {
     color: $text;
 }
 """

@@ -90,14 +90,21 @@ def load_skills(
     skills_loader: Callable[..., dict[str, Skill]],
     user_config_dir: Path | None = None,
     include_user_global: bool = True,
+    extra_dirs: tuple[Path, ...] = (),
 ) -> dict[str, Skill]:
     """Load discovered skills using default or explicit workspace/user-global options."""
-    if explicit_workspace_root is None and user_config_dir is None and include_user_global:
+    if (
+        explicit_workspace_root is None
+        and user_config_dir is None
+        and include_user_global
+        and not extra_dirs
+    ):
         return skills_loader()
     return skills_loader(
         workspace_root=explicit_workspace_root,
         user_config_dir=user_config_dir,
         include_user_global=include_user_global,
+        extra_dirs=extra_dirs,
     )
 
 
@@ -110,6 +117,7 @@ def build_system_messages(  # noqa: PLR0913
     system_prompt_builder: Callable[..., Any],
     user_config_dir: Path | None,
     include_user_global: bool,
+    extra_files: tuple[Path, ...] = (),
 ) -> list[ChatCompletionMessageParam]:
     """Assemble leading system messages from an override or the workspace prompt builder."""
     if system_prompt is not None:
@@ -120,6 +128,7 @@ def build_system_messages(  # noqa: PLR0913
         skills=skills,
         user_config_dir=user_config_dir,
         include_user_global=include_user_global,
+        extra_files=extra_files,
     )
     return [{"role": "system", "content": assembled.render()}]
 

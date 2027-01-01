@@ -8,6 +8,9 @@ from the_harness.config.models import (
 )
 
 __all__ = [
+    "AGENTS_HOOKS_RELATIVE_PATH",
+    "AGENTS_MCP_RELATIVE_PATH",
+    "AGENTS_PLUGINS_RELATIVE_PATH",
     "DEFAULT_CATALOG_TTL_SECONDS",
     "DEFAULT_CONTEXT_SAFETY_RESERVE",
     "DEFAULT_MAX_IMAGE_BYTES",
@@ -17,13 +20,22 @@ __all__ = [
     "PROJECT_CONFIG_RELATIVE_PATH",
     "USER_CONFIG_PATH",
     "USER_HISTORY_PATH",
+    "USER_HOOKS_PATH",
+    "USER_MCP_PATH",
+    "USER_TRUSTED_WORKSPACES_PATH",
 ]
 
 DEFAULT_PROVIDER = "openrouter"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 120
 USER_CONFIG_PATH = Path.home() / ".config" / "the-harness" / "config.toml"
 USER_HISTORY_PATH = USER_CONFIG_PATH.parent / "history.jsonl"
+USER_HOOKS_PATH = USER_CONFIG_PATH.parent / "hooks.json"
+USER_MCP_PATH = USER_CONFIG_PATH.parent / "mcp_config.json"
+USER_TRUSTED_WORKSPACES_PATH = USER_CONFIG_PATH.parent / "trusted_workspaces.json"
 PROJECT_CONFIG_RELATIVE_PATH = Path(".harness") / "config.toml"
+AGENTS_HOOKS_RELATIVE_PATH = Path(".agents") / "hooks.json"
+AGENTS_MCP_RELATIVE_PATH = Path(".agents") / "mcp_config.json"
+AGENTS_PLUGINS_RELATIVE_PATH = Path(".agents") / "plugins"
 
 DEFAULT_PROVIDERS: dict[str, ProviderProfile] = {
     "openrouter": ProviderProfile(

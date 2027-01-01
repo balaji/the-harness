@@ -3,9 +3,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from the_harness.utils.git import resolve_effective_git_root
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 INSTRUCTION_FILENAMES: tuple[str, ...] = ("AGENTS.md", "CLAUDE.md")
 DEFAULT_MAX_FILE_CHARS = 16_000
@@ -62,6 +65,7 @@ def load_instructions(  # noqa: PLR0913
     resolve_git_root: bool = True,
     user_config_dir: Path | None = None,
     include_user_global: bool = True,
+    extra_files: Sequence[Path] = (),
     max_file_chars: int = DEFAULT_MAX_FILE_CHARS,
     max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS,
 ) -> LoadedInstructions:
@@ -71,11 +75,12 @@ def load_instructions(  # noqa: PLR0913
     effective_git_root = resolve_effective_git_root(
         resolved_workspace, git_root=git_root, resolve_git_root=resolve_git_root
     )
-    candidates = _candidate_directories(
+    candidates = _candidate_entries(
         resolved_workspace,
         effective_git_root,
         user_config_dir=user_config_dir,
         include_user_global=include_user_global,
+        extra_files=extra_files,
     )
     limits = _InstructionLimits(max_file_chars=max_file_chars, max_total_chars=max_total_chars)
     return _load_candidates(candidates, limits)
@@ -88,21 +93,24 @@ def _validate_limits(max_file_chars: int, max_total_chars: int) -> None:
         raise ValueError(f"max_total_chars must be positive, got {max_total_chars}")
 
 
-def _candidate_directories(
+def _candidate_entries(
     workspace_root: Path,
     git_root: Path | None,
     *,
     user_config_dir: Path | None,
     include_user_global: bool,
-) -> list[tuple[Path, Literal["user", "project"]]]:
-    candidates: list[tuple[Path, Literal["user", "project"]]] = []
+    extra_files: Sequence[Path],
+) -> list[tuple[Path, Literal["user", "project"], bool]]:
+    candidates: list[tuple[Path, Literal["user", "project"], bool]] = []
     if include_user_global:
         global_dir = (
             user_config_dir if user_config_dir is not None else default_user_instructions_dir()
         )
-        candidates.append((global_dir, "user"))
+        candidates.append((global_dir, "user", False))
+    candidates.extend((path, "project", True) for path in extra_files)
     candidates.extend(
-        (directory, "project") for directory in _project_directory_chain(workspace_root, git_root)
+        (directory, "project", False)
+        for directory in _project_directory_chain(workspace_root, git_root)
     )
     return candidates
 
@@ -126,7 +134,7 @@ def _project_directory_chain(workspace_root: Path, git_root: Path | None) -> lis
 
 
 def _load_candidates(
-    candidates: list[tuple[Path, Literal["user", "project"]]],
+    candidates: list[tuple[Path, Literal["user", "project"], bool]],
     limits: _InstructionLimits,
 ) -> LoadedInstructions:
     seen: set[Path] = set()
@@ -135,11 +143,12 @@ def _load_candidates(
     used_chars = 0
     any_truncated = False
 
-    for directory, scope in candidates:
+    for target, scope, is_file in candidates:
         entry, omitted_path, used_chars, file_truncated = _load_single_candidate(
-            directory,
+            target,
             scope,
             seen,
+            is_file=is_file,
             used_chars=used_chars,
             limits=limits,
         )
@@ -158,15 +167,16 @@ def _load_candidates(
     )
 
 
-def _load_single_candidate(
-    directory: Path,
+def _load_single_candidate(  # noqa: PLR0913
+    target: Path,
     scope: Literal["user", "project"],
     seen: set[Path],
     *,
+    is_file: bool,
     used_chars: int,
     limits: _InstructionLimits,
 ) -> tuple[InstructionFile | None, Path | None, int, bool]:
-    path = _select_instruction_file(directory)
+    path = (target if target.is_file() else None) if is_file else _select_instruction_file(target)
     if path is None:
         return None, None, used_chars, False
     resolved = path.resolve()

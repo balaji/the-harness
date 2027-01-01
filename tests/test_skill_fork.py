@@ -69,6 +69,16 @@ class TestSkillFork:
         monkeypatch.setattr(
             harness_module, "identified_claude_skills", lambda: identified_claude_skills(tmp_path)
         )
+        monkeypatch.setattr(
+            harness_module,
+            "load_config",
+            lambda **_kwargs: load_config(
+                cwd=tmp_path,
+                user_config_path=Path("/nonexistent/user.toml"),
+                project_config_path=Path("/nonexistent/project.toml"),
+                env={"OPENROUTER_API_KEY": "test-key"},
+            ),
+        )
 
         messages = app.subagent_messages("task")
 
@@ -97,7 +107,7 @@ class TestSkillFork:
         with patch.object(harness_module, "AsyncOpenAI") as mock_client:
             create = AsyncMock(return_value=_stream())
             mock_client.return_value.chat.completions.create = create
-            config = load_config()
+            config = load_config(cwd=tmp_path)
             client = harness_module.build_async_client(config)
             harness = harness_module.Harness(
                 config=config,
@@ -234,7 +244,7 @@ class TestSkillFork:
                 side_effect=[_text_stream("read only done"), _text_stream("no tools done")]
             )
             mock_client.return_value.chat.completions.create = create
-            config = load_config()
+            config = load_config(cwd=tmp_path)
             client = harness_module.build_async_client(config)
             harness = harness_module.Harness(
                 config=config,
@@ -306,7 +316,7 @@ class TestSkillFork:
                 ]
             )
             mock_client.return_value.chat.completions.create = create
-            config = load_config()
+            config = load_config(cwd=tmp_path)
             client = harness_module.build_async_client(config)
             harness = harness_module.Harness(
                 config=config,

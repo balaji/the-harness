@@ -13,7 +13,7 @@ from the_harness.prompt.instructions import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
     from the_harness.skills.skill import Skill
@@ -130,6 +130,7 @@ def build_system_prompt(  # noqa: PLR0913
     skills: Mapping[str, Skill] | None = None,
     user_config_dir: Path | None = None,
     include_user_global: bool = True,
+    extra_files: Sequence[Path] = (),
     max_file_chars: int = DEFAULT_MAX_FILE_CHARS,
     max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS,
     workspace_env: WorkspaceEnvironment | None = None,
@@ -146,6 +147,7 @@ def build_system_prompt(  # noqa: PLR0913
             resolve_git_root=False,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            extra_files=extra_files,
             max_file_chars=max_file_chars,
             max_total_chars=max_total_chars,
         )

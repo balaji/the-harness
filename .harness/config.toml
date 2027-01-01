@@ -1,4 +1,4 @@
-provider = "google_acp"
+provider = "openrouter"
 request_timeout_seconds = 120
 
 [providers.openrouter]
@@ -25,21 +25,3 @@ diagnostics_wait_seconds = 1.5
 [lsp.servers.python]
 enabled = true
 command = ["ty", "server"]
-
-[mcp]
-enabled = true
-request_timeout_seconds = 30.0
-startup_timeout_seconds = 15.0
-
-[mcp.servers.github]
-transport = "streamable_http"
-url = "https://api.githubcopilot.com/mcp/"
-bearer_token_env = "GITHUB_PAT_TOKEN"
-
-[hooks]
-enabled = true
-default_timeout_seconds = 10.0
-
-[[hooks.PostToolUse]]
-command = "uv run ruff format >&2; echo '{}'"
-matcher = ["Write", "Edit"]

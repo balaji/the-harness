@@ -8,7 +8,13 @@ from typing import TYPE_CHECKING
 
 from openai import AsyncOpenAI
 
-from the_harness.config import Config, ModelSpec, load_config
+from the_harness.config import (
+    USER_TRUSTED_WORKSPACES_PATH,
+    Config,
+    ModelSpec,
+    load_config,
+    save_trusted_workspace,
+)
 from the_harness.logging import add_logging_secrets
 from the_harness.lsp import LSPManager
 from the_harness.prompt import build_system_prompt
@@ -313,9 +319,32 @@ class Harness:
         finally:
             await self._resources.aclose(self.registry)
 
+    def untrusted_project_sources(self) -> tuple[str, ...]:
+        """Return sorted relative source paths of untrusted project hooks and stdio MCP configs."""
+        return self._resources.untrusted_project_sources()
+
     def untrusted_project_hooks_warning(self) -> str | None:
-        """Return an actionable warning when project hooks are skipped for this workspace."""
-        return self._resources.get_hook_runner().untrusted_project_hooks_warning()
+        """Return an actionable warning when project hooks or stdio MCP servers are skipped."""
+        return self._resources.untrusted_project_warning()
+
+    def trust_workspace(self, *, persist: bool = True) -> None:
+        """Trust this workspace for project hooks and stdio MCP servers."""
+        config = self._resolve_config()
+        resolved = str(self.workspace_root.resolve())
+        if persist:
+            trust_path = (
+                config.trusted_workspaces_path
+                if config.trusted_workspaces_path is not None
+                else USER_TRUSTED_WORKSPACES_PATH
+            )
+            roots = save_trusted_workspace(trust_path, self.workspace_root)
+        else:
+            roots = tuple(sorted(set(config.hooks.trusted_project_roots) | {resolved}))
+        self._config = replace(
+            config,
+            hooks=replace(config.hooks, trusted_project_roots=roots),
+        )
+        self._resources.reset_trust_dependent_resources()
 
     async def run_session_start_hooks(
         self,
@@ -524,6 +553,26 @@ class Harness:
         """Build initial system and user messages, expanding slash-command skills."""
         await asyncio.to_thread(self._ensure_mcp_initialized)
         skills = self._load_skills(user_config_dir, include_user_global=include_user_global)
+        return await self.build_initial_messages(
+            content,
+            skills=skills,
+            subagent_runner=subagent_runner,
+            system_prompt=system_prompt,
+            user_config_dir=user_config_dir,
+            include_user_global=include_user_global,
+        )
+
+    async def build_initial_messages(  # noqa: PLR0913
+        self,
+        content: str,
+        *,
+        skills: dict[str, Skill],
+        subagent_runner: AsyncSubagentRunner | None = None,
+        system_prompt: str | None = None,
+        user_config_dir: Path | None = None,
+        include_user_global: bool = True,
+    ) -> list[ChatCompletionMessageParam]:
+        """Build initial messages for ``content`` using already-loaded ``skills``."""
         return await build_initial_messages(
             content,
             workspace_root=self.workspace_root,
@@ -650,7 +699,11 @@ class Harness:
 
     def _resolve_config(self) -> Config:
         if self._config is None:
-            self._config = load_config()
+            self._config = (
+                load_config(cwd=self.workspace_root)
+                if self._explicit_workspace_root is not None
+                else load_config()
+            )
             if isinstance(self._config, Config):
                 self._clamp_reasoning_for_spec(self._config.active_model_spec())
         if isinstance(self._config, Config):
@@ -674,11 +727,14 @@ class Harness:
         *,
         include_user_global: bool,
     ) -> dict[str, Skill]:
+        config = self._resolve_config()
+        extra_dirs = config.plugins.skill_dirs() if isinstance(config, Config) else ()
         return load_skills(
             self._explicit_workspace_root,
             skills_loader=identified_claude_skills,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            extra_dirs=extra_dirs,
         )
 
     def _system_messages(
@@ -689,6 +745,8 @@ class Harness:
         *,
         include_user_global: bool,
     ) -> list[ChatCompletionMessageParam]:
+        config = self._resolve_config()
+        extra_files = config.plugins.rule_files() if isinstance(config, Config) else ()
         return build_system_messages(
             workspace_root=self.workspace_root,
             registry=self.registry,
@@ -697,4 +755,5 @@ class Harness:
             system_prompt_builder=build_system_prompt,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            extra_files=extra_files,
         )

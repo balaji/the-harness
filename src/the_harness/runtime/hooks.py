@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from the_harness.config.hooks_models import HookDefinition, HooksConfig
+    from the_harness.config.mcp_models import MCPConfig
     from the_harness.runtime.events import ToolCallStatus, TurnComplete
     from the_harness.session import Session, ToolCallRecord
     from the_harness.tools.protocol import Tool
@@ -63,6 +64,36 @@ class PostToolHookOutcome:
     results: tuple[HookRunResult, ...] = ()
 
 
+def _display_source_path(path: Path | None, workspace_root: Path, fallback: str) -> str:
+    if path is None:
+        return fallback
+    try:
+        return path.resolve().relative_to(workspace_root.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def collect_untrusted_source_paths(
+    hooks_config: HooksConfig,
+    mcp_config: MCPConfig | None,
+    workspace_root: Path,
+) -> tuple[str, ...]:
+    """Return sorted relative source paths for untrusted project hooks and stdio MCP servers."""
+    trusted = hooks_config.is_project_trusted(workspace_root)
+    if trusted:
+        return ()
+    paths = [
+        _display_source_path(hook.source_path, workspace_root, ".agents/hooks.json")
+        for hook in hooks_config.skipped_project_hooks(workspace_root)
+    ]
+    if mcp_config is not None:
+        paths.extend(
+            _display_source_path(server.source_path, workspace_root, ".agents/mcp_config.json")
+            for server in mcp_config.skipped_untrusted_servers(trust_project_stdio=False).values()
+        )
+    return tuple(sorted(set(paths)))
+
+
 def format_untrusted_project_hooks_warning(
     hooks_config: HooksConfig,
     workspace_root: Path,
@@ -71,13 +102,46 @@ def format_untrusted_project_hooks_warning(
     skipped = hooks_config.skipped_project_hooks(workspace_root)
     if not skipped:
         return None
+    sources = sorted(
+        {
+            _display_source_path(hook.source_path, workspace_root, ".agents/hooks.json")
+            for hook in skipped
+        }
+    )
     count = len(skipped)
     noun = "hook" if count == 1 else "hooks"
+    source_list = ", ".join(sources)
     return (
-        f"Skipped {count} untrusted project {noun} from .harness/config.toml for "
-        f"'{workspace_root}'. To opt in, add this path to '[hooks] trusted_project_roots' "
-        "or set 'allow_project_hooks = true' in ~/.config/the-harness/config.toml "
-        "(or export HARNESS_ALLOW_PROJECT_HOOKS=1)."
+        f"Skipped {count} untrusted project {noun} from {source_list} for "
+        f"'{workspace_root}'. Restart in the TUI to approve workspace trust, add this path "
+        "to ~/.config/the-harness/trusted_workspaces.json, or export HARNESS_ALLOW_PROJECT_HOOKS=1."
+    )
+
+
+def format_untrusted_project_mcp_warning(
+    mcp_config: MCPConfig,
+    workspace_root: Path,
+    *,
+    trusted: bool,
+) -> str | None:
+    """Return an actionable warning when project/plugin stdio MCP servers are skipped."""
+    skipped = mcp_config.skipped_untrusted_servers(trust_project_stdio=trusted)
+    if not skipped:
+        return None
+    sources = sorted(
+        {
+            _display_source_path(server.source_path, workspace_root, ".agents/mcp_config.json")
+            for server in skipped.values()
+        }
+    )
+    count = len(skipped)
+    noun = "server" if count == 1 else "servers"
+    names = ", ".join(sorted(skipped))
+    source_list = ", ".join(sources)
+    return (
+        f"Skipped {count} untrusted project stdio MCP {noun} ({names}) from {source_list} for "
+        f"'{workspace_root}'. Restart in the TUI to approve workspace trust, add this path "
+        "to ~/.config/the-harness/trusted_workspaces.json, or export HARNESS_ALLOW_PROJECT_HOOKS=1."
     )
 
 
@@ -312,13 +376,21 @@ class HookRunner:
         payload["risk_tier"] = tool.risk_tier
         return payload
 
-    def _build_env(self, event_name: str, session_id: str, tool_name: str | None) -> dict[str, str]:
+    def _build_env(
+        self,
+        event_name: str,
+        session_id: str,
+        tool_name: str | None,
+        extra_env: tuple[tuple[str, str], ...] = (),
+    ) -> dict[str, str]:
         env = dict(os.environ)
         env["HARNESS_HOOK_EVENT"] = event_name
         env["HARNESS_SESSION_ID"] = session_id
         env["HARNESS_WORKSPACE_ROOT"] = str(self._workspace_root)
         if tool_name is not None:
             env["HARNESS_TOOL_NAME"] = tool_name
+        if extra_env:
+            env.update(extra_env)
         return env
 
     async def _run_non_blocking_hooks(
@@ -329,13 +401,16 @@ class HookRunner:
         tool_name: str | None,
     ) -> tuple[HookRunResult, ...]:
         encoded = json.dumps(payload)
-        env = self._build_env(payload["hook_event"], payload["session_id"], tool_name)
         secrets = self._get_secrets()
         results: list[HookRunResult] = []
         for hook in hooks:
+            hook_cwd = hook.cwd if hook.cwd is not None else self._workspace_root
+            env = self._build_env(
+                payload["hook_event"], payload["session_id"], tool_name, hook.extra_env
+            )
             proc = await run_shell_process(
                 hook.command,
-                self._workspace_root,
+                hook_cwd,
                 hook.timeout_seconds,
                 stdin_data=encoded,
                 env=env,
@@ -379,12 +454,14 @@ class HookRunner:
         env: dict[str, str],
     ) -> HookRunResult:
         secrets = self._get_secrets()
+        hook_cwd = hook.cwd if hook.cwd is not None else self._workspace_root
+        hook_env = {**env, **dict(hook.extra_env)} if hook.extra_env else env
         proc = await run_shell_process(
             hook.command,
-            self._workspace_root,
+            hook_cwd,
             hook.timeout_seconds,
             stdin_data=encoded_payload,
-            env=env,
+            env=hook_env,
         )
         if proc.timed_out or proc.error:
             reason = _sanitize(proc.error or f"timed out after {hook.timeout_seconds}s", secrets)

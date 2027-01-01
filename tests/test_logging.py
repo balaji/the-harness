@@ -82,6 +82,7 @@ def _restore_logging_state() -> Iterator[None]:
 
 def _config() -> Any:
     return load_config(
+        cwd=Path("/nonexistent/workspace"),
         env={"OPENROUTER_API_KEY": "test-key"},
         user_config_path=Path("/nonexistent/user.toml"),
         project_config_path=Path("/nonexistent/project.toml"),
@@ -297,7 +298,7 @@ class TestSecretRedaction:
 
 class TestOperationalLoggingAndCliInvariants:
     def test_get_lsp_tool_logs_connect_and_error(self, caplog: pytest.LogCaptureFixture) -> None:
-        harness = harness_module.Harness()
+        harness = harness_module.Harness(config=_config())
         with (
             caplog.at_level(logging.INFO, logger=harness_module.__name__),
             patch.object(harness_module, "LSPManager", return_value=SimpleNamespace()),
@@ -310,7 +311,7 @@ class TestOperationalLoggingAndCliInvariants:
         )
 
         caplog.clear()
-        harness = harness_module.Harness()
+        harness = harness_module.Harness(config=_config())
         with (
             caplog.at_level(logging.INFO, logger=harness_module.__name__),
             patch.object(harness_module, "LSPManager", side_effect=RuntimeError("boom")),

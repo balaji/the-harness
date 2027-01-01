@@ -10,7 +10,13 @@ from the_harness.config import Config, ConfigError
 from the_harness.lsp import build_server_specs
 from the_harness.mcp import MCPManager
 from the_harness.mcp import build_server_specs as build_mcp_server_specs
-from the_harness.runtime import HookRunner, PermissionPolicy
+from the_harness.runtime import (
+    HookRunner,
+    PermissionPolicy,
+    collect_untrusted_source_paths,
+    format_untrusted_project_hooks_warning,
+    format_untrusted_project_mcp_warning,
+)
 from the_harness.tools import (
     BackgroundTaskManager,
     SandboxSpec,
@@ -236,12 +242,49 @@ class HarnessResources:
             finally:
                 self._close_lsp_if_owned()
 
+    def untrusted_project_sources(self) -> tuple[str, ...]:
+        """Return sorted relative paths of untrusted project hooks and stdio MCP configs."""
+        config = self._resolve_config()
+        if not isinstance(config, Config):
+            return ()
+        return collect_untrusted_source_paths(config.hooks, config.mcp, self._workspace_root)
+
+    def untrusted_project_warning(self) -> str | None:
+        """Return combined warning text for skipped untrusted hooks and stdio MCP servers."""
+        config = self._resolve_config()
+        if not isinstance(config, Config):
+            return None
+        trusted = config.hooks.is_project_trusted(self._workspace_root)
+        parts = [
+            msg
+            for msg in (
+                format_untrusted_project_hooks_warning(config.hooks, self._workspace_root),
+                format_untrusted_project_mcp_warning(
+                    config.mcp, self._workspace_root, trusted=trusted
+                ),
+            )
+            if msg is not None
+        ]
+        return "\n".join(parts) if parts else None
+
+    def reset_trust_dependent_resources(self) -> None:
+        """Reset cached hook runner and MCP initialization after workspace trust changes."""
+        self._hook_runner = None
+        if not self._mcp_initialized or not self._registered_mcp_tools:
+            self._mcp_initialized = False
+
     def _get_or_create_mcp_manager(self, config: Config) -> MCPManager | None:
         if self._mcp_manager is not None:
             return self._mcp_manager
         if not isinstance(config, Config) or not config.mcp.enabled:
             return None
-        mappings = config.mcp.to_spec_mappings()
+        trust_project_stdio = config.hooks.is_project_trusted(self._workspace_root)
+        mcp_warning = format_untrusted_project_mcp_warning(
+            config.mcp, self._workspace_root, trusted=trust_project_stdio
+        )
+        if mcp_warning is not None:
+            logger.warning("%s", mcp_warning)
+        mappings = config.mcp.to_spec_mappings(trust_project_stdio=trust_project_stdio)
         if not mappings:
             return None
         specs = build_mcp_server_specs(mappings, self._workspace_root)

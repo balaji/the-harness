@@ -18,6 +18,9 @@ from the_harness.runtime import (
     BackendError,
     TurnComplete,
     TurnError,
+    UserInputOption,
+    UserInputQuestion,
+    UserInputRequest,
     allowed_reasoning_efforts,
     count_user_turns,
     estimate_session_tokens,
@@ -227,24 +230,79 @@ class HarnessTuiApp(App[None]):
             self._session = await asyncio.to_thread(self._create_session)
         else:
             await self._hydrate_current_session()
-        untrusted_warning = self._harness.untrusted_project_hooks_warning()
-        if untrusted_warning is not None:
-            transcript = self.query_one("#transcript", TranscriptView)
-            await mount_notice(transcript, f"[warning] {untrusted_warning}", "notice-warning")
-        await self._harness.run_session_start_hooks(
-            self._session,
-            resumed=was_resumed,
-            source="resume" if was_resumed else "new",
-        )
         skills = await asyncio.to_thread(
             identified_claude_skills,
             workspace_root=self._harness.workspace_root,
             user_config_dir=self._user_config_dir,
             include_user_global=self._include_user_global,
+            extra_dirs=self._harness.config.plugins.skill_dirs(),
         )
         self.query_one("#composer", PromptComposer).set_slash_commands(build_slash_commands(skills))
         self._sync_model_status()
         self._refresh_git_branch()
+        untrusted_sources = self._harness.untrusted_project_sources()
+        if untrusted_sources:
+            self._start_workspace_trust_flow(untrusted_sources, was_resumed=was_resumed)
+        else:
+            await self._harness.run_session_start_hooks(
+                self._session,
+                resumed=was_resumed,
+                source="resume" if was_resumed else "new",
+            )
+
+    @work(exclusive=True, group="workspace-trust")
+    async def _start_workspace_trust_flow(
+        self, sources: tuple[str, ...], *, was_resumed: bool
+    ) -> None:
+        await self._prompt_workspace_trust(sources)
+        if self._session is not None:
+            await self._harness.run_session_start_hooks(
+                self._session,
+                resumed=was_resumed,
+                source="resume" if was_resumed else "new",
+            )
+
+    async def _prompt_workspace_trust(self, sources: tuple[str, ...]) -> None:
+        source_list = ", ".join(sources)
+        request = UserInputRequest(
+            request_id="workspace-trust",
+            message=(
+                f"Workspace '{self._harness.workspace_root}' contains project-level "
+                f"executable config(s): {source_list}."
+            ),
+            questions=(
+                UserInputQuestion(
+                    key="trust",
+                    prompt="Do you trust this workspace to run project hooks and stdio MCP servers?",
+                    options=(
+                        UserInputOption(
+                            value="trust",
+                            label="Trust and enable",
+                            description="Save to ~/.config/the-harness/trusted_workspaces.json",
+                        ),
+                        UserInputOption(
+                            value="restrict",
+                            label="Stay restricted",
+                            description="Skip project hooks and stdio MCP servers for this session",
+                        ),
+                    ),
+                    required=True,
+                ),
+            ),
+        )
+        response = await self._overlays.request_user_input(request)
+        transcript = self.query_one("#transcript", TranscriptView)
+        if response.action == "accept" and response.answers.get("trust") == "trust":
+            await asyncio.to_thread(self._harness.trust_workspace)
+            await mount_notice(
+                transcript,
+                f"Trusted workspace '{self._harness.workspace_root}' ({source_list}).",
+                "notice-info",
+            )
+            return
+        untrusted_warning = self._harness.untrusted_project_hooks_warning()
+        if untrusted_warning is not None:
+            await mount_notice(transcript, f"[warning] {untrusted_warning}", "notice-warning")
 
     async def on_unmount(self) -> None:
         """Close harness resources asynchronously, restore logging, and restore approvals."""

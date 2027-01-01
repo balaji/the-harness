@@ -1,16 +1,24 @@
 import asyncio
-from typing import TYPE_CHECKING
+from pathlib import Path
+
+import pytest
 
 from the_harness import harness as harness_module
+from the_harness.config import load_config
 from the_harness.skills.loader import identified_claude_skills
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-    import pytest
 
 
 class TestMessages:
+    @pytest.fixture(autouse=True)
+    def _isolate_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cfg = load_config(
+            cwd=Path("/nonexistent/workspace"),
+            user_config_path=Path("/nonexistent/user.toml"),
+            project_config_path=Path("/nonexistent/project.toml"),
+            env={"OPENROUTER_API_KEY": "test-key"},
+        )
+        monkeypatch.setattr(harness_module, "load_config", lambda **_kwargs: cfg)
+
     def _use_skills(self, monkeypatch: pytest.MonkeyPatch, skills_dir: Path) -> None:
         monkeypatch.setattr(
             harness_module,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from textual import events
@@ -37,6 +37,12 @@ async def _wait_for_idle(app: HarnessTuiApp, *, timeout_seconds: float = 45.0) -
         elapsed += step
         if elapsed >= timeout_seconds:
             raise TimeoutError("Timed out waiting for TUI turn to finish")
+
+
+def _expand_card(card: ToolCard) -> None:
+    """Expand a collapsed ``ToolCard`` to its full output/diff body."""
+    while card.expansion != "full" and card.is_expandable:
+        card.toggle_collapsed()
 
 
 def _build_app(
@@ -199,6 +205,8 @@ def test_tui_tool_cards_read_edit_and_colored_diff(
             assert diff_cards, f"Expected a diff card, got {[c.tool_name for c in cards]}"
 
             diff_card = diff_cards[0]
+            _expand_card(diff_card)
+            await pilot.pause()
             body = diff_card.query_one(".tool-card-body", Static).render()
             plain = str(body)
             assert "-retries = 3" in plain
@@ -258,6 +266,27 @@ async def _wait_for_prompt_or_idle(
     raise TimeoutError("Timed out waiting for approval prompt or idle turn")
 
 
+async def _approve_until_idle(
+    app: HarnessTuiApp,
+    pilot: Any,
+    *,
+    timeout_seconds: float = 60.0,
+) -> None:
+    """Click allow-once on any approval prompt until the turn finishes."""
+    composer = app.query_one("#composer", PromptComposer)
+    elapsed = 0.0
+    step = 0.1
+    while elapsed < timeout_seconds:
+        if app.query(ApprovalPrompt):
+            await pilot.click("#approval-allow-once")
+            await pilot.pause()
+        elif not composer.is_busy and elapsed >= 0.2:
+            return
+        await asyncio.sleep(step)
+        elapsed += step
+    raise TimeoutError("Timed out waiting for TUI turn to finish")
+
+
 def test_tui_deny_with_feedback_revise_and_approve(
     tmp_path: Path,
     eval_config: Config,
@@ -288,7 +317,7 @@ def test_tui_deny_with_feedback_revise_and_approve(
 
             assert await _wait_for_prompt_or_idle(app), "Expected revised approval prompt"
             await pilot.click("#approval-allow-once")
-            await _wait_for_idle(app, timeout_seconds=60.0)
+            await _approve_until_idle(app, pilot)
             await pilot.pause()
 
             updated = target.read_text(encoding="utf-8")
@@ -430,6 +459,9 @@ def test_tui_tool_card_redacts_secret_output(
 
             cards = list(app.query(ToolCard))
             assert cards, "Expected at least one ToolCard"
+            for card in cards:
+                _expand_card(card)
+            await pilot.pause()
             rendered_bodies = [
                 str(card.query_one(".tool-card-body", Static).render()) for card in cards
             ]

@@ -83,7 +83,9 @@ from the_harness.runtime.hooks import (
     PreToolHookOutcome,
     SessionStartSource,
     append_hook_annotations,
+    collect_untrusted_source_paths,
     format_untrusted_project_hooks_warning,
+    format_untrusted_project_mcp_warning,
 )
 from the_harness.runtime.loop import (
     DEFAULT_MAX_TURNS,
@@ -260,6 +262,7 @@ __all__ = [
     "cache_hit_ratio",
     "clamp_reasoning_effort",
     "classify_execution_result",
+    "collect_untrusted_source_paths",
     "count_user_turns",
     "create_cli_backend",
     "current_subagent_emitter",
@@ -275,6 +278,7 @@ __all__ = [
     "format_turn_preview",
     "format_unsupported_vision_error",
     "format_untrusted_project_hooks_warning",
+    "format_untrusted_project_mcp_warning",
     "format_usage_summary",
     "format_usd",
     "has_stale_turn_usage",

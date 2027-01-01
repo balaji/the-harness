@@ -54,6 +54,7 @@ class ToolContext:
     result_images: list[ImagePayload] = field(default_factory=list)
     user_config_dir: Path | None = None
     include_user_global: bool = True
+    extra_skill_dirs: tuple[Path, ...] = ()
     sandbox: SandboxSpec = field(default_factory=SandboxSpec)
 
 

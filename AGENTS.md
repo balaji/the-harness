@@ -30,6 +30,9 @@
 - Use lazy `%`-formatting in log calls (e.g. `logger.warning("Failed %s: %s", path, exc)`) instead of f-strings, and never intentionally log secrets or API keys (`SecretRedactionFilter` is defense-in-depth).
 - Preserve `propagate = True` on `the_harness` loggers so `pytest`'s `caplog` works, and restore logger state in tests that call `configure_logging()`.
 
+## Testing
+- Run the unit test suite in parallel: `uv run pytest -n auto` (parallelized with `pytest-xdist`). Tests must stay isolated so they remain safe to run across workers.
+
 ## Evaluations
 - Whenever you add a new feature, tool, or user-facing capability to the harness, add corresponding live LLM eval tests under `evals/` (using `evals/harness.py`) alongside unit tests under `tests/`.
 - Keep `evals/` isolated from default offline `uv run pytest` (marked with `pytest.mark.eval` and run explicitly via `uv run pytest evals -v`).

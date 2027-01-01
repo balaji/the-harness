@@ -15,7 +15,7 @@ Create a well-structured pull request for `the-harness`.
 
 Usage: `/create-pr [--skip-verify]`
 
-- `--skip-verify` (optional): Skip running the verification commands in Step 2 (`uv run ruff format --check`, `uv run pytest`, `uv run pytest evals -v`). Also apply this mode when the user explicitly asks to skip verification (e.g. "skip checks", "already ran tests").
+- `--skip-verify` (optional): Skip running the verification commands in Step 2 (`uv run ruff format --check`, `uv run pytest -n auto`, `uv run pytest evals -v`). Also apply this mode when the user explicitly asks to skip verification (e.g. "skip checks", "already ran tests").
 - Even with `--skip-verify`, still perform the lightweight diff-based review in Step 2.
 
 ## Steps
@@ -33,7 +33,7 @@ Usage: `/create-pr [--skip-verify]`
    - Ensure unit tests (`tests/`) and, for new features, tools, or user-facing capabilities, live evals (`evals/`) are added/updated; update `docs/REFERENCE.md` for user-facing changes, `docs/ARCHITECTURE.md` for boundary/flow changes, and `docs/decisions/` when a core design contract changes.
    - Run verification commands unless `--skip-verify` was passed (and do not re-run a check that already passed earlier in the current session against the unchanged working tree):
      - Check formatting: `uv run ruff format --check`
-     - Run the unit test suite: `uv run pytest`
+     - Run the unit test suite in parallel: `uv run pytest -n auto` (uses `pytest-xdist`; do not run it serially)
      - Run the live LLM eval suite: `uv run pytest evals -v` (if provider API credentials are unavailable in the environment, note that explicitly in the PR).
 
 3. **Draft the PR body**

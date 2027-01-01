@@ -172,6 +172,8 @@ def _handle_advanced_request(req_id: Any, method: str, scenario: str, workspace:
         _send_prepare_call_hierarchy(req_id, workspace)
     elif method == "callHierarchy/incomingCalls" and scenario == "call_hierarchy":
         _send_incoming_calls(req_id, workspace)
+    elif method == "callHierarchy/outgoingCalls" and scenario == "call_hierarchy":
+        _send_outgoing_calls(req_id, workspace)
     else:
         return False
     return True
@@ -237,6 +239,28 @@ def _send_incoming_calls(req_id: Any, workspace: Path) -> None:
                         "selectionRange": _range(3, 4),
                     },
                     "fromRanges": [_range(4, 11)],
+                }
+            ],
+        }
+    )
+
+
+def _send_outgoing_calls(req_id: Any, workspace: Path) -> None:
+    _send(
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": [
+                {
+                    "to": {
+                        "name": "apply_tax",
+                        "kind": 12,
+                        "detail": "(subtotal: int, tax: int) -> int",
+                        "uri": (workspace / "utils.py").resolve().as_uri(),
+                        "range": _range(1, 4),
+                        "selectionRange": _range(1, 4),
+                    },
+                    "fromRanges": [_range(1, 11)],
                 }
             ],
         }

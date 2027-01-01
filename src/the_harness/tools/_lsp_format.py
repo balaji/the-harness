@@ -89,13 +89,9 @@ def format_workspace_symbols(result: Any, workspace_root: Path) -> str:
     """Format ``workspace/symbol`` results as bounded workspace-relative locations."""
     if not isinstance(result, list) or not result:
         return "No workspace symbols found"
-    lines: list[str] = []
-    for sym in result:
-        if len(lines) > MAX_SYMBOLS:
-            break
-        rendered = _format_workspace_symbol(sym, workspace_root)
-        if rendered:
-            lines.append(rendered)
+    lines = [
+        rendered for sym in result if (rendered := _format_workspace_symbol(sym, workspace_root))
+    ]
     if not lines:
         return "No workspace symbols found"
     if len(lines) > MAX_SYMBOLS:
@@ -108,9 +104,7 @@ def format_call_hierarchy_items(result: Any, workspace_root: Path) -> str:
     """Format ``prepareCallHierarchy`` items (single item, list, or null)."""
     items = _as_call_hierarchy_items(result)
     lines = [
-        rendered
-        for item in items[: MAX_SYMBOLS + 1]
-        if (rendered := format_call_hierarchy_item(item, workspace_root))
+        rendered for item in items if (rendered := format_call_hierarchy_item(item, workspace_root))
     ]
     if not lines:
         return "No call hierarchy item found"
@@ -269,8 +263,6 @@ def _format_call_entries(
         return empty_message
     lines: list[str] = []
     for entry in result:
-        if len(lines) > MAX_SYMBOLS:
-            break
         if not isinstance(entry, dict):
             continue
         rendered = format_call_hierarchy_item(entry.get(item_key), workspace_root)

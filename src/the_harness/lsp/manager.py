@@ -393,7 +393,10 @@ def _require_provider(
     capabilities = getattr(client, "capabilities", None)
     if capabilities is None:
         return
-    if not isinstance(capabilities, dict) or not capabilities.get(provider):
+    if not isinstance(capabilities, dict) or provider not in capabilities:
+        raise LSPCapabilityError(repr(server_name), provider)
+    value = capabilities[provider]
+    if value is False or value is None:
         raise LSPCapabilityError(repr(server_name), provider)
 
 

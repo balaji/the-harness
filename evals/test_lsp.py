@@ -308,6 +308,88 @@ def test_lsp_call_hierarchy_reports_callers(tmp_path: Path, eval_config: Config)
     assert "checkout.py" in run.final_content, run.summary()
 
 
+def test_lsp_prepare_call_hierarchy_returns_symbol_details(
+    tmp_path: Path, eval_config: Config
+) -> None:
+    """Verify ``prepareCallHierarchy`` resolves a symbol's call hierarchy item."""
+    _write_files(
+        tmp_path,
+        {
+            "pricing.py": (
+                "def compute_total(subtotal: int, tax: int) -> int:\n    return subtotal + tax\n"
+            ),
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+    lsp_tool = _make_lsp_tool("call_hierarchy", tmp_path)
+    try:
+        run = run_eval(
+            prompt=(
+                "Resolve the call hierarchy entry for `compute_total` in `pricing.py` at "
+                "line 1, character 5 using the language server. Report the symbol kind, "
+                "name, and its file path and line number. Do not modify any files."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+            lsp_tool=lsp_tool,
+        )
+    finally:
+        lsp_tool.close()
+
+    assert run.error is None, run.summary()
+    assert run.final_content, run.summary()
+    assert run.calls_for("Write") == [], run.summary()
+    assert snapshot_workspace(tmp_path) == before, run.summary()
+    calls = _calls_for_op(run.calls_for("LSP"), "prepareCallHierarchy")
+    assert calls, run.summary()
+    assert any(
+        not c.is_error and "Function compute_total" in c.result and "pricing.py:1:5" in c.result
+        for c in calls
+    ), run.summary()
+    assert "pricing.py" in run.final_content, run.summary()
+
+
+def test_lsp_call_hierarchy_reports_callees(tmp_path: Path, eval_config: Config) -> None:
+    """Verify ``outgoingCalls`` reports callees of the selected function."""
+    _write_files(
+        tmp_path,
+        {
+            "utils.py": (
+                "def apply_tax(subtotal: int, tax: int) -> int:\n    return subtotal + tax\n"
+            ),
+            "pricing.py": (
+                "from utils import apply_tax\n\n\n"
+                "def compute_total(subtotal: int, tax: int) -> int:\n"
+                "    return apply_tax(subtotal, tax)\n"
+            ),
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+    lsp_tool = _make_lsp_tool("call_hierarchy", tmp_path)
+    try:
+        run = run_eval(
+            prompt=(
+                "Determine which helper functions `compute_total` (defined in `pricing.py` "
+                "at line 4, character 5) calls using the language server, and report each "
+                "callee's file path and line number. Do not modify any files."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+            lsp_tool=lsp_tool,
+        )
+    finally:
+        lsp_tool.close()
+
+    assert run.error is None, run.summary()
+    assert run.final_content, run.summary()
+    assert run.calls_for("Write") == [], run.summary()
+    assert snapshot_workspace(tmp_path) == before, run.summary()
+    calls = _calls_for_op(run.calls_for("LSP"), "outgoingCalls")
+    assert calls, run.summary()
+    assert any(not c.is_error and "utils.py:2:5" in c.result for c in calls), run.summary()
+    assert "utils.py" in run.final_content, run.summary()
+
+
 def test_write_diagnostics_triggers_self_correction(tmp_path: Path, eval_config: Config) -> None:
     """Verify Write-triggered diagnostics lead the agent to fix ``calculator.py``."""
     target = tmp_path / "calculator.py"

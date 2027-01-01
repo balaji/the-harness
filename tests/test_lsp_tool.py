@@ -6,6 +6,7 @@ from pathlib import Path
 
 from the_harness.lsp import LSPManager, LSPServerSpec, StdioLSPClient
 from the_harness.tools._lsp_format import (
+    MAX_SYMBOLS,
     format_call_hierarchy_items,
     format_diagnostics,
     format_document_symbols,
@@ -149,6 +150,46 @@ class TestFormatters:
         )
         assert format_incoming_calls([], tmp_path) == "No incoming calls found"
         assert format_outgoing_calls([], tmp_path) == "No outgoing calls found"
+
+    def test_new_formatters_report_accurate_omitted_counts(self, tmp_path: Path) -> None:
+        target = tmp_path / "pkg" / "mod.py"
+        extra = 7
+        total = MAX_SYMBOLS + extra
+        symbols = [
+            {
+                "name": f"sym{i}",
+                "kind": 12,
+                "location": {
+                    "uri": target.as_uri(),
+                    "range": {"start": {"line": i, "character": 0}},
+                },
+            }
+            for i in range(total)
+        ]
+        workspace_out = format_workspace_symbols(symbols, tmp_path)
+        ws_lines = workspace_out.splitlines()
+        assert len(ws_lines) == MAX_SYMBOLS + 1
+        assert ws_lines[-1] == f"... ({extra} more symbols omitted)"
+
+        items = [
+            {
+                "name": f"fn{i}",
+                "kind": 12,
+                "uri": target.as_uri(),
+                "selectionRange": {"start": {"line": i, "character": 0}},
+            }
+            for i in range(total)
+        ]
+        prepared_lines = format_call_hierarchy_items(items, tmp_path).splitlines()
+        assert len(prepared_lines) == MAX_SYMBOLS + 1
+        assert prepared_lines[-1] == f"... ({extra} more call items omitted)"
+
+        incoming_out = format_incoming_calls(
+            [{"from": item, "fromRanges": []} for item in items], tmp_path
+        )
+        incoming_lines = incoming_out.splitlines()
+        assert len(incoming_lines) == MAX_SYMBOLS + 1
+        assert incoming_lines[-1] == f"... ({extra} more calls omitted)"
 
     def test_format_diagnostics_severity_and_cap(self, tmp_path: Path) -> None:
         target = tmp_path / "a.py"

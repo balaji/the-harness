@@ -187,6 +187,21 @@ class TestLSPManager:
             )
         manager.request(py_file, "textDocument/hover", {}, required_provider="hoverProvider")
 
+    def test_required_provider_accepts_empty_option_object(self, tmp_path: Path) -> None:
+        client = _FakeClient(capabilities={"implementationProvider": {}, "hoverProvider": False})
+        manager = LSPManager(tmp_path, client_factory=lambda *_: client)
+        py_file = tmp_path / "a.py"
+        py_file.write_text("x = 1\n", encoding="utf-8")
+
+        manager.request(
+            py_file,
+            "textDocument/implementation",
+            {},
+            required_provider="implementationProvider",
+        )
+        with pytest.raises(LSPCapabilityError, match="hoverProvider"):
+            manager.request(py_file, "textDocument/hover", {}, required_provider="hoverProvider")
+
     def test_workspace_request_routes_by_file_hint_and_fans_out(self, tmp_path: Path) -> None:
         clients: dict[str, _FakeClient] = {}
 

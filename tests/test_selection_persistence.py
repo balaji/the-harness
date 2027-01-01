@@ -216,3 +216,54 @@ class TestHarnessSelectionPersistence:
         harness.switch_model("openai:gpt-4o")
         harness.set_reasoning_effort(ReasoningEffort.high)
         assert harness.restore_persisted_selection() is False
+
+    def test_restore_ignores_persisted_provider_with_missing_api_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+        store = _store(tmp_path)
+        store.save_model(replace(_config(), provider="openai", model="gpt-4o"))
+        harness = Harness(config=_config(), selection_store=store)
+        harness._backends.preflight_verified_provider = "openrouter"
+
+        assert harness.restore_persisted_selection() is False
+        assert harness.config.provider == "openrouter"
+        assert harness.config.model == "anthropic/claude-haiku-4.5"
+        assert harness._backends.preflight_verified_provider == "openrouter"
+
+    def test_load_config_sets_explicit_selection_for_env_cli_and_toml(self, tmp_path: Path) -> None:
+        default_cfg = load_config(
+            cwd=tmp_path,
+            env={"OPENROUTER_API_KEY": "or-key"},
+            user_config_path=tmp_path / "missing-user.toml",
+            project_config_path=tmp_path / "missing-project.toml",
+        )
+        assert default_cfg.explicit_selection is False
+
+        env_cfg = load_config(
+            cwd=tmp_path,
+            env={"OPENROUTER_API_KEY": "or-key", "HARNESS_MODEL": "openai/gpt-4o-mini"},
+            user_config_path=tmp_path / "missing-user.toml",
+            project_config_path=tmp_path / "missing-project.toml",
+        )
+        assert env_cfg.explicit_selection is True
+
+        cli_cfg = load_config(
+            cwd=tmp_path,
+            env={"OPENROUTER_API_KEY": "or-key"},
+            cli_overrides={"model": "openai/gpt-4o-mini"},
+            user_config_path=tmp_path / "missing-user.toml",
+            project_config_path=tmp_path / "missing-project.toml",
+        )
+        assert cli_cfg.explicit_selection is True
+
+        user_toml = tmp_path / "user.toml"
+        user_toml.write_text('model = "openai/gpt-4o-mini"\n', encoding="utf-8")
+        toml_cfg = load_config(
+            cwd=tmp_path,
+            env={"OPENROUTER_API_KEY": "or-key"},
+            user_config_path=user_toml,
+            project_config_path=tmp_path / "missing-project.toml",
+        )
+        assert toml_cfg.explicit_selection is True

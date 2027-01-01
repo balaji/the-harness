@@ -88,7 +88,6 @@ class SelectionStore:
 
     def _write(self, payload: dict[str, Any]) -> None:
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
             _write_atomic(self.path, content)
         except OSError as exc:

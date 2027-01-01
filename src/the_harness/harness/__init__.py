@@ -755,15 +755,15 @@ class Harness:
             return False
         try:
             updated = resolve_model_config(old_config, f"{provider}:{model}")
+            connection_changed = updated.provider != old_config.provider
+            if connection_changed and not updated.is_cli_backend:
+                self._rebuild_client(updated)
         except ConfigError as exc:
             logger.info("Ignoring persisted model selection %s:%s: %s", provider, model, exc)
             return False
-        connection_changed = updated.provider != old_config.provider
         if connection_changed:
             self._backends.preflight_verified_provider = None
             self._backends.close_sync()
-            if not updated.is_cli_backend:
-                self._rebuild_client(updated)
         self._config = updated
         self._known_models.add((updated.provider, updated.model))
         if updated.is_cli_backend and updated.model != old_config.model:

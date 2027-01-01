@@ -90,6 +90,7 @@ class _ConfigState:
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
+    explicit_selection: bool = False
 
 
 def load_config(  # noqa: PLR0913
@@ -205,9 +206,11 @@ def _apply_toml_layer(  # noqa: PLR0913
     reject_models_table(data, path)
     reject_removed_tables(data, path)
     declared_providers.update(merge_providers(providers, data.get("providers"), path))
+    toml_provider = optional_str(data, "provider", path)
+    toml_model = optional_str(data, "model", path)
     return _ConfigState(
-        provider=optional_str(data, "provider", path) or state.provider,
-        model=optional_str(data, "model", path) or state.model,
+        provider=toml_provider or state.provider,
+        model=toml_model or state.model,
         base_url=optional_str(data, "base_url", path) or state.base_url,
         timeout=optional_positive_int(data, "request_timeout_seconds", path, state.timeout),
         context_safety_reserve=optional_positive_int(
@@ -227,6 +230,7 @@ def _apply_toml_layer(  # noqa: PLR0913
         ),
         notifications=merge_notifications_config(state.notifications, data, path),
         plugins=merge_plugins_config(state.plugins, data, path),
+        explicit_selection=state.explicit_selection or bool(toml_provider or toml_model),
     )
 
 
@@ -294,11 +298,14 @@ def _apply_env_overrides(
     providers: dict[str, ProviderProfile],
     state: _ConfigState,
 ) -> _ConfigState:
-    provider = env.get("HARNESS_PROVIDER", "").strip() or state.provider
+    env_provider = env.get("HARNESS_PROVIDER", "").strip()
+    provider = env_provider or state.provider
     model, base_url = _apply_openrouter_env_overrides(
         env, providers, provider, state.model, state.base_url
     )
-    model = env.get("HARNESS_MODEL", "").strip() or model
+    env_model = env.get("HARNESS_MODEL", "").strip()
+    model = env_model or model
+    openrouter_model = env.get("OPENROUTER_MODEL", "").strip() if provider == "openrouter" else ""
     base_url = env.get("HARNESS_BASE_URL", "").strip() or base_url
     timeout = _env_positive_int(env, "HARNESS_REQUEST_TIMEOUT_SECONDS", state.timeout)
     context_safety_reserve = _env_positive_int(
@@ -329,6 +336,9 @@ def _apply_env_overrides(
         sandbox=sandbox,
         notifications=state.notifications,
         plugins=state.plugins,
+        explicit_selection=(
+            state.explicit_selection or bool(env_provider or env_model or openrouter_model)
+        ),
     )
 
 
@@ -372,10 +382,10 @@ def _apply_cli_overrides(
 ) -> _ConfigState:
     if not cli_overrides:
         return state
-    provider = (
-        str(cli_overrides["provider"]).strip() if cli_overrides.get("provider") else state.provider
-    )
-    model = str(cli_overrides["model"]).strip() if cli_overrides.get("model") else state.model
+    cli_provider = str(cli_overrides["provider"]).strip() if cli_overrides.get("provider") else ""
+    provider = cli_provider or state.provider
+    cli_model = str(cli_overrides["model"]).strip() if cli_overrides.get("model") else ""
+    model = cli_model or state.model
     base_url = (
         str(cli_overrides["base_url"]).strip() if cli_overrides.get("base_url") else state.base_url
     )
@@ -404,6 +414,7 @@ def _apply_cli_overrides(
         sandbox=sandbox,
         notifications=state.notifications,
         plugins=state.plugins,
+        explicit_selection=state.explicit_selection or bool(cli_provider or cli_model),
     )
 
 
@@ -473,4 +484,5 @@ def _build_config(
         notifications=state.notifications,
         plugins=state.plugins,
         trusted_workspaces_path=trusted_workspaces_path,
+        explicit_selection=state.explicit_selection,
     )

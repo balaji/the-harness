@@ -1,6 +1,6 @@
 # 0009. Stdlib MCP Client and Namespaced Tool Registration
 
-- **Status:** Accepted
+- **Status:** Accepted (connection timing amended by [0011](0011-lazy-mcp-connect-at-first-turn.md))
 - **Date:** 2026-12-29
 
 ## Context

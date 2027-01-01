@@ -241,6 +241,7 @@ class HarnessTuiApp(App[None]):
         self.query_one("#composer", PromptComposer).set_slash_commands(build_slash_commands(skills))
         self._sync_model_status()
         self._refresh_git_branch()
+        self._warm_mcp_tools()
         untrusted_sources = self._harness.untrusted_project_sources()
         if untrusted_sources:
             self._start_workspace_trust_flow(untrusted_sources, was_resumed=was_resumed)
@@ -797,6 +798,10 @@ class HarnessTuiApp(App[None]):
     async def _refresh_git_branch(self) -> None:
         branch = await asyncio.to_thread(self._git_branch_detector, self._harness.workspace_root)
         self.query_one("#status-bar", StatusBar).update_fields(git_branch=branch)
+
+    @work(exclusive=True, group="mcp-warmup")
+    async def _warm_mcp_tools(self) -> None:
+        await asyncio.to_thread(self._harness.warm_mcp_tools)
 
     @work(exclusive=True, group="turn")
     async def _run_clear(self) -> None:

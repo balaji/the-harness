@@ -635,6 +635,35 @@ class TestBuiltinSlashCommands:
         asyncio.run(_run())
         assert client.requests == []
 
+    def test_tui_composer_usable_while_mcp_warmup_blocks(
+        self, tmp_path: Path, monkeypatch: Any
+    ) -> None:
+        client = FakeStreamClient([])
+        started = threading.Event()
+        release = threading.Event()
+
+        def _slow_warm_mcp() -> None:
+            started.set()
+            release.wait(timeout=5.0)
+
+        monkeypatch.setattr(Harness, "warm_mcp_tools", lambda self: _slow_warm_mcp())
+
+        async def _run() -> None:
+            app = _make_rich_app(tmp_path, client, client_factory=lambda _cfg: client)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                assert started.wait(timeout=2.0)
+                composer = app.query_one("#composer", PromptComposer)
+                assert composer.is_mounted
+                assert app.query_one("#status-bar", StatusBar).is_mounted
+                release.set()
+
+        try:
+            asyncio.run(_run())
+        finally:
+            release.set()
+        assert client.requests == []
+
     def test_tui_catalog_refresh_updates_status_bar_from_background_thread(
         self, tmp_path: Path
     ) -> None:

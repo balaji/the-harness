@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -587,3 +588,67 @@ class TestCliDispatch:
             )
 
         mock_tui.assert_not_called()
+
+
+class TestStartupSelectionRestore:
+    def test_run_tui_restores_persisted_model_and_effort(self, tmp_path: Path) -> None:
+        selection_path = tmp_path / "selection.json"
+        selection_path.write_text(
+            json.dumps(
+                {
+                    "shared": {
+                        "provider": "openrouter",
+                        "model": "openai/gpt-4o-mini",
+                        "effort": "high",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        args = _build_parser().parse_args([])
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["harness"] = harness
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "load_config", return_value=make_config()),
+            patch.object(app, "USER_SELECTION_PATH", selection_path),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(args)
+
+        harness = captured["harness"]
+        assert harness.config.model == "openai/gpt-4o-mini"  # type: ignore[attr-defined]
+        assert harness.reasoning_effort.value == "high"  # type: ignore[attr-defined]
+
+    def test_run_tui_does_not_restore_when_config_is_injected(self, tmp_path: Path) -> None:
+        selection_path = tmp_path / "selection.json"
+        selection_path.write_text(
+            json.dumps({"shared": {"provider": "openrouter", "model": "injected/model"}}),
+            encoding="utf-8",
+        )
+        args = _build_parser().parse_args([])
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["harness"] = harness
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "USER_SELECTION_PATH", selection_path),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(args, config=make_config())
+
+        harness = captured["harness"]
+        assert harness.config.model == "anthropic/claude-haiku-4.5"  # type: ignore[attr-defined]

@@ -58,6 +58,7 @@ class StdioLSPClient:
         self._name = name or (command[0] if command else "lsp")
         self._initialization_options = initialization_options or {}
         self._request_timeout = request_timeout
+        self._capabilities: dict[str, Any] = {}
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._notif_cond = threading.Condition()
@@ -87,6 +88,11 @@ class StdioLSPClient:
     def is_alive(self) -> bool:
         """Return whether the subprocess is running and the transport is open."""
         return not self._closed and not self._dead and self._proc.poll() is None
+
+    @property
+    def capabilities(self) -> dict[str, Any]:
+        """Return the server capabilities advertised during ``initialize``."""
+        return dict(self._capabilities)
 
     def request(
         self,
@@ -169,7 +175,9 @@ class StdioLSPClient:
 
     def _initialize(self) -> None:
         params = build_initialize_params(self._workspace_root, self._initialization_options)
-        self.request("initialize", params, timeout=self._request_timeout)
+        result = self.request("initialize", params, timeout=self._request_timeout)
+        if isinstance(result, dict) and isinstance(result.get("capabilities"), dict):
+            self._capabilities = dict(result["capabilities"])
         self.notify("initialized", {})
 
     def _best_effort_shutdown(self) -> None:

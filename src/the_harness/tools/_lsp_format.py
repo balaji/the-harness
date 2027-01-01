@@ -85,6 +85,69 @@ def format_locations(result: Any, workspace_root: Path, *, empty_message: str) -
     return "\n".join(out) if out else empty_message
 
 
+def format_workspace_symbols(result: Any, workspace_root: Path) -> str:
+    """Format ``workspace/symbol`` results as bounded workspace-relative locations."""
+    if not isinstance(result, list) or not result:
+        return "No workspace symbols found"
+    lines = [
+        rendered for sym in result if (rendered := _format_workspace_symbol(sym, workspace_root))
+    ]
+    if not lines:
+        return "No workspace symbols found"
+    if len(lines) > MAX_SYMBOLS:
+        omitted = len(lines) - MAX_SYMBOLS
+        lines = [*lines[:MAX_SYMBOLS], f"... ({omitted} more symbols omitted)"]
+    return "\n".join(lines)
+
+
+def format_call_hierarchy_items(result: Any, workspace_root: Path) -> str:
+    """Format ``prepareCallHierarchy`` items (single item, list, or null)."""
+    items = _as_call_hierarchy_items(result)
+    lines = [
+        rendered for item in items if (rendered := format_call_hierarchy_item(item, workspace_root))
+    ]
+    if not lines:
+        return "No call hierarchy item found"
+    if len(lines) > MAX_SYMBOLS:
+        omitted = len(lines) - MAX_SYMBOLS
+        lines = [*lines[:MAX_SYMBOLS], f"... ({omitted} more call items omitted)"]
+    return "\n".join(lines)
+
+
+def format_incoming_calls(result: Any, workspace_root: Path) -> str:
+    """Format ``callHierarchy/incomingCalls`` entries."""
+    return _format_call_entries(
+        result,
+        workspace_root,
+        item_key="from",
+        empty_message="No incoming calls found",
+    )
+
+
+def format_outgoing_calls(result: Any, workspace_root: Path) -> str:
+    """Format ``callHierarchy/outgoingCalls`` entries."""
+    return _format_call_entries(
+        result,
+        workspace_root,
+        item_key="to",
+        empty_message="No outgoing calls found",
+    )
+
+
+def format_call_hierarchy_item(item: Any, workspace_root: Path) -> str:
+    """Format a single ``CallHierarchyItem`` as ``Kind name (detail) - path:line:char``."""
+    if not isinstance(item, dict):
+        return ""
+    name = item.get("name", "")
+    kind = _SYMBOL_KINDS.get(int(item.get("kind", 0)), "Symbol")
+    detail = item.get("detail")
+    suffix = f" ({detail})" if isinstance(detail, str) and detail else ""
+    location = _format_item_location(item, workspace_root)
+    if not location:
+        return ""
+    return f"{kind} {name}{suffix} - {location}"
+
+
 def format_hover(result: Any) -> str:
     """Format an LSP ``Hover`` response into concise model-facing text."""
     if not isinstance(result, dict):
@@ -142,6 +205,75 @@ def format_diagnostics(
         "<new-diagnostics>The following new diagnostic issues were detected:\n\n"
         f"{body}</new-diagnostics>"
     )
+
+
+def _format_workspace_symbol(sym: Any, workspace_root: Path) -> str:
+    if not isinstance(sym, dict):
+        return ""
+    name = sym.get("name", "")
+    kind = _SYMBOL_KINDS.get(int(sym.get("kind", 0)), "Symbol")
+    container = sym.get("containerName")
+    qualified = f"{container}.{name}" if isinstance(container, str) and container else name
+    location = sym.get("location")
+    if not isinstance(location, dict):
+        return ""
+    uri = location.get("uri")
+    rng = location.get("range")
+    if not isinstance(uri, str) or not isinstance(rng, dict):
+        return ""
+    start = rng.get("start")
+    if not isinstance(start, dict):
+        return ""
+    path = uri_to_relative_path(uri, workspace_root)
+    line = int(start.get("line", 0)) + 1
+    character = int(start.get("character", 0)) + 1
+    return f"{kind} {qualified} - {path}:{line}:{character}"
+
+
+def _as_call_hierarchy_items(result: Any) -> list[Any]:
+    if isinstance(result, list):
+        return result
+    if isinstance(result, dict):
+        return [result]
+    return []
+
+
+def _format_item_location(item: dict[str, Any], workspace_root: Path) -> str:
+    uri = item.get("uri")
+    rng = item.get("selectionRange") or item.get("range")
+    if not isinstance(uri, str) or not isinstance(rng, dict):
+        return ""
+    start = rng.get("start")
+    if not isinstance(start, dict):
+        return ""
+    path = uri_to_relative_path(uri, workspace_root)
+    line = int(start.get("line", 0)) + 1
+    character = int(start.get("character", 0)) + 1
+    return f"{path}:{line}:{character}"
+
+
+def _format_call_entries(
+    result: Any,
+    workspace_root: Path,
+    *,
+    item_key: str,
+    empty_message: str,
+) -> str:
+    if not isinstance(result, list) or not result:
+        return empty_message
+    lines: list[str] = []
+    for entry in result:
+        if not isinstance(entry, dict):
+            continue
+        rendered = format_call_hierarchy_item(entry.get(item_key), workspace_root)
+        if rendered:
+            lines.append(rendered)
+    if not lines:
+        return empty_message
+    if len(lines) > MAX_SYMBOLS:
+        omitted = len(lines) - MAX_SYMBOLS
+        lines = [*lines[:MAX_SYMBOLS], f"... ({omitted} more calls omitted)"]
+    return "\n".join(lines)
 
 
 def _render_hover_contents(contents: Any) -> str:

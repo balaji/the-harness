@@ -46,6 +46,13 @@ def _location(path: Path, line: int, character: int) -> dict[str, Any]:
     }
 
 
+def _range(line: int, character: int) -> dict[str, Any]:
+    return {
+        "start": {"line": line, "character": character},
+        "end": {"line": line, "character": character + 13},
+    }
+
+
 def _publish_calculator_diags(uri: str, version: int, text: str) -> None:
     diagnostics = (
         [
@@ -74,7 +81,24 @@ def _handle_request(msg: dict[str, Any], scenario: str, workspace: Path) -> None
     req_id = msg["id"]
     method = msg["method"]
     if method == "initialize":
-        _send({"jsonrpc": "2.0", "id": req_id, "result": {"capabilities": {}}})
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "capabilities": {
+                        "definitionProvider": True,
+                        "referencesProvider": True,
+                        "hoverProvider": True,
+                        "documentSymbolProvider": True,
+                        "workspaceSymbolProvider": True,
+                        "implementationProvider": True,
+                        "typeDefinitionProvider": True,
+                        "callHierarchyProvider": True,
+                    }
+                },
+            }
+        )
     elif method == "shutdown":
         _send({"jsonrpc": "2.0", "id": req_id, "result": None})
     elif method == "textDocument/definition" and scenario == "definition":
@@ -131,8 +155,116 @@ def _handle_request(msg: dict[str, Any], scenario: str, workspace: Path) -> None
                 ],
             }
         )
+    elif _handle_advanced_request(req_id, method, scenario, workspace):
+        return
     else:
         _send({"jsonrpc": "2.0", "id": req_id, "result": None})
+
+
+def _handle_advanced_request(req_id: Any, method: str, scenario: str, workspace: Path) -> bool:
+    if method == "workspace/symbol" and scenario == "workspace_symbol":
+        _send_workspace_symbol(req_id, workspace)
+    elif method == "textDocument/implementation" and scenario == "implementation":
+        _send_location(req_id, workspace / "implementations.py", 1, 6)
+    elif method == "textDocument/typeDefinition" and scenario == "type_definition":
+        _send_location(req_id, workspace / "types.py", 0, 6)
+    elif method == "textDocument/prepareCallHierarchy" and scenario == "call_hierarchy":
+        _send_prepare_call_hierarchy(req_id, workspace)
+    elif method == "callHierarchy/incomingCalls" and scenario == "call_hierarchy":
+        _send_incoming_calls(req_id, workspace)
+    elif method == "callHierarchy/outgoingCalls" and scenario == "call_hierarchy":
+        _send_outgoing_calls(req_id, workspace)
+    else:
+        return False
+    return True
+
+
+def _send_location(req_id: Any, path: Path, line: int, character: int) -> None:
+    _send(
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": _location(path, line, character),
+        }
+    )
+
+
+def _send_workspace_symbol(req_id: Any, workspace: Path) -> None:
+    _send(
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": [
+                {
+                    "name": "compute_total",
+                    "kind": 12,
+                    "containerName": "pricing",
+                    "location": _location(workspace / "pricing.py", 0, 4),
+                }
+            ],
+        }
+    )
+
+
+def _send_prepare_call_hierarchy(req_id: Any, workspace: Path) -> None:
+    _send(
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "name": "compute_total",
+                "kind": 12,
+                "detail": "(subtotal: int, tax: int) -> int",
+                "uri": (workspace / "pricing.py").resolve().as_uri(),
+                "range": _range(0, 4),
+                "selectionRange": _range(0, 4),
+            },
+        }
+    )
+
+
+def _send_incoming_calls(req_id: Any, workspace: Path) -> None:
+    _send(
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": [
+                {
+                    "from": {
+                        "name": "finalize_order",
+                        "kind": 12,
+                        "detail": "(subtotal: int, tax: int) -> int",
+                        "uri": (workspace / "checkout.py").resolve().as_uri(),
+                        "range": _range(3, 4),
+                        "selectionRange": _range(3, 4),
+                    },
+                    "fromRanges": [_range(4, 11)],
+                }
+            ],
+        }
+    )
+
+
+def _send_outgoing_calls(req_id: Any, workspace: Path) -> None:
+    _send(
+        {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": [
+                {
+                    "to": {
+                        "name": "apply_tax",
+                        "kind": 12,
+                        "detail": "(subtotal: int, tax: int) -> int",
+                        "uri": (workspace / "utils.py").resolve().as_uri(),
+                        "range": _range(1, 4),
+                        "selectionRange": _range(1, 4),
+                    },
+                    "fromRanges": [_range(1, 11)],
+                }
+            ],
+        }
+    )
 
 
 def main() -> None:

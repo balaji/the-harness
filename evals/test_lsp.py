@@ -166,6 +166,230 @@ def test_lsp_hover_and_document_symbols(tmp_path: Path, eval_config: Config) -> 
     assert any("compute_total" in c.result for c in sym_calls), sym_run.summary()
 
 
+def test_lsp_workspace_symbol_locates_definition_without_file_path(
+    tmp_path: Path, eval_config: Config
+) -> None:
+    """Verify ``workspaceSymbol`` finds a symbol across the workspace without a file hint."""
+    _write_files(
+        tmp_path,
+        {
+            "pricing.py": (
+                "def compute_total(subtotal: int, tax: int) -> int:\n    return subtotal + tax\n"
+            ),
+            "checkout.py": (
+                "from pricing import compute_total\n\n\n"
+                "def finalize_order(subtotal: int, tax: int) -> int:\n"
+                "    return compute_total(subtotal, tax)\n"
+            ),
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+    lsp_tool = _make_lsp_tool("workspace_symbol", tmp_path)
+    try:
+        run = run_eval(
+            prompt=(
+                "Find where `compute_total` is defined anywhere in the workspace using the "
+                "language server, without already knowing its file path. Report the "
+                "workspace-relative path and line number. Do not modify any files."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+            lsp_tool=lsp_tool,
+        )
+    finally:
+        lsp_tool.close()
+
+    assert run.error is None, run.summary()
+    assert run.final_content, run.summary()
+    assert run.calls_for("Write") == [], run.summary()
+    assert snapshot_workspace(tmp_path) == before, run.summary()
+    calls = _calls_for_op(run.calls_for("LSP"), "workspaceSymbol")
+    assert calls, run.summary()
+    assert any(not c.is_error and "pricing.py:1:5" in c.result for c in calls), run.summary()
+    assert "pricing.py" in run.final_content, run.summary()
+
+
+def test_lsp_implementation_and_type_definition(tmp_path: Path, eval_config: Config) -> None:
+    """Verify ``goToImplementation`` and ``goToTypeDefinition`` against a stdio server."""
+    _write_files(
+        tmp_path,
+        {
+            "models.py": "class Pricing:\n    pass\n",
+            "implementations.py": "class PricingImpl:\n    def total(self, amount: int) -> int:\n        return amount\n",
+            "types.py": "class Invoice:\n    pass\n",
+            "demo.py": "invoice = Invoice()\n",
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+    impl_tool = _make_lsp_tool("implementation", tmp_path)
+    try:
+        impl_run = run_eval(
+            prompt=(
+                "Find the concrete implementation of the interface `Pricing` declared in "
+                "`models.py` at line 1, character 7 using the language server, and report "
+                "its file and line number. Do not modify any files."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+            lsp_tool=impl_tool,
+        )
+    finally:
+        impl_tool.close()
+
+    assert impl_run.error is None, impl_run.summary()
+    assert impl_run.final_content, impl_run.summary()
+    impl_calls = _calls_for_op(impl_run.calls_for("LSP"), "goToImplementation")
+    assert impl_calls, impl_run.summary()
+    assert any(not c.is_error and "implementations.py:2:7" in c.result for c in impl_calls)
+    assert "implementations.py" in impl_run.final_content
+
+    type_tool = _make_lsp_tool("type_definition", tmp_path)
+    try:
+        type_run = run_eval(
+            prompt=(
+                "Find the type definition of the variable `invoice` in `demo.py` at line 1, "
+                "character 5 using the language server, and report its file and line number. "
+                "Do not modify any files."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+            lsp_tool=type_tool,
+        )
+    finally:
+        type_tool.close()
+
+    assert type_run.error is None, type_run.summary()
+    assert type_run.final_content, type_run.summary()
+    type_calls = _calls_for_op(type_run.calls_for("LSP"), "goToTypeDefinition")
+    assert type_calls, type_run.summary()
+    assert any(not c.is_error and "types.py:1:7" in c.result for c in type_calls)
+    assert "types.py" in type_run.final_content
+    assert snapshot_workspace(tmp_path) == before
+
+
+def test_lsp_call_hierarchy_reports_callers(tmp_path: Path, eval_config: Config) -> None:
+    """Verify ``incomingCalls`` reports callers of the selected function."""
+    _write_files(
+        tmp_path,
+        {
+            "pricing.py": (
+                "def compute_total(subtotal: int, tax: int) -> int:\n    return subtotal + tax\n"
+            ),
+            "checkout.py": (
+                "from pricing import compute_total\n\n\n"
+                "def finalize_order(subtotal: int, tax: int) -> int:\n"
+                "    return compute_total(subtotal, tax)\n"
+            ),
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+    lsp_tool = _make_lsp_tool("call_hierarchy", tmp_path)
+    try:
+        run = run_eval(
+            prompt=(
+                "Determine which functions call `compute_total` (defined in `pricing.py` at "
+                "line 1, character 5) using the language server, and report each caller's "
+                "file path and line number. Do not modify any files."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+            lsp_tool=lsp_tool,
+        )
+    finally:
+        lsp_tool.close()
+
+    assert run.error is None, run.summary()
+    assert run.final_content, run.summary()
+    assert run.calls_for("Write") == [], run.summary()
+    assert snapshot_workspace(tmp_path) == before, run.summary()
+    calls = _calls_for_op(run.calls_for("LSP"), "incomingCalls")
+    assert calls, run.summary()
+    assert any(not c.is_error and "checkout.py:4:5" in c.result for c in calls), run.summary()
+    assert "checkout.py" in run.final_content, run.summary()
+
+
+def test_lsp_prepare_call_hierarchy_returns_symbol_details(
+    tmp_path: Path, eval_config: Config
+) -> None:
+    """Verify ``prepareCallHierarchy`` resolves a symbol's call hierarchy item."""
+    _write_files(
+        tmp_path,
+        {
+            "pricing.py": (
+                "def compute_total(subtotal: int, tax: int) -> int:\n    return subtotal + tax\n"
+            ),
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+    lsp_tool = _make_lsp_tool("call_hierarchy", tmp_path)
+    try:
+        run = run_eval(
+            prompt=(
+                "Resolve the call hierarchy entry for `compute_total` in `pricing.py` at "
+                "line 1, character 5 using the language server. Report the symbol kind, "
+                "name, and its file path and line number. Do not modify any files."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+            lsp_tool=lsp_tool,
+        )
+    finally:
+        lsp_tool.close()
+
+    assert run.error is None, run.summary()
+    assert run.final_content, run.summary()
+    assert run.calls_for("Write") == [], run.summary()
+    assert snapshot_workspace(tmp_path) == before, run.summary()
+    calls = _calls_for_op(run.calls_for("LSP"), "prepareCallHierarchy")
+    assert calls, run.summary()
+    assert any(
+        not c.is_error and "Function compute_total" in c.result and "pricing.py:1:5" in c.result
+        for c in calls
+    ), run.summary()
+    assert "pricing.py" in run.final_content, run.summary()
+
+
+def test_lsp_call_hierarchy_reports_callees(tmp_path: Path, eval_config: Config) -> None:
+    """Verify ``outgoingCalls`` reports callees of the selected function."""
+    _write_files(
+        tmp_path,
+        {
+            "utils.py": (
+                "def apply_tax(subtotal: int, tax: int) -> int:\n    return subtotal + tax\n"
+            ),
+            "pricing.py": (
+                "from utils import apply_tax\n\n\n"
+                "def compute_total(subtotal: int, tax: int) -> int:\n"
+                "    return apply_tax(subtotal, tax)\n"
+            ),
+        },
+    )
+    before = snapshot_workspace(tmp_path)
+    lsp_tool = _make_lsp_tool("call_hierarchy", tmp_path)
+    try:
+        run = run_eval(
+            prompt=(
+                "Determine which helper functions `compute_total` (defined in `pricing.py` "
+                "at line 4, character 5) calls using the language server, and report each "
+                "callee's file path and line number. Do not modify any files."
+            ),
+            workspace_root=tmp_path,
+            config=eval_config,
+            lsp_tool=lsp_tool,
+        )
+    finally:
+        lsp_tool.close()
+
+    assert run.error is None, run.summary()
+    assert run.final_content, run.summary()
+    assert run.calls_for("Write") == [], run.summary()
+    assert snapshot_workspace(tmp_path) == before, run.summary()
+    calls = _calls_for_op(run.calls_for("LSP"), "outgoingCalls")
+    assert calls, run.summary()
+    assert any(not c.is_error and "utils.py:2:5" in c.result for c in calls), run.summary()
+    assert "utils.py" in run.final_content, run.summary()
+
+
 def test_write_diagnostics_triggers_self_correction(tmp_path: Path, eval_config: Config) -> None:
     """Verify Write-triggered diagnostics lead the agent to fix ``calculator.py``."""
     target = tmp_path / "calculator.py"

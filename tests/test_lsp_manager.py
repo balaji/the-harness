@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from the_harness.lsp import (
+    LSPCapabilityError,
     LSPManager,
     LSPServerSpec,
     LSPUnavailableError,
@@ -20,9 +21,16 @@ FAKE_SERVER = Path(__file__).resolve().parent / "fake_lsp_server.py"
 
 
 class _FakeClient:
-    def __init__(self, *, alive: bool = True, fail_request: Exception | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        alive: bool = True,
+        fail_request: Exception | None = None,
+        capabilities: dict[str, Any] | None = None,
+    ) -> None:
         self.alive = alive
         self.fail_request = fail_request
+        self.capabilities = capabilities or {}
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.notifications: list[tuple[str, dict[str, Any]]] = []
         self.queued: list[dict[str, Any]] = []
@@ -163,6 +171,105 @@ class TestLSPManager:
         with pytest.raises(LSPUnavailableError):
             manager.request(py_file, "textDocument/hover", {})
         assert len(clients) == 2
+
+    def test_required_provider_raises_clear_capability_error(self, tmp_path: Path) -> None:
+        client = _FakeClient(capabilities={"hoverProvider": True})
+        manager = LSPManager(tmp_path, client_factory=lambda *_: client)
+        py_file = tmp_path / "a.py"
+        py_file.write_text("x = 1\n", encoding="utf-8")
+
+        with pytest.raises(LSPCapabilityError, match="implementationProvider"):
+            manager.request(
+                py_file,
+                "textDocument/implementation",
+                {},
+                required_provider="implementationProvider",
+            )
+        manager.request(py_file, "textDocument/hover", {}, required_provider="hoverProvider")
+
+    def test_required_provider_accepts_empty_option_object(self, tmp_path: Path) -> None:
+        client = _FakeClient(capabilities={"implementationProvider": {}, "hoverProvider": False})
+        manager = LSPManager(tmp_path, client_factory=lambda *_: client)
+        py_file = tmp_path / "a.py"
+        py_file.write_text("x = 1\n", encoding="utf-8")
+
+        manager.request(
+            py_file,
+            "textDocument/implementation",
+            {},
+            required_provider="implementationProvider",
+        )
+        with pytest.raises(LSPCapabilityError, match="hoverProvider"):
+            manager.request(py_file, "textDocument/hover", {}, required_provider="hoverProvider")
+
+    def test_workspace_request_routes_by_file_hint_and_fans_out(self, tmp_path: Path) -> None:
+        clients: dict[str, _FakeClient] = {}
+
+        def factory(spec: LSPServerSpec, _ws: Path, _timeout: float) -> _FakeClient:
+            client = _FakeClient(capabilities={"workspaceSymbolProvider": True})
+            clients[spec.name] = client
+            return client
+
+        py_spec = LSPServerSpec(
+            name="python", commands=(("fake",),), extension_to_language={".py": "python"}
+        )
+        rs_spec = LSPServerSpec(
+            name="rust", commands=(("fake",),), extension_to_language={".rs": "rust"}
+        )
+        manager = LSPManager(
+            tmp_path, servers={"python": py_spec, "rust": rs_spec}, client_factory=factory
+        )
+        py_file = tmp_path / "a.py"
+        rs_file = tmp_path / "b.rs"
+        py_file.write_text("x = 1\n", encoding="utf-8")
+        rs_file.write_text("fn main() {}\n", encoding="utf-8")
+
+        routed = manager.workspace_request(
+            "workspace/symbol",
+            {"query": "x"},
+            file_path=py_file,
+            required_provider="workspaceSymbolProvider",
+        )
+        assert list(routed) == ["python"]
+        assert list(clients) == ["python"]
+
+        fanned = manager.workspace_request(
+            "workspace/symbol",
+            {"query": "x"},
+            required_provider="workspaceSymbolProvider",
+        )
+        assert set(fanned) == {"python", "rust"}
+        assert [method for method, _ in clients["rust"].requests] == ["workspace/symbol"]
+        manager.close()
+
+    def test_workspace_request_skips_unsupported_and_errors_when_none_supported(
+        self, tmp_path: Path
+    ) -> None:
+        client = _FakeClient(capabilities={"hoverProvider": True})
+        py_spec = LSPServerSpec(
+            name="python", commands=(("fake",),), extension_to_language={".py": "python"}
+        )
+        manager = LSPManager(
+            tmp_path, servers={"python": py_spec}, client_factory=lambda *_: client
+        )
+        (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+        with pytest.raises(LSPCapabilityError, match="workspaceSymbolProvider"):
+            manager.workspace_request(
+                "workspace/symbol", {"query": "x"}, required_provider="workspaceSymbolProvider"
+            )
+
+        no_match = LSPManager(
+            tmp_path,
+            servers={
+                "rust": LSPServerSpec(
+                    name="rust", commands=(("fake",),), extension_to_language={".rs": "rust"}
+                )
+            },
+            client_factory=lambda *_: _FakeClient(),
+        )
+        with pytest.raises(LSPUnavailableError, match="No enabled LSP server matches"):
+            no_match.workspace_request("workspace/symbol", {"query": "x"})
 
     def test_external_disk_edit_triggers_did_change_and_did_save(self, tmp_path: Path) -> None:
         client = _FakeClient()

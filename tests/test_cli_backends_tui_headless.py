@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from the_harness.app import run_tui, the_loop
-from the_harness.config import Config, ProviderProfile
+from the_harness.config import Config, ProviderProfile, SelectionStore
 from the_harness.harness import Harness
 from the_harness.headless import EXIT_ERROR, EXIT_INVALID_ARGS, EXIT_PERMISSION_DENIED
 from the_harness.runtime import CompactionError, PermissionMode, PermissionPolicy
@@ -310,6 +310,42 @@ class TestCliBackendsHeadlessAndTui:
                 assert "effort:low" in rendered
 
         asyncio.run(_run())
+
+    def test_tui_cli_effort_and_model_survive_restart(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FAKE_AGY_AUTH", "ok")
+        cfg = _make_agy_config(tmp_path)
+        selection = SelectionStore(tmp_path / "selection.json")
+
+        async def _run() -> None:
+            harness = Harness(
+                config=cfg,
+                workspace_root=tmp_path,
+                permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+                session_store=SessionStore(base_dir=tmp_path / "sessions"),
+                selection_store=selection,
+            )
+            app = HarnessTuiApp(harness, include_user_global=False)
+            async with app.run_test() as pilot:
+                await pilot.pause()
+                await app.on_prompt_composer_submitted(
+                    type("_Sub", (), {"text": "/effort medium", "images": ()})()
+                )
+                await pilot.pause()
+
+        asyncio.run(_run())
+
+        restored = Harness(
+            config=cfg,
+            workspace_root=tmp_path,
+            permission_policy=PermissionPolicy(mode=PermissionMode.ask),
+            session_store=SessionStore(base_dir=tmp_path / "sessions"),
+            selection_store=selection,
+        )
+        restored.restore_persisted_selection()
+        assert restored.reasoning_effort.value == "medium"
+        assert restored.effort_status()[0] == "medium"
 
     def test_tui_cli_effort_picker_probes_before_first_turn(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

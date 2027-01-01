@@ -130,6 +130,19 @@ def switch_config_model(
         extra_models=extra_models,
         listed_models=listed_models,
     )
+    return resolve_model_config(config, f"{target_provider}:{target_model}")
+
+
+def resolve_model_config(config: Config, target: str) -> Config:
+    """Return a new ``Config`` for an already-validated ``<provider>:<model>`` pair.
+
+    Unlike :func:`switch_config_model`, the target is trusted: an unlisted model id on a
+    known provider is allowed so explicitly selected (or persisted) models stay reachable.
+    """
+    target_provider, target_model = target.split(":", 1)
+    if target_provider not in config.providers:
+        available = ", ".join(sorted(config.providers))
+        raise ConfigError(f"Unknown provider '{target_provider}'. Available providers: {available}")
     if target_provider == config.provider:
         return replace(config, model=target_model)
     profile = config.providers[target_provider]

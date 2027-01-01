@@ -4,7 +4,14 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from the_harness.config import Config, ConfigError, load_config, start_background_catalog_refresh
+from the_harness.config import (
+    USER_SELECTION_PATH,
+    Config,
+    ConfigError,
+    SelectionStore,
+    load_config,
+    start_background_catalog_refresh,
+)
 from the_harness.harness import Harness
 from the_harness.headless import (
     EXIT_ERROR,
@@ -52,6 +59,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _apply_persisted_selection(harness: Harness, config: Config | None, args: Any) -> None:
+    if isinstance(config, Config):
+        return
+    if getattr(args, "provider", None) or getattr(args, "model", None):
+        return
+    if isinstance(harness.config, Config) and harness.config.explicit_selection:
+        return
+    harness.restore_persisted_selection()
+
+
 def _init_headless_harness(  # noqa: PLR0913
     args: Any,
     *,
@@ -74,7 +91,9 @@ def _init_headless_harness(  # noqa: PLR0913
         max_budget_usd=resolved_budget,
         permission_policy=active_policy,
         lsp_tool=lsp_tool_override,
+        selection_store=SelectionStore(USER_SELECTION_PATH),
     )
+    _apply_persisted_selection(harness, config, args)
     add_logging_secrets(harness.known_secrets())
     if config is None and isinstance(resolved_config, Config):
         start_background_catalog_refresh(resolved_config, on_refresh=harness.update_catalog_models)
@@ -211,7 +230,9 @@ def run_tui(  # noqa: PLR0913
         permission_policy=active_policy,
         lsp_tool=lsp_tool_override,
         session_store=session_store,
+        selection_store=SelectionStore(USER_SELECTION_PATH),
     )
+    _apply_persisted_selection(harness, config, args)
     add_logging_secrets(harness.known_secrets())
     try:
         resolved_session = session

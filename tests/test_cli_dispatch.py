@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -587,3 +589,148 @@ class TestCliDispatch:
             )
 
         mock_tui.assert_not_called()
+
+
+class TestStartupSelectionRestore:
+    def test_run_tui_restores_persisted_model_and_effort(self, tmp_path: Path) -> None:
+        selection_path = tmp_path / "selection.json"
+        selection_path.write_text(
+            json.dumps(
+                {
+                    "shared": {
+                        "provider": "openrouter",
+                        "model": "openai/gpt-4o-mini",
+                        "effort": "high",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        args = _build_parser().parse_args([])
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["harness"] = harness
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(
+                app, "load_config", return_value=replace(make_config(), explicit_selection=False)
+            ),
+            patch.object(app, "USER_SELECTION_PATH", selection_path),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(args)
+
+        harness = captured["harness"]
+        assert harness.config.model == "openai/gpt-4o-mini"  # type: ignore[attr-defined]
+        assert harness.reasoning_effort.value == "high"  # type: ignore[attr-defined]
+
+    def test_run_tui_does_not_restore_when_config_is_injected(self, tmp_path: Path) -> None:
+        selection_path = tmp_path / "selection.json"
+        selection_path.write_text(
+            json.dumps({"shared": {"provider": "openrouter", "model": "injected/model"}}),
+            encoding="utf-8",
+        )
+        args = _build_parser().parse_args([])
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["harness"] = harness
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "USER_SELECTION_PATH", selection_path),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(args, config=make_config())
+
+        harness = captured["harness"]
+        assert harness.config.model == "anthropic/claude-haiku-4.5"  # type: ignore[attr-defined]
+
+    def test_run_tui_does_not_override_explicit_cli_model_or_provider(self, tmp_path: Path) -> None:
+        selection_path = tmp_path / "selection.json"
+        selection_path.write_text(
+            json.dumps({"shared": {"provider": "openrouter", "model": "stale/model"}}),
+            encoding="utf-8",
+        )
+        args = _build_parser().parse_args(["--model", "openai/gpt-4o-mini"])
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["harness"] = harness
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(
+                app, "load_config", return_value=replace(make_config(), explicit_selection=False)
+            ),
+            patch.object(app, "USER_SELECTION_PATH", selection_path),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(args)
+
+        harness = captured["harness"]
+        assert harness.config.model == "anthropic/claude-haiku-4.5"  # type: ignore[attr-defined]
+
+    def test_run_tui_does_not_override_config_with_explicit_selection(self, tmp_path: Path) -> None:
+        selection_path = tmp_path / "selection.json"
+        selection_path.write_text(
+            json.dumps({"shared": {"provider": "openrouter", "model": "stale/model"}}),
+            encoding="utf-8",
+        )
+        args = _build_parser().parse_args([])
+        captured: dict[str, object] = {}
+
+        class _FakeTuiApp:
+            def __init__(self, harness, *, session=None) -> None:
+                captured["harness"] = harness
+
+            def run(self) -> None:
+                captured["ran"] = True
+
+        cfg = replace(make_config(), explicit_selection=True)
+        with (
+            patch.object(app, "is_logging_configured", return_value=True),
+            patch.object(app, "load_config", return_value=cfg),
+            patch.object(app, "USER_SELECTION_PATH", selection_path),
+            patch.object(app, "HarnessTuiApp", _FakeTuiApp),
+        ):
+            app.run_tui(args)
+
+        harness = captured["harness"]
+        assert harness.config.model == "anthropic/claude-haiku-4.5"  # type: ignore[attr-defined]
+
+    def test_init_headless_harness_respects_explicit_selection(self, tmp_path: Path) -> None:
+        selection_path = tmp_path / "selection.json"
+        selection_path.write_text(
+            json.dumps({"shared": {"provider": "openrouter", "model": "stale/model"}}),
+            encoding="utf-8",
+        )
+        args = _build_parser().parse_args(["-p", "hi"])
+        cfg = replace(make_config(), explicit_selection=True)
+        with patch.object(app, "USER_SELECTION_PATH", selection_path):
+            harness = app._init_headless_harness(
+                args,
+                config=None,
+                resolved_config=cfg,
+                workspace_root=tmp_path,
+                registry=None,
+                resolved_turns=5,
+                resolved_budget=None,
+                permission_policy=None,
+                lsp_tool_override=None,
+            )
+        assert harness.config.model == "anthropic/claude-haiku-4.5"

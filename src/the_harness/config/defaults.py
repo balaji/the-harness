@@ -22,6 +22,7 @@ __all__ = [
     "USER_HISTORY_PATH",
     "USER_HOOKS_PATH",
     "USER_MCP_PATH",
+    "USER_SELECTION_PATH",
     "USER_TRUSTED_WORKSPACES_PATH",
 ]
 
@@ -32,6 +33,7 @@ USER_HISTORY_PATH = USER_CONFIG_PATH.parent / "history.jsonl"
 USER_HOOKS_PATH = USER_CONFIG_PATH.parent / "hooks.json"
 USER_MCP_PATH = USER_CONFIG_PATH.parent / "mcp_config.json"
 USER_TRUSTED_WORKSPACES_PATH = USER_CONFIG_PATH.parent / "trusted_workspaces.json"
+USER_SELECTION_PATH = USER_CONFIG_PATH.parent / "selection.json"
 PROJECT_CONFIG_RELATIVE_PATH = Path(".harness") / "config.toml"
 AGENTS_HOOKS_RELATIVE_PATH = Path(".agents") / "hooks.json"
 AGENTS_MCP_RELATIVE_PATH = Path(".agents") / "mcp_config.json"

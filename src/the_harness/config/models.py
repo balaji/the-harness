@@ -290,6 +290,7 @@ class Config:
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
     plugins: PluginsConfig = field(default_factory=PluginsConfig)
     trusted_workspaces_path: Path | None = None
+    explicit_selection: bool = False
 
     @property
     def transport(self) -> TransportKind:

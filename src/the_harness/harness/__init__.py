@@ -11,8 +11,11 @@ from openai import AsyncOpenAI
 from the_harness.config import (
     USER_TRUSTED_WORKSPACES_PATH,
     Config,
+    ConfigError,
     ModelSpec,
+    SelectionStore,
     load_config,
+    resolve_model_config,
     save_trusted_workspace,
 )
 from the_harness.logging import add_logging_secrets
@@ -141,9 +144,14 @@ class Harness:
         session_store: SessionStore | None = None,
         checkpoint_store: CheckpointStore | None = None,
         retry_policy: RetryPolicy | None = None,
+        selection_store: SelectionStore | None = None,
     ) -> None:
         self._config = config
         self.workspace_root = (workspace_root or Path.cwd()).resolve()
+        self._selection_store = selection_store
+        # One-shot: a persisted selection is applied at startup at most once, and never
+        # overrides an explicit switch made later in the same process.
+        self._selection_restored = False
         self.registry = registry if registry is not None else build_default_registry()
         self.max_turns = max_turns
         self.max_budget_usd = max_budget_usd
@@ -409,17 +417,41 @@ class Harness:
                 session, new_config, connection_changed=connection_changed
             )
         if not new_config.is_cli_backend and connection_changed:
-            if self._client is not None:
-                builder = self._client_factory or build_async_client
-                self._client = builder(new_config)
-            elif self._client_factory is None:
-                new_config.resolve_api_key()
+            self._rebuild_client(new_config)
         self._config = new_config
         self._known_models.add((new_config.provider, new_config.model))
         self._clamp_reasoning_for_spec(new_config.active_model_spec())
         add_logging_secrets(self.known_secrets())
+        self._selection_restored = True
+        if self._selection_store is not None:
+            self._selection_store.save_model(new_config)
         logger.info("Switched model to %s:%s", new_config.provider, new_config.model)
         return new_config
+
+    def restore_persisted_selection(self) -> bool:
+        """Apply the last persisted ``/model`` and ``/effort`` choices to the active config.
+
+        Returns ``True`` when the active provider or model changed. A persisted effort is
+        applied only when this harness has no explicit effort yet and is ordered with the
+        model change so the restored model's allowed levels clamp it.
+        """
+        store = self._selection_store
+        old_config = self._resolve_config()
+        if store is None or not isinstance(old_config, Config):
+            return False
+        if self._selection_restored:
+            return False
+        self._selection_restored = True
+        persisted = store.read(old_config)
+        restore_effort = persisted.effort if not self._reasoning_effort_explicit else None
+        changed_model = self._apply_persisted_model(old_config, persisted.provider, persisted.model)
+        if restore_effort is not None:
+            self._apply_persisted_effort(restore_effort)
+        self._clamp_reasoning_for_spec(self.config.active_model_spec())
+        if self.config.is_cli_backend and self._reasoning_effort_explicit:
+            self._backends.set_reasoning_effort(self._reasoning_effort)
+        add_logging_secrets(self.known_secrets())
+        return changed_model
 
     def effort_options_loaded(self) -> bool:
         """Return ``True`` when effort options for the active model are already known."""
@@ -486,10 +518,14 @@ class Harness:
 
     def set_reasoning_effort(self, effort: ReasoningEffort) -> ReasoningEffort:
         """Update the active reasoning-effort level for subsequent turns."""
+        config = self._resolve_config()
         self._reasoning_effort = effort
         self._reasoning_effort_explicit = True
-        if self._resolve_config().is_cli_backend:
+        if config.is_cli_backend:
             self._backends.set_reasoning_effort(effort)
+        self._selection_restored = True
+        if self._selection_store is not None:
+            self._selection_store.save_effort(config, effort.value)
         logger.info("Set reasoning effort to %s", effort.value)
         return effort
 
@@ -709,6 +745,48 @@ class Harness:
         if isinstance(self._config, Config):
             self._known_models.add((self._config.provider, self._config.model))
         return self._config
+
+    def _apply_persisted_model(
+        self, old_config: Config, provider: str | None, model: str | None
+    ) -> bool:
+        if provider is None or model is None:
+            return False
+        if (provider, model) == (old_config.provider, old_config.model):
+            return False
+        try:
+            updated = resolve_model_config(old_config, f"{provider}:{model}")
+            connection_changed = updated.provider != old_config.provider
+            if connection_changed and not updated.is_cli_backend:
+                self._rebuild_client(updated)
+        except ConfigError as exc:
+            logger.info("Ignoring persisted model selection %s:%s: %s", provider, model, exc)
+            return False
+        if connection_changed:
+            self._backends.preflight_verified_provider = None
+            self._backends.close_sync()
+        self._config = updated
+        self._known_models.add((updated.provider, updated.model))
+        if updated.is_cli_backend and updated.model != old_config.model:
+            self._reasoning_effort_explicit = False
+            self._backends.set_reasoning_effort(None)
+        logger.info("Restored persisted model %s:%s", updated.provider, updated.model)
+        return True
+
+    def _rebuild_client(self, config: Config) -> None:
+        if self._client is not None:
+            builder = self._client_factory or build_async_client
+            self._client = builder(config)
+        elif self._client_factory is None:
+            config.resolve_api_key()
+
+    def _apply_persisted_effort(self, raw: str) -> None:
+        try:
+            effort = ReasoningEffort(raw.strip().lower())
+        except ValueError:
+            logger.info("Ignoring persisted reasoning effort %r", raw)
+            return
+        self._reasoning_effort = effort
+        self._reasoning_effort_explicit = True
 
     def _clamp_reasoning_for_spec(self, spec: ModelSpec) -> bool:
         if not spec.supports_reasoning:

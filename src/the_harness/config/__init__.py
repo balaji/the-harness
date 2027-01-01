@@ -28,6 +28,7 @@ from the_harness.config.defaults import (
     USER_CONFIG_PATH,
     USER_HOOKS_PATH,
     USER_MCP_PATH,
+    USER_SELECTION_PATH,
     USER_TRUSTED_WORKSPACES_PATH,
 )
 from the_harness.config.hooks_models import (
@@ -86,11 +87,17 @@ from the_harness.config.sandbox_models import (
     VALID_MISSING_BINARY_POLICIES,
     SandboxMissingBinaryPolicy,
 )
+from the_harness.config.selection import (
+    SELECTION_FILE_MODE,
+    PersistedSelection,
+    SelectionStore,
+)
 from the_harness.config.switching import (
     ConfiguredModel,
     filter_configured_models,
     is_known_model,
     list_configured_models,
+    resolve_model_config,
     resolve_model_target,
     switch_config_model,
 )
@@ -124,9 +131,11 @@ __all__ = [
     "HOOK_EVENT_NAMES",
     "MAX_HOOK_TIMEOUT_SECONDS",
     "PROJECT_CONFIG_RELATIVE_PATH",
+    "SELECTION_FILE_MODE",
     "USER_CONFIG_PATH",
     "USER_HOOKS_PATH",
     "USER_MCP_PATH",
+    "USER_SELECTION_PATH",
     "USER_TRUSTED_WORKSPACES_PATH",
     "VALID_MCP_TRANSPORTS",
     "VALID_MISSING_BINARY_POLICIES",
@@ -150,11 +159,13 @@ __all__ = [
     "ModelsDevCatalogSource",
     "NotificationsConfig",
     "PermissionRules",
+    "PersistedSelection",
     "PluginManifest",
     "PluginsConfig",
     "ProviderProfile",
     "SandboxConfig",
     "SandboxMissingBinaryPolicy",
+    "SelectionStore",
     "TransportKind",
     "WebSearchConfig",
     "build_models_dev_sources",
@@ -174,6 +185,7 @@ __all__ = [
     "parse_models_dev_provider_shard",
     "refresh_model_catalog",
     "resolve_catalog_provider",
+    "resolve_model_config",
     "resolve_model_target",
     "save_trusted_workspace",
     "start_background_catalog_refresh",

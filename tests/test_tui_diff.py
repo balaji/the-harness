@@ -11,6 +11,7 @@ from rich.text import Text
 from tests.tui_support import FakeStreamClient, make_app, make_chunk
 from the_harness.runtime import PermissionMode
 from the_harness.tools import ToolRegistry, WriteTool
+from the_harness.tui import DiffDialog
 from the_harness.tui.diff import (
     DIFF_ADD_STYLE,
     DIFF_DEL_STYLE,
@@ -24,7 +25,6 @@ from the_harness.tui.session_diff import (
     MAX_UNTRACKED_DIFF_BYTES,
     NOT_GIT_REPO_NOTICE,
     SESSION_FILES_ONLY_SUFFIX,
-    SessionDiffView,
     collect_session_diff,
     extract_created_write_path,
     format_session_diff_notice,
@@ -33,7 +33,6 @@ from the_harness.tui.session_diff import (
     split_git_diff_sections,
     synthesize_new_file_diff,
 )
-from the_harness.tui.widgets import TranscriptNotice
 from the_harness.utils.git import collect_git_diff, list_tracked_paths
 
 if TYPE_CHECKING:
@@ -62,6 +61,27 @@ def _init_repo(path: Path, *, branch: str = "main", commit: bool = True) -> None
         (path / "delete_me.txt").write_text("bye\n", encoding="utf-8")
         _git(path, "add", "tracked.py", "delete_me.txt")
         _git(path, "commit", "-m", "initial commit")
+
+
+async def _submit_diff(pilot, composer) -> None:
+    composer.post_message(composer.Submitted("/diff"))
+    await asyncio.sleep(0.1)
+    await pilot.pause()
+
+
+def _diff_body(dialog: DiffDialog) -> Text:
+    body = dialog.body_content
+    assert isinstance(body, Text)
+    return body
+
+
+def _folded_diff_text() -> str:
+    return (
+        "▸ tracked.py (+1 -1)\n"
+        "  … 6 lines folded\n"
+        "▸ session_created.py (+2 -0) [untracked]\n"
+        "  … 5 lines folded"
+    )
 
 
 class TestGitAndSessionDiffUnit:
@@ -257,6 +277,160 @@ class TestGitAndSessionDiffUnit:
         )
 
 
+class TestDiffViewerPilot:
+    def _repo_with_three_files(self, tmp_path: Path) -> Path:
+        repo = tmp_path / "repo"
+        _init_repo(repo)
+        for name in ("one.py", "two.py", "three.py"):
+            (repo / name).write_text(f"{name} = 1\n", encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-m", "add files")
+        for name in ("one.py", "two.py", "three.py"):
+            (repo / name).write_text(f"{name} = 2\n", encoding="utf-8")
+        return repo
+
+    async def _open_diff(self, app, pilot) -> DiffDialog:
+        composer = app.query_one("#composer")
+        composer.post_message(composer.Submitted("/diff"))
+        await asyncio.sleep(0.1)
+        await pilot.pause()
+        return app.query_one(DiffDialog)
+
+    def test_fold_toggle_and_cursor_vi_navigation(self, tmp_path: Path) -> None:
+        repo = self._repo_with_three_files(tmp_path)
+
+        async def _run() -> None:
+            app = make_app(repo, FakeStreamClient([]))
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                dialog = await self._open_diff(app, pilot)
+                assert dialog.region == app.screen.region
+                assert dialog.cursor_row == 0
+                rows_folded = dialog.row_count
+                assert dialog.is_folded == (0, 1, 2)
+                body = _diff_body(dialog)
+                assert body.plain.splitlines()[0].startswith("▸ one.py")
+                assert "folded" in body.plain.splitlines()[1]
+
+                await pilot.press("enter")
+                await pilot.pause()
+                assert dialog.is_folded == (1, 2)
+                assert dialog.row_count > rows_folded
+
+                await pilot.press("enter")
+                await pilot.pause()
+                assert dialog.is_folded == (0, 1, 2)
+                assert dialog.row_count == rows_folded
+
+                await pilot.press("}")
+                await pilot.pause()
+                assert dialog.cursor_row == dialog._model.header_row_index(1)
+                await pilot.press("}")
+                await pilot.pause()
+                assert dialog.cursor_row == dialog._model.header_row_index(2)
+                await pilot.press("{")
+                await pilot.pause()
+                assert dialog.cursor_row == dialog._model.header_row_index(1)
+
+                await pilot.press("G")
+                await pilot.pause()
+                assert dialog.cursor_row == dialog.row_count - 1
+                await pilot.press("g")
+                await pilot.press("g")
+                await pilot.pause()
+                assert dialog.cursor_row == 0
+
+                await pilot.press("j")
+                await pilot.press("j")
+                await pilot.pause()
+                assert dialog.cursor_row == 2
+                await pilot.press("k")
+                await pilot.pause()
+                assert dialog.cursor_row == 1
+
+                await pilot.press("q")
+                await pilot.pause()
+                assert list(app.query(DiffDialog)) == []
+                assert app.query_one("#composer").query_one("#prompt-input").has_focus
+
+        asyncio.run(_run())
+
+    def test_half_page_and_cursor_scroll_keep_cursor_visible(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        _init_repo(repo)
+        (repo / "tracked.py").write_text(
+            "\n".join(f"alpha = {i}" for i in range(60)) + "\n", encoding="utf-8"
+        )
+
+        async def _run() -> None:
+            app = make_app(repo, FakeStreamClient([]))
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                dialog = await self._open_diff(app, pilot)
+                await pilot.press("enter")
+                await pilot.pause()
+                scroll = dialog.query_one("#info-dialog-scroll")
+                assert scroll.max_scroll_y > 0
+
+                await pilot.press("ctrl+d")
+                await pilot.pause()
+                assert dialog.cursor_row > 0
+                await pilot.press("G")
+                await pilot.pause()
+                assert dialog.cursor_row == dialog.row_count - 1
+                assert scroll.scroll_y > 0
+
+        asyncio.run(_run())
+
+    def test_enter_on_diff_line_does_not_fold(self, tmp_path: Path) -> None:
+        repo = self._repo_with_three_files(tmp_path)
+
+        async def _run() -> None:
+            app = make_app(repo, FakeStreamClient([]))
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                dialog = await self._open_diff(app, pilot)
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.press("j")
+                await pilot.pause()
+                assert dialog.cursor_row == 1
+                assert not dialog._model.rows[1].is_header
+                rows_before = dialog.row_count
+                await pilot.press("enter")
+                await pilot.pause()
+                assert dialog.is_folded == (1, 2)
+                assert dialog.row_count == rows_before
+
+        asyncio.run(_run())
+
+    def test_click_header_folds_file(self, tmp_path: Path) -> None:
+        repo = self._repo_with_three_files(tmp_path)
+
+        async def _run() -> None:
+            app = make_app(repo, FakeStreamClient([]))
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                dialog = await self._open_diff(app, pilot)
+                header_row = dialog._model.header_row_index(1)
+                assert header_row is not None
+                body = dialog.query_one("#info-dialog-body")
+                await pilot.click("#info-dialog-body", offset=(0, header_row))
+                await pilot.pause()
+                assert dialog.is_folded == (0, 2)
+                assert dialog.cursor_row == header_row
+                await pilot.click("#info-dialog-body", offset=(0, header_row))
+                await pilot.pause()
+                assert dialog.is_folded == (0, 1, 2)
+                assert dialog.query_one("#info-dialog-body") is body
+
+                await pilot.click("#info-dialog-hint")
+                await pilot.pause()
+                assert list(app.query(DiffDialog)) == []
+
+        asyncio.run(_run())
+
+
 class TestSessionDiffPilot:
     def test_diff_command_shows_tracked_and_session_created_and_clear_resets(
         self, tmp_path: Path
@@ -302,35 +476,34 @@ class TestSessionDiffPilot:
                 (repo / "tracked.py").write_text("alpha = 1\nbeta = 22\n", encoding="utf-8")
                 requests_before_diff = len(client.requests)
 
-                composer.post_message(composer.Submitted("/diff"))
-                await asyncio.sleep(0.1)
-                await pilot.pause()
+                await _submit_diff(pilot, composer)
 
                 assert len(client.requests) == requests_before_diff
-                diff_views = app.query(SessionDiffView)
-                assert len(diff_views) == 1
-                view = diff_views[0]
-                assert "2 files changed (+3 -1)" in view.summary
-                plain = view.rendered_text.plain
-                assert "tracked.py" in plain
-                assert "session_created.py (+2 -0) [untracked]" in plain
-                assert "preexisting.txt" not in plain
-                styles = {span.style for span in view.rendered_text.spans}
+                dialog = app.query_one(DiffDialog)
+                assert dialog.region == app.screen.region
+                assert not composer.query_one("#prompt-input").has_focus
+                assert "2 files changed (+3 -1)" in dialog.title_text
+                assert _diff_body(dialog).plain == _folded_diff_text()
+                await pilot.press("enter")
+                await pilot.pause()
+                styles = {span.style for span in _diff_body(dialog).spans}
                 assert DIFF_ADD_STYLE in styles
                 assert DIFF_DEL_STYLE in styles
+
+                await pilot.press("escape")
+                await pilot.pause()
+                assert list(app.query(DiffDialog)) == []
+                assert composer.query_one("#prompt-input").has_focus
 
                 composer.post_message(composer.Submitted("/clear"))
                 await asyncio.sleep(0.1)
                 await pilot.pause()
                 assert app.session_created_files == ()
 
-                composer.post_message(composer.Submitted("/diff"))
-                await asyncio.sleep(0.1)
-                await pilot.pause()
-                diff_views = app.query(SessionDiffView)
-                assert len(diff_views) == 1
-                assert "1 file changed (+1 -1)" in diff_views[0].summary
-                assert "session_created.py" not in diff_views[0].rendered_text.plain
+                await _submit_diff(pilot, composer)
+                dialog = app.query_one(DiffDialog)
+                assert "1 file changed (+1 -1)" in dialog.title_text
+                assert "session_created.py" not in _diff_body(dialog).plain
 
         asyncio.run(_run())
 
@@ -346,10 +519,11 @@ class TestSessionDiffPilot:
                 composer.post_message(composer.Submitted("/diff"))
                 await asyncio.sleep(0.1)
                 await pilot.pause()
-                assert len(app.query(SessionDiffView)) == 0
-                notices = app.query(TranscriptNotice)
-                assert len(notices) == 1
-                assert str(notices[0].render()) == CLEAN_WORKSPACE_NOTICE
+                dialog = app.query_one(DiffDialog)
+                assert dialog.title_text == "Session diff"
+                body = dialog.body_content
+                assert isinstance(body, Text)
+                assert body.plain == CLEAN_WORKSPACE_NOTICE
 
         asyncio.run(_run_clean())
 
@@ -366,20 +540,22 @@ class TestSessionDiffPilot:
                 composer.post_message(composer.Submitted("/diff"))
                 await asyncio.sleep(0.1)
                 await pilot.pause()
-                assert len(app.query(SessionDiffView)) == 0
-                assert str(app.query_one(TranscriptNotice).render()) == NOT_GIT_REPO_NOTICE
+                dialog = app.query_one(DiffDialog)
+                assert dialog.title_text == "Session diff"
+                body = dialog.body_content
+                assert isinstance(body, Text)
+                assert body.plain == NOT_GIT_REPO_NOTICE
 
                 app._event_controller.record_created_file(created.resolve())
                 composer.post_message(composer.Submitted("/diff"))
                 await asyncio.sleep(0.1)
                 await pilot.pause()
-                notices = app.query(TranscriptNotice)
-                assert (
-                    str(notices[-1].render()) == f"{NOT_GIT_REPO_NOTICE}{SESSION_FILES_ONLY_SUFFIX}"
-                )
-                views = app.query(SessionDiffView)
-                assert len(views) == 1
-                assert "created.txt (+1 -0) [untracked]" in views[0].rendered_text.plain
+                dialog = app.query_one(DiffDialog)
+                body = dialog.body_content
+                assert isinstance(body, Text)
+                body_text = body.plain
+                assert body_text.startswith(f"{NOT_GIT_REPO_NOTICE}{SESSION_FILES_ONLY_SUFFIX}\n\n")
+                assert "created.txt (+1 -0) [untracked]" in body_text
 
         asyncio.run(_run_non_git())
 
@@ -401,9 +577,10 @@ class TestSessionDiffPilot:
                 composer.post_message(composer.Submitted("/diff"))
                 await asyncio.sleep(0.1)
                 await pilot.pause()
-                assert len(app.query(SessionDiffView)) == 0
-                notice = app.query_one(TranscriptNotice)
-                assert notice.has_class("notice-warning")
-                assert str(notice.render()) == GIT_UNAVAILABLE_NOTICE
+                dialog = app.query_one(DiffDialog)
+                body = dialog.body_content
+                assert isinstance(body, Text)
+                assert body.plain == GIT_UNAVAILABLE_NOTICE
+                assert body.spans[0].style == "yellow"
 
         asyncio.run(_run())

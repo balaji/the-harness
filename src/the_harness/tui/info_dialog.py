@@ -6,7 +6,7 @@ from textual.containers import VerticalGroup, VerticalScroll
 from textual.message import Message
 from textual.widgets import Static
 
-from the_harness.tui.styles import INFO_DIALOG_CSS
+from the_harness.tui.styles import FULL_SCREEN_INFO_DIALOG_CSS, INFO_DIALOG_CSS
 
 if TYPE_CHECKING:
     from rich.text import Text
@@ -18,9 +18,9 @@ _DISMISS_KEYS: frozenset[str] = frozenset({"escape", "enter", "space", "q"})
 
 
 class InfoDialog(VerticalGroup):
-    """Reusable scrollable, dismissible overlay mounted above the composer."""
+    """Reusable scrollable, dismissible overlay mounted above the composer or full screen."""
 
-    DEFAULT_CSS: ClassVar[str] = INFO_DIALOG_CSS
+    DEFAULT_CSS: ClassVar[str] = INFO_DIALOG_CSS + FULL_SCREEN_INFO_DIALOG_CSS
 
     class Dismissed(Message):
         """Posted when the user dismisses an info dialog."""
@@ -31,6 +31,7 @@ class InfoDialog(VerticalGroup):
         body: str | Text,
         *,
         hint: str = _DEFAULT_HINT,
+        full_screen: bool = False,
         id: str | None = None,  # noqa: A002
     ) -> None:
         super().__init__(id=id)
@@ -38,6 +39,8 @@ class InfoDialog(VerticalGroup):
         self._body = body
         self._hint = hint
         self.can_focus = True
+        if full_screen:
+            self.add_class("full-screen")
 
     @property
     def title_text(self) -> str:

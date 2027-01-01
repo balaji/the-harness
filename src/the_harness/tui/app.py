@@ -58,7 +58,7 @@ from the_harness.tui.overlays import OverlayController
 from the_harness.tui.reasoning_picker import off_effort_description
 from the_harness.tui.resume import list_saved_sessions, load_picked_session
 from the_harness.tui.scrollbar import use_slim_scrollbars
-from the_harness.tui.session_diff import collect_session_diff, present_session_diff
+from the_harness.tui.session_diff import collect_session_diff
 from the_harness.tui.shell import (
     EMPTY_SHELL_WARNING,
     parse_shell_command,
@@ -195,6 +195,7 @@ class HarnessTuiApp(App[None]):
             workspace_root=harness.workspace_root,
             get_transcript=lambda: self.query_one("#transcript", TranscriptView),
             mount_before_composer=self._mount_before_composer,
+            mount_full_screen=self._mount_full_screen,
             on_tool_approved=self._event_controller.mark_tool_running,
             refocus_composer=self._refocus_composer,
             on_overlay_change=self._sync_overlay_focus,
@@ -615,7 +616,7 @@ class HarnessTuiApp(App[None]):
         self.query_one("#composer", PromptComposer).focus_input()
 
     async def on_info_dialog_dismissed(self, event: InfoDialog.Dismissed) -> None:
-        """Dismiss the active info dialog (cost or help) and return focus to the composer."""
+        """Dismiss the active info dialog (cost, diff, or help) and return focus to the composer."""
         event.stop()
         await self._overlays.close_info_dialog()
         self.query_one("#composer", PromptComposer).focus_input()
@@ -690,6 +691,10 @@ class HarnessTuiApp(App[None]):
     async def _mount_before_composer(self, widget: Widget) -> None:
         composer = self.query_one("#composer", PromptComposer)
         await self.mount(widget, before=composer)
+
+    async def _mount_full_screen(self, widget: Widget) -> None:
+        transcript = self.query_one("#transcript", TranscriptView)
+        await self.mount(widget, before=transcript)
 
     async def _apply_builtin_command(self, command: str, args: str) -> None:
         config = self._harness.config
@@ -861,11 +866,7 @@ class HarnessTuiApp(App[None]):
         )
         if not self.is_running:
             return
-        await present_session_diff(
-            report,
-            transcript=self.query_one("#transcript", TranscriptView),
-            composer=self.query_one("#composer", PromptComposer),
-        )
+        await self._overlays.open_diff_dialog(report)
 
     @work(exclusive=True, group="turn")
     async def _run_export(self, args: str) -> None:

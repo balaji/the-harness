@@ -88,7 +88,7 @@ Leading slash commands are completed by the autocomplete dropdown alongside disc
 | `/clear` | Clear the conversation and start a new session. |
 | `/compact` | Summarize older conversation turns into a structured continuation state to free context (optional focus: `/compact <focus>`), preserving the full raw transcript on disk. |
 | `/cost` | Open a dismissible overlay dialog above the composer showing session token usage, cache hit ratio, and estimated USD cost breakdown (including per-model totals after switches; `Esc`/`Enter`/`q`/click hint to dismiss). |
-| `/diff` | Display uncommitted workspace changes and newly created session files as unified diffs. |
+| `/diff` | Open a full-screen read-only diff viewer (no composer) showing uncommitted workspace changes and newly created session files as unified diffs, with each file starting folded. Per-file headers are collapsible with `Enter` or a click; vi keys `j`/`k` move the cursor, `gg`/`G` jump to top/bottom, `Ctrl+d`/`Ctrl+u` half-page, `{`/`}` jump between files; `q`/`Esc` or click hint dismisses. |
 | `/exit` | Exit `the-harness`. |
 | `/export` | Export the active transcript as redacted Markdown or JSON (`/export [md\|json] [path]`, defaulting to `md` and `<session-id>.<ext>` in `workspace_root`). Writes atomically with mode `0600` and rejects unsafe overwrites, symlinks, directories, sensitive paths, `.git/`, and internal session storage paths. |
 | `/fork` | Clone the active session (or up through a specified 1-based user turn: `/fork [turn]`) into a new independent persisted session ID without mutating the original, and switch the active TUI session to the fork. |

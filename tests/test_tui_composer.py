@@ -4,9 +4,11 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
+from rich.text import Text
 from textual.widgets import Static
 
 from tests.tui_support import FakeStreamClient, make_app, make_chunk, make_usage
+from the_harness.tui import DiffDialog
 from the_harness.tui.autocomplete import (
     BUILTIN_SLASH_COMMANDS,
     SlashAutocomplete,
@@ -16,7 +18,7 @@ from the_harness.tui.autocomplete import (
 )
 from the_harness.tui.composer import PromptComposer, PromptInput
 from the_harness.tui.session_diff import CLEAN_WORKSPACE_NOTICE, NOT_GIT_REPO_NOTICE
-from the_harness.tui.widgets import AssistantMessage, TranscriptNotice, UserMessage
+from the_harness.tui.widgets import AssistantMessage, UserMessage
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -279,10 +281,10 @@ class TestComposerAndSessionPilot:
                 assert client.requests == []
                 assert app.session is not None
                 assert len(app.session.messages) == initial_message_count
-                notices = app.query(TranscriptNotice)
-                assert len(notices) == 1
-                rendered = str(notices[0].render())
-                assert rendered in {CLEAN_WORKSPACE_NOTICE, NOT_GIT_REPO_NOTICE}
+                dialog = app.query_one(DiffDialog)
+                body = dialog.body_content
+                assert isinstance(body, Text)
+                assert body.plain in {CLEAN_WORKSPACE_NOTICE, NOT_GIT_REPO_NOTICE}
 
         asyncio.run(_run())
 

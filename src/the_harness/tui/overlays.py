@@ -7,6 +7,7 @@ from the_harness.tui.approval import ApprovalPrompt
 from the_harness.tui.approval_preview import build_approval_preview
 from the_harness.tui.continuation import ContinuationPrompt, ContinuationReason
 from the_harness.tui.cost_dialog import CostDialog
+from the_harness.tui.diff_dialog import DiffDialog
 from the_harness.tui.help import HelpDialog
 from the_harness.tui.model_picker import ModelPicker
 from the_harness.tui.reasoning_picker import ReasoningPicker
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     )
     from the_harness.session import SessionSummary
     from the_harness.tui.info_dialog import InfoDialog
+    from the_harness.tui.session_diff import SessionDiffReport
     from the_harness.tui.widgets import TranscriptView
 
 
@@ -44,6 +46,7 @@ class OverlayController:
         workspace_root: Path,
         get_transcript: Callable[[], TranscriptView],
         mount_before_composer: Callable[[Widget], Awaitable[None]],
+        mount_full_screen: Callable[[Widget], Awaitable[None]],
         on_tool_approved: Callable[[str], None],
         refocus_composer: Callable[[], None] = lambda: None,
         on_overlay_change: Callable[[], None] = lambda: None,
@@ -51,6 +54,7 @@ class OverlayController:
         self._workspace_root = workspace_root
         self._get_transcript = get_transcript
         self._mount_before_composer = mount_before_composer
+        self._mount_full_screen = mount_full_screen
         self._on_tool_approved = on_tool_approved
         self._refocus_composer = refocus_composer
         self._on_overlay_change = on_overlay_change
@@ -305,6 +309,14 @@ class OverlayController:
         self._on_overlay_change()
         await self._mount_before_composer(dialog)
 
+    async def open_diff_dialog(self, report: SessionDiffReport) -> None:
+        """Replace any open overlay with a full-screen dismissible diff dialog."""
+        await self._close_dismissible_overlays()
+        dialog = DiffDialog(report, id="diff-dialog")
+        self._active_info_dialog = dialog
+        self._on_overlay_change()
+        await self._mount_full_screen(dialog)
+
     async def open_help_dialog(self, content: str | Text) -> None:
         """Replace any open overlay with a scrollable, dismissible help dialog."""
         await self._close_dismissible_overlays()
@@ -314,7 +326,7 @@ class OverlayController:
         await self._mount_before_composer(dialog)
 
     async def close_info_dialog(self) -> None:
-        """Remove the active info dialog (cost or help) if one is mounted."""
+        """Remove the active info dialog (cost, diff, or help) if one is mounted."""
         if self._active_info_dialog is not None:
             dialog = self._active_info_dialog
             self._active_info_dialog = None

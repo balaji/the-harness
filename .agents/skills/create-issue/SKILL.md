@@ -69,7 +69,7 @@ Usage: `/create-issue <bug|feature|chore> <goal>`
      - **`feature`**: Problem/motivation, concrete desired behavior/UX, and an explicit `Non-scope:` callout when helpful to prevent scope creep.
      - **`chore`** *(no new features—refactors, cleanup, tooling, docs, test/eval maintenance)*: Motivation ("why now"), behavioral invariants (what must *not* change), and explicit scope boundaries (`Non-scope:` if helpful).
    - **Project-specific `## Definition of Done` and `## Verification Steps` (per [AGENTS.md](../../../AGENTS.md))**
-     - Include concrete unit test expectations under `tests/` (`uv run pytest` passes offline).
+     - Include concrete unit test expectations under `tests/` (`uv run pytest -n auto` passes offline; unit tests run in parallel via `pytest-xdist`, so they must stay isolated across workers).
      - Include lint and formatting checks (`uv run ruff check src tests evals` and `uv run ruff format --check`).
      - For `feature` issues that add a new feature, tool, or user-facing capability, require live LLM evals under `evals/` marked with `pytest.mark.eval` (`uv run pytest evals -v` or the targeted eval file) asserting deterministic outcomes and tool trajectories while keeping default `uv run pytest` offline.
      - Add concrete CLI or observable behavior verification commands where applicable.

@@ -5,8 +5,20 @@ from typing import TYPE_CHECKING, Any
 
 from dotenv import load_dotenv
 
+from the_harness.config.agents_hooks_loader import (
+    apply_hooks_env_overrides,
+    load_agents_hooks_file,
+    merge_hooks_definitions,
+)
+from the_harness.config.agents_mcp_loader import (
+    apply_mcp_env_overrides,
+    load_agents_mcp_file,
+    merge_mcp_servers_first_wins,
+)
 from the_harness.config.catalog import load_cached_catalog_models
 from the_harness.config.defaults import (
+    AGENTS_HOOKS_RELATIVE_PATH,
+    AGENTS_MCP_RELATIVE_PATH,
     DEFAULT_CATALOG_TTL_SECONDS,
     DEFAULT_CONTEXT_SAFETY_RESERVE,
     DEFAULT_MAX_IMAGE_BYTES,
@@ -15,15 +27,12 @@ from the_harness.config.defaults import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
     PROJECT_CONFIG_RELATIVE_PATH,
     USER_CONFIG_PATH,
+    USER_HOOKS_PATH,
+    USER_MCP_PATH,
+    USER_TRUSTED_WORKSPACES_PATH,
 )
-from the_harness.config.hooks_loader import apply_hooks_env_overrides, merge_hooks_config
 from the_harness.config.hooks_models import HooksConfig, HookSource
 from the_harness.config.lsp_loader import merge_lsp_config
-from the_harness.config.mcp_loader import (
-    apply_mcp_env_overrides,
-    merge_mcp_config,
-    validate_mcp_config,
-)
 from the_harness.config.models import (
     Config,
     ConfigError,
@@ -37,6 +46,8 @@ from the_harness.config.models import (
     WebSearchConfig,
 )
 from the_harness.config.notifications_loader import merge_notifications_config
+from the_harness.config.plugins_loader import discover_agents_plugins, merge_plugins_config
+from the_harness.config.plugins_models import PluginsConfig
 from the_harness.config.sandbox_loader import (
     apply_sandbox_env_overrides,
     merge_sandbox_config,
@@ -49,7 +60,9 @@ from the_harness.config.toml_loader import (
     read_toml,
     reject_embedded_secrets,
     reject_models_table,
+    reject_removed_tables,
 )
+from the_harness.config.trust import load_trusted_workspaces
 from the_harness.config.web_search_loader import (
     apply_web_search_env_overrides,
     merge_web_search_config,
@@ -76,6 +89,7 @@ class _ConfigState:
     hooks: HooksConfig = field(default_factory=HooksConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
+    plugins: PluginsConfig = field(default_factory=PluginsConfig)
 
 
 def load_config(  # noqa: PLR0913
@@ -83,6 +97,9 @@ def load_config(  # noqa: PLR0913
     cwd: Path | None = None,
     user_config_path: Path | None = None,
     project_config_path: Path | None = None,
+    user_hooks_path: Path | None = None,
+    user_mcp_path: Path | None = None,
+    trusted_workspaces_path: Path | None = None,
     env: Mapping[str, str] | None = None,
     cli_overrides: Mapping[str, Any] | None = None,
     dotenv: bool = False,
@@ -94,6 +111,11 @@ def load_config(  # noqa: PLR0913
 
     source_env = os.environ if env is None else env
     base_cwd = Path.cwd() if cwd is None else cwd
+    resolved_trust_path = (
+        USER_TRUSTED_WORKSPACES_PATH if trusted_workspaces_path is None else trusted_workspaces_path
+    )
+    resolved_user_hooks = USER_HOOKS_PATH if user_hooks_path is None else user_hooks_path
+    resolved_user_mcp = USER_MCP_PATH if user_mcp_path is None else user_mcp_path
     layer_paths: tuple[tuple[Path, HookSource], ...] = (
         (USER_CONFIG_PATH if user_config_path is None else user_config_path, "user"),
         (
@@ -120,12 +142,20 @@ def load_config(  # noqa: PLR0913
         HooksConfig(),
         SandboxConfig(),
         NotificationsConfig(),
+        PluginsConfig(),
     )
 
     for path, source in layer_paths:
         state = _apply_toml_layer(
             path, providers, declared_providers, state, source=source, workspace_root=base_cwd
         )
+    state = _apply_json_layers(
+        state,
+        workspace_root=base_cwd,
+        user_hooks_path=resolved_user_hooks,
+        user_mcp_path=resolved_user_mcp,
+        trusted_workspaces_path=resolved_trust_path,
+    )
     state = _apply_env_overrides(source_env, providers, state)
     state = _apply_cli_overrides(cli_overrides, state)
     enabled_providers = _resolve_enabled_providers(
@@ -135,7 +165,13 @@ def load_config(  # noqa: PLR0913
         name: profile for name, profile in providers.items() if name in enabled_providers
     }
     models = load_cached_catalog_models(cache_dir=catalog_cache_dir, providers=enabled_map)
-    return _build_config(providers, models, enabled_providers, state)
+    return _build_config(
+        providers,
+        models,
+        enabled_providers,
+        state,
+        trusted_workspaces_path=resolved_trust_path,
+    )
 
 
 def _resolve_enabled_providers(
@@ -167,6 +203,7 @@ def _apply_toml_layer(  # noqa: PLR0913
         return state
     reject_embedded_secrets(data, path)
     reject_models_table(data, path)
+    reject_removed_tables(data, path)
     declared_providers.update(merge_providers(providers, data.get("providers"), path))
     return _ConfigState(
         provider=optional_str(data, "provider", path) or state.provider,
@@ -182,14 +219,74 @@ def _apply_toml_layer(  # noqa: PLR0913
         max_image_bytes=optional_positive_int(data, "max_image_bytes", path, state.max_image_bytes),
         permission_rules=state.permission_rules.merged_with(parse_permission_rules(data, path)),
         lsp=merge_lsp_config(state.lsp, data, path),
-        mcp=merge_mcp_config(state.mcp, data, path),
+        mcp=state.mcp,
         web_search=merge_web_search_config(state.web_search, data, path),
-        hooks=merge_hooks_config(state.hooks, data, path, source=source),
+        hooks=state.hooks,
         sandbox=merge_sandbox_config(
             state.sandbox, data, path, source=source, workspace_root=workspace_root
         ),
         notifications=merge_notifications_config(state.notifications, data, path),
+        plugins=merge_plugins_config(state.plugins, data, path),
     )
+
+
+def _apply_json_layers(
+    state: _ConfigState,
+    *,
+    workspace_root: Path,
+    user_hooks_path: Path,
+    user_mcp_path: Path,
+    trusted_workspaces_path: Path,
+) -> _ConfigState:
+    trusted_roots = load_trusted_workspaces(trusted_workspaces_path)
+    hooks = replace(state.hooks, trusted_project_roots=trusted_roots)
+    hooks = merge_hooks_definitions(
+        hooks,
+        load_agents_hooks_file(user_hooks_path, source="user", cwd=user_hooks_path.parent),
+    )
+    mcp = merge_mcp_servers_first_wins(
+        state.mcp,
+        load_agents_mcp_file(user_mcp_path, source="user"),
+    )
+    plugins = discover_agents_plugins(workspace_root, state.plugins)
+    agents_dir = workspace_root / ".agents"
+    hooks = merge_hooks_definitions(
+        hooks,
+        load_agents_hooks_file(
+            workspace_root / AGENTS_HOOKS_RELATIVE_PATH,
+            source="project",
+            cwd=agents_dir,
+        ),
+    )
+    mcp = merge_mcp_servers_first_wins(
+        mcp,
+        load_agents_mcp_file(
+            workspace_root / AGENTS_MCP_RELATIVE_PATH,
+            source="project",
+            default_cwd=workspace_root,
+        ),
+    )
+    for plugin in plugins.active_plugins():
+        if plugin.hooks_path is not None:
+            hooks = merge_hooks_definitions(
+                hooks,
+                load_agents_hooks_file(
+                    plugin.hooks_path,
+                    source="project",
+                    cwd=plugin.root,
+                    plugin_root=plugin.root,
+                ),
+            )
+        if plugin.mcp_config_path is not None:
+            mcp = merge_mcp_servers_first_wins(
+                mcp,
+                load_agents_mcp_file(
+                    plugin.mcp_config_path,
+                    source="plugin",
+                    default_cwd=plugin.root,
+                ),
+            )
+    return replace(state, hooks=hooks, mcp=mcp, plugins=plugins)
 
 
 def _apply_env_overrides(
@@ -231,6 +328,7 @@ def _apply_env_overrides(
         hooks=hooks,
         sandbox=sandbox,
         notifications=state.notifications,
+        plugins=state.plugins,
     )
 
 
@@ -305,6 +403,7 @@ def _apply_cli_overrides(
         hooks=state.hooks,
         sandbox=sandbox,
         notifications=state.notifications,
+        plugins=state.plugins,
     )
 
 
@@ -344,12 +443,13 @@ def _build_config(
     models: dict[str, ModelSpec],
     enabled_providers: frozenset[str],
     state: _ConfigState,
+    *,
+    trusted_workspaces_path: Path | None = None,
 ) -> Config:
     if state.provider not in providers:
         available = ", ".join(sorted(providers))
         raise ConfigError(f"Unknown provider '{state.provider}'. Available providers: {available}")
     validate_web_search_config(state.web_search)
-    validate_mcp_config(state.mcp)
     profile = providers[state.provider]
     return Config(
         provider=state.provider,
@@ -371,4 +471,6 @@ def _build_config(
         hooks=state.hooks,
         sandbox=state.sandbox,
         notifications=state.notifications,
+        plugins=state.plugins,
+        trusted_workspaces_path=trusted_workspaces_path,
     )

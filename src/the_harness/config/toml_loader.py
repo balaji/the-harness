@@ -3,7 +3,6 @@ import tomllib
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from the_harness.config.mcp_loader import reject_mcp_embedded_secrets
 from the_harness.config.models import (
     VALID_TRANSPORTS,
     ConfigError,
@@ -48,7 +47,6 @@ def reject_embedded_secrets(data: Mapping[str, Any], path: Path) -> None:
         raise ConfigError(
             f"'[web_search]' in '{path}' must not define 'api_key'; specify 'api_key_env' instead"
         )
-    reject_mcp_embedded_secrets(data, path)
     raw_providers = data.get("providers")
     if not isinstance(raw_providers, Mapping):
         return
@@ -67,6 +65,24 @@ def reject_models_table(data: Mapping[str, Any], path: Path) -> None:
             f"Config '{path}' must not define '[models]' tables; model metadata is loaded "
             "from the models.dev catalog (use 'models = [...]' under '[providers.<name>]' "
             "to narrow /model listings)"
+        )
+
+
+def reject_removed_tables(data: Mapping[str, Any], path: Path) -> None:
+    """Reject removed ``[hooks]`` and ``[mcp]`` TOML tables in favor of JSON config files."""
+    if "hooks" in data:
+        raise ConfigError(
+            f"Config '{path}' must not define '[hooks]'; configure hooks in "
+            "~/.config/the-harness/hooks.json (user) or .agents/hooks.json (project). "
+            "Manage project trust via the startup prompt, "
+            "~/.config/the-harness/trusted_workspaces.json, or HARNESS_ALLOW_PROJECT_HOOKS=1 "
+            "(toggle hooks with HARNESS_HOOKS_ENABLED)."
+        )
+    if "mcp" in data:
+        raise ConfigError(
+            f"Config '{path}' must not define '[mcp]'; configure MCP servers in "
+            "~/.config/the-harness/mcp_config.json (user), .agents/mcp_config.json (project), "
+            "or .agents/plugins/<name>/mcp_config.json (toggle MCP with HARNESS_MCP_ENABLED)."
         )
 
 

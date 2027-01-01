@@ -744,6 +744,8 @@ class TestHookRunnerLifecycleAndPayloads:
         async def _run() -> None:
             async with app.run_test() as pilot:
                 await pilot.pause()
+                await pilot.press("escape")
+                await pilot.pause()
                 notices = [str(n.render()) for n in app.query(TranscriptNotice)]
                 assert any("untrusted project hook" in text for text in notices)
                 composer = app.query_one("#composer")

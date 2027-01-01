@@ -190,7 +190,8 @@ def test_write_diagnostics_triggers_self_correction(tmp_path: Path, eval_config:
 
     assert run.error is None, run.summary()
     assert run.final_content, run.summary()
-    assert len(run.calls_for("Write")) >= 2, run.summary()
+    corrective_calls = [*run.calls_for("Write"), *run.calls_for("Edit")]
+    assert len(corrective_calls) >= 2, run.summary()
     assert any(
         isinstance(m.content, str) and "<new-diagnostics>" in m.content
         for m in run.messages

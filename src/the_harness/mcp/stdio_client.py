@@ -69,6 +69,8 @@ class StdioMCPClient:
         self._closed = False
         self._dead = False
         child_env = build_mcp_subprocess_env(spec.env_vars, env)
+        if spec.env_literals:
+            child_env.update(spec.env_literals)
         self._proc = spawn_mcp_process(spec.command, self._cwd, child_env)
         self._finalizer = weakref.finalize(self, terminate_process_group, self._proc)
         self._stdout_thread = threading.Thread(

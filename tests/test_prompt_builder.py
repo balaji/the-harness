@@ -159,11 +159,12 @@ class TestSessionAndEvalWiring:
 
         monkeypatch.setattr(harness_module, "build_system_prompt", counting_builder)
         config = load_config(
+            cwd=tmp_path,
             env={"OPENROUTER_API_KEY": "test-key"},
             user_config_path=Path("/nonexistent/user.toml"),
             project_config_path=Path("/nonexistent/project.toml"),
         )
-        monkeypatch.setattr(harness_module, "load_config", lambda: config)
+        monkeypatch.setattr(harness_module, "load_config", lambda **_kwargs: config)
 
         session = app.create_session(
             workspace_root=tmp_path,

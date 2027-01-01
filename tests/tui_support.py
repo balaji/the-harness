@@ -42,10 +42,14 @@ def make_config(
 ) -> Config:
     """Build an isolated test ``Config`` without reading user or project TOML files."""
     base = load_config(
+        cwd=Path("/nonexistent/workspace"),
         env={"OPENROUTER_API_KEY": "test-key", "OPENAI_API_KEY": "test-key"},
         cli_overrides={"provider": provider, "model": model},
         user_config_path=Path("/nonexistent/user.toml"),
         project_config_path=Path("/nonexistent/project.toml"),
+        user_hooks_path=Path("/nonexistent/hooks.json"),
+        user_mcp_path=Path("/nonexistent/mcp_config.json"),
+        trusted_workspaces_path=Path("/nonexistent/trusted_workspaces.json"),
     )
     return replace(base, models=dict(_DEFAULT_TEST_MODELS) if models is None else models)
 

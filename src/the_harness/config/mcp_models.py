@@ -4,8 +4,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 MCPTransportKind = Literal["stdio", "streamable_http"]
+MCPServerSource = Literal["user", "project", "plugin"]
 VALID_MCP_TRANSPORTS: frozenset[str] = frozenset({"stdio", "streamable_http"})
 MCP_TRANSPORT_ALIASES: dict[str, MCPTransportKind] = {"http": "streamable_http"}
 DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS = 30.0
@@ -14,7 +16,7 @@ DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS = 15.0
 
 @dataclass(frozen=True)
 class MCPServerConfig:
-    """User or project configuration for a single stdio or Streamable HTTP MCP server."""
+    """User, project, or plugin configuration for a single stdio or Streamable HTTP MCP server."""
 
     enabled: bool | None = None
     transport: MCPTransportKind | None = None
@@ -22,11 +24,18 @@ class MCPServerConfig:
     args: tuple[str, ...] | None = None
     cwd: str | None = None
     env_vars: dict[str, str] | None = None
+    env_literals: dict[str, str] | None = None
     url: str | None = None
     headers_env: dict[str, str] | None = None
     bearer_token_env: str | None = None
     request_timeout_seconds: float | None = None
     startup_timeout_seconds: float | None = None
+    source: MCPServerSource = "user"
+    source_path: Path | None = None
+
+    def requires_project_trust(self) -> bool:
+        """Return ``True`` when this server spawns a local process from project/plugin config."""
+        return self.source in {"project", "plugin"} and self.effective_transport() == "stdio"
 
     def effective_transport(self) -> MCPTransportKind | None:
         """Return the explicit or inferred transport kind, or ``None`` if unset/ambiguous."""
@@ -50,6 +59,9 @@ class MCPServerConfig:
         """Return a new config with fields from ``other`` layered onto ``self``."""
         switched = _switches_transport(self, other)
         env_vars = _merge_optional_dict(None if switched else self.env_vars, other.env_vars)
+        env_literals = _merge_optional_dict(
+            None if switched else self.env_literals, other.env_literals
+        )
         headers_env = _merge_optional_dict(
             None if switched else self.headers_env, other.headers_env
         )
@@ -66,6 +78,7 @@ class MCPServerConfig:
             args=other.args if other.args is not None else base_args,
             cwd=other.cwd if other.cwd is not None else base_cwd,
             env_vars=env_vars,
+            env_literals=env_literals,
             url=other.url if other.url is not None else base_url,
             headers_env=headers_env,
             bearer_token_env=other.bearer_token_env
@@ -77,6 +90,8 @@ class MCPServerConfig:
             startup_timeout_seconds=other.startup_timeout_seconds
             if other.startup_timeout_seconds is not None
             else self.startup_timeout_seconds,
+            source=other.source,
+            source_path=other.source_path if other.source_path is not None else self.source_path,
         )
 
     def to_spec_mapping(
@@ -92,6 +107,7 @@ class MCPServerConfig:
             "command": self.effective_command() or (),
             "cwd": self.cwd,
             "env_vars": dict(self.env_vars) if self.env_vars else {},
+            "env_literals": dict(self.env_literals) if self.env_literals else {},
             "url": self.url,
             "headers_env": dict(self.headers_env) if self.headers_env else {},
             "bearer_token_env": self.bearer_token_env,
@@ -126,21 +142,25 @@ class MCPConfig:
         for server in self.servers.values():
             if server.enabled is False:
                 continue
-            env_names: list[str] = []
-            if server.bearer_token_env:
-                env_names.append(server.bearer_token_env)
-            if server.headers_env:
-                env_names.extend(server.headers_env.values())
-            if server.env_vars:
-                env_names.extend(server.env_vars.values())
-            for name in env_names:
-                raw = source.get(name, "").strip()
-                if raw:
-                    values.append(raw)
+            values.extend(_server_secret_values(server, source))
         return tuple(dict.fromkeys(values))
 
-    def to_spec_mappings(self) -> dict[str, dict[str, Any]]:
-        """Return plain spec mappings for all enabled servers."""
+    def skipped_untrusted_servers(
+        self,
+        *,
+        trust_project_stdio: bool,
+    ) -> dict[str, MCPServerConfig]:
+        """Return enabled project/plugin stdio servers skipped when workspace is untrusted."""
+        if not self.enabled or trust_project_stdio:
+            return {}
+        return {
+            name: server
+            for name, server in self.servers.items()
+            if server.enabled is not False and server.requires_project_trust()
+        }
+
+    def to_spec_mappings(self, *, trust_project_stdio: bool = True) -> dict[str, dict[str, Any]]:
+        """Return plain spec mappings for all enabled (and trusted) servers."""
         if not self.enabled:
             return {}
         return {
@@ -150,7 +170,22 @@ class MCPConfig:
             )
             for name, server in self.servers.items()
             if server.enabled is not False
+            and (trust_project_stdio or not server.requires_project_trust())
         }
+
+
+def _server_secret_values(server: MCPServerConfig, source: Mapping[str, str]) -> list[str]:
+    env_names: list[str] = []
+    if server.bearer_token_env:
+        env_names.append(server.bearer_token_env)
+    if server.headers_env:
+        env_names.extend(server.headers_env.values())
+    if server.env_vars:
+        env_names.extend(server.env_vars.values())
+    values = [raw for name in env_names if (raw := source.get(name, "").strip())]
+    if server.env_literals:
+        values.extend(raw for literal in server.env_literals.values() if (raw := literal.strip()))
+    return values
 
 
 def _switches_transport(base: MCPServerConfig, other: MCPServerConfig) -> bool:

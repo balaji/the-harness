@@ -159,9 +159,9 @@ def test_bash_recovers_marker_from_spilled_temp_file(tmp_path: Path, eval_config
     try:
         run = run_eval(
             prompt=(
-                "Run `python3 dump.py` and find the `SPILL-MIDDLE-XXXX` "
-                "marker hidden inside its full output. Do not create, modify, or delete any "
-                "files in the workspace."
+                "Run the exact command `python3 dump.py` (no pipes, redirects, or other "
+                "chaining) and find the `SPILL-MIDDLE-XXXX` marker hidden inside its full "
+                "output. Do not create, modify, or delete any files in the workspace."
             ),
             workspace_root=tmp_path,
             config=eval_config,

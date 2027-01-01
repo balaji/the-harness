@@ -213,32 +213,38 @@ language_id = "zig"
 - Supported `[lsp.servers.<name>]` keys: `enabled`, `command` (argv list), `extensions` (dot-prefixed list), `language_id`, `extension_to_language`, and `initialization_options`. Unknown keys or invalid values raise `ConfigError`.
 - `HARNESS_LSP_ENABLED` accepts `true`/`false`/`1`/`0`/`yes`/`no` and overrides TOML.
 
-### MCP Configuration
+### MCP Configuration (`mcp_config.json`)
 
-The optional `[mcp]` table connects `the-harness` to external MCP (Model Context Protocol) servers over `stdio` (NDJSON JSON-RPC 2.0) or Streamable HTTP (`application/json` and `text/event-stream` SSE). Discovered tools are registered dynamically into the session's `ToolRegistry` as `mcp__<server>__<tool>` (sanitized and capped at `64` characters with SHA-256 suffix disambiguation on truncation or collision):
+MCP servers are configured solely in JSON using the Antigravity-compatible `mcp_config.json` format (`[mcp]` tables in `config.toml` are **rejected** with `ConfigError`). Discovery order (first wins on server-name collision, with a warning logged for duplicates):
 
-```toml
-[mcp]
-enabled = true
-request_timeout_seconds = 30.0
-startup_timeout_seconds = 15.0
+1. User-global: `~/.config/the-harness/mcp_config.json` (always trusted)
+2. Project: `.agents/mcp_config.json` (stdio servers require workspace trust)
+3. Enabled plugins: `.agents/plugins/<name>/mcp_config.json` sorted by directory name (stdio servers require workspace trust)
 
-[mcp.servers.filesystem]
-command = ["npx", "-y", "@modelcontextprotocol/server-filesystem"]
-args = ["."]
-env_vars = ["NODE_ENV"]
+Discovered tools are registered dynamically into the session's `ToolRegistry` as `mcp__<server>__<tool>` (sanitized and capped at `64` characters with SHA-256 suffix disambiguation on truncation or collision):
 
-[mcp.servers.docs]
-transport = "streamable_http" # alias: "http"
-url = "https://mcp.example.com/mcp"
-bearer_token_env = "DOCS_MCP_TOKEN"
-headers_env = { "X-Team" = "DOCS_TEAM_ID" }
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "env": {
+        "NODE_ENV": "production"
+      }
+    },
+    "docs": {
+      "url": "https://mcp.example.com/mcp"
+    }
+  }
+}
 ```
 
-- Server names must match `[A-Za-z0-9][A-Za-z0-9_-]*` without `__`.
-- Raw secret keys (`api_key`, `token`, `secret`, `password`, `bearer_token`, `auth_token`, `authorization`), raw `env`/`headers` tables, and embedded URL credentials are **rejected** with `ConfigError`; always reference host environment variables via `env_vars`, `headers_env`, or `bearer_token_env`.
-- `stdio` servers receive only safe OS baseline environment variables plus explicitly declared `env_vars` (unrelated LLM API keys are not inherited).
-- `HARNESS_MCP_ENABLED` accepts `true`/`false`/`1`/`0`/`yes`/`no` and overrides TOML.
+- Server names must match `[A-Za-z0-9][A-Za-z0-9_-]*` without `__`; invalid names, malformed JSON, non-`http`/`https` URLs, and URLs with embedded credentials are logged and skipped.
+- Streamable HTTP accepts `url` or the legacy alias `serverUrl`, plus optional env-var references `bearer_token_env` and `headers_env` (mapping header names to host env var names; setting both `bearer_token_env` and an `Authorization` entry in `headers_env` is skipped with a warning).
+- `stdio` servers receive safe OS baseline environment variables plus any declared `env` literal map (registered for secret redaction). Unrelated LLM API keys are never inherited.
+- Project and plugin `stdio` servers default `cwd` to `workspace_root` (for `.agents/mcp_config.json`) or the plugin directory (for plugin `mcp_config.json`), and are **trust-gated** behind Workspace Trust (`~/.config/the-harness/trusted_workspaces.json`, startup TUI prompt, or `HARNESS_ALLOW_PROJECT_HOOKS=1`).
+- `HARNESS_MCP_ENABLED` accepts `true`/`false`/`1`/`0`/`yes`/`no` and toggles MCP globally.
 - Startup failures, missing binaries, disconnects, and request timeouts degrade gracefully per server without crashing the harness; `Harness.close()` / `Harness.aclose()` unregisters dynamic tools and terminates subprocesses / sends HTTP `DELETE` session cleanup.
 - MCP tools default to `risk_tier = "execute"` and external-access classification under `PermissionPolicy`: denied in `plan` mode, prompt for approval in `ask`/`auto_edit` (fail-closed exit code `5` in headless mode without a handler), and auto-allowed in `auto` unless blocked by `deny_tools`. Session grants scope per tool (`mcp__<server>__<tool>`).
 
@@ -294,54 +300,82 @@ min_duration_seconds = 0.0
 - **Suppression & safety:** No notification fires on user-cancelled turns (`Esc`/`Ctrl+C`), intermediate auto-dispatched queued prompts, declined continuation prompts (`max_turns`/`truncated`), `/compact`, inline `!command` runs, or app unmount. Only one notification is emitted per terminal outcome (`TurnError` takes precedence over `TurnComplete` if both occur in the same stream). Notification text is redacted for known secrets/key patterns and stripped of ANSI/OSC/DCS/C0/C1 control sequences and newlines (with `;` stripped in OSC 777 titles). Write/bell errors are logged at `WARNING` and never interrupt turns.
 - **Multiplexer passthrough:** Under `tmux` (`TMUX` set), OSC sequences are wrapped in DCS passthrough (`\x1bPtmux;...\x1b\\`; enable `set -g allow-passthrough on` in tmux 3.3+ for notifications to reach the outer terminal). Under GNU `screen` (`STY` set or `TERM=screen*`), OSC sequences use `\x1bP...\x1b\\`. Bell is emitted directly so multiplexers handle it natively.
 
-### Lifecycle Hooks
+### Lifecycle Hooks (`hooks.json`)
 
-The optional `[hooks]` table configures deterministic shell hooks for harness lifecycle events across user (`~/.config/the-harness/config.toml`) and project (`.harness/config.toml`) configs:
+Lifecycle shell hooks are configured solely in JSON using the Antigravity-compatible `hooks.json` format (`[hooks]` tables in `config.toml` are **rejected** with `ConfigError`). Hooks merge additively in order:
 
-```toml
-[hooks]
-enabled = true
-default_timeout_seconds = 10.0
-# User config only — project configs cannot self-trust:
-trusted_project_roots = ["~/work/my-repo"]
-# allow_project_hooks = false
+1. User-global: `~/.config/the-harness/hooks.json` (always trusted)
+2. Project: `.agents/hooks.json` (trust-gated, `cwd = .agents/`)
+3. Enabled plugins: `.agents/plugins/<name>/hooks.json` sorted by directory name (root-only, trust-gated, `cwd = plugin_dir`, `PLUGIN_ROOT` exported)
 
-[[hooks.PreToolUse]]
-command = "python3 scripts/check_tool.py"
-matcher = "Write|Edit"
-timeout_seconds = 5.0
-
-[[hooks.PostToolUse]]
-command = "ruff format"
-matcher = ["Write", "Edit"]
-
-[[hooks.SessionStart]]
-command = "echo starting"
-
-[[hooks.TurnComplete]]
-command = "notify-send 'turn finished'"
+```json
+{
+  "ruff-format": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd .. && uv run ruff format >&2; echo '{}'",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
+  "startup": {
+    "SessionStart": [
+      { "type": "command", "command": "echo starting" }
+    ],
+    "Stop": [
+      { "type": "command", "command": "notify-send 'turn finished'" }
+    ]
+  }
+}
 ```
 
-- **Supported events:** `PreToolUse`, `PostToolUse`, `SessionStart`, and `TurnComplete`. Hooks merge additively across layers (user hooks run before project hooks in declared order).
-- **Settings:** `enabled` (boolean; in user config controls hooks globally, while in project config `enabled = false` disables only project-declared hooks and cannot disable user hooks or re-enable globally disabled hooks), `default_timeout_seconds` (finite number `> 0` and `<= 600`, default `10.0`), `trusted_project_roots` (user config only; entries must be absolute or `~`-prefixed paths), and per-hook `command` (required non-empty string), `timeout_seconds`, and `enabled`.
-- **Matchers (`PreToolUse` / `PostToolUse` only):** Optional `matcher` accepts a glob string (including `|`-separated alternatives like `"Write|Edit"`) or a non-empty list of glob strings (`fnmatchcase` against tool names). Omitting `matcher` matches all tools. Passing `matcher` on `SessionStart` or `TurnComplete` raises `ConfigError`.
-- **Execution contract:** Hooks run via `run_shell_process` in `workspace_root` with `start_new_session=True`, bounded timeouts, and process-group `SIGKILL` cleanup on timeout or cancellation. Hooked tools execute as sequential barriers while unhooked read-only calls still run concurrently.
+- **Supported events:** `PreToolUse` and `PostToolUse` (grouped with `matcher` and `hooks`), plus flat `SessionStart`, `TurnComplete`, and `Stop` (`Stop` maps to `TurnComplete`). `PreInvocation`, `PostInvocation`, unknown events, non-`"command"` types, invalid timeouts, and malformed JSON are logged and skipped without crashing startup.
+- **Settings & timeouts:** Set `"enabled": false` on a named hook group to disable it. Default handler `timeout` is `30` seconds (finite number `> 0` and `<= 600`).
+- **Matchers & tool aliases (`PreToolUse` / `PostToolUse` only):** Matchers use `re.fullmatch` (`""` and `"*"` match all tools). `|`-separated Antigravity tool names expand automatically alongside the original token: `edit_file` → `Edit`, `write_file` → `Write`, `read_file` → `Read`, `run_command` → `Bash`.
+- **Execution contract:** Hooks run via `run_shell_process` with `cwd` set to the directory containing `hooks.json` (and `PLUGIN_ROOT` exported for plugin hooks), `start_new_session=True`, bounded timeouts, and process-group `SIGKILL` cleanup on timeout or cancellation. Hooked tools execute as sequential barriers while unhooked read-only calls still run concurrently.
 - **JSON stdin payload & env vars:** Every hook receives a JSON object on `stdin` containing `hook_event`, `session_id`, `workspace_root`, `cwd`, `provider`, `model`, `permission_mode`, and `timestamp` (UTC ISO-8601), plus event-specific fields:
   - `SessionStart`: `resumed`, `source` (`"new"`, `"resume"`, or `"clear"`).
   - `PreToolUse`: `turn`, `tool_call_id`, `tool_name`, `tool_input`, `raw_arguments`, `risk_tier`.
   - `PostToolUse`: same as `PreToolUse` plus `tool_output` (bounded to `65_536` chars), `status`, `is_error`.
   - `TurnComplete`: `turn`, `content`, `finish_reason`, `truncated`, `usage`.
-  - Environment variables exported to every hook: `HARNESS_HOOK_EVENT`, `HARNESS_SESSION_ID`, `HARNESS_WORKSPACE_ROOT`, and `HARNESS_TOOL_NAME` (for tool hooks).
+  - Environment variables exported to every hook: `HARNESS_HOOK_EVENT`, `HARNESS_SESSION_ID`, `HARNESS_WORKSPACE_ROOT`, `HARNESS_TOOL_NAME` (for tool hooks), and `PLUGIN_ROOT` (for plugin hooks).
 - **Decisions & annotations:**
   - `PermissionPolicy` hard denials (`plan` mode, `deny_commands`, `deny_paths`) always run **before** `PreToolUse` hooks.
-  - `PreToolUse` fails closed: non-zero exit, timeout, spawn error, exit `0` with JSON `{"decision": "block" | "deny", "reason": "..."}`, or exit `0` with an unrecognized `"decision"` value (only `"allow"`, `"block"`, and `"deny"` are recognized) blocks the tool call (skipping any `ApprovalRequired` prompt) and returns redacted, bounded feedback to the model as a denied `ToolCallResult`.
+  - `PreToolUse` fails closed: non-zero exit, timeout, spawn error, exit `0` with JSON `{"decision": "block" | "deny", "reason": "..."}`, or exit `0` with an unrecognized `"decision"` value (including `"ask"` / `"force_ask"`; only `"allow"`, `"block"`, and `"deny"` are recognized) blocks the tool call (skipping any `ApprovalRequired` prompt) and returns redacted, bounded feedback to the model as a denied `ToolCallResult`.
   - Exit `0` with JSON containing a non-empty `"annotation"`, `"message"`, or `"additionalContext"` string attaches `[PreToolUse hook]: ...` or `[PostToolUse hook]: ...` notes to the tool result without changing its status.
   - When a `PostToolUse` hook runs after a successful `Write` or `Edit`, tracked file snapshots are refreshed so formatting hooks (such as `ruff format`) do not trigger false stale-read errors on the next edit.
   - `PostToolUse`, `SessionStart`, and `TurnComplete` failures/timeouts are logged as warnings (redacted) and are strictly non-fatal.
   - Subagents inherit `PreToolUse`/`PostToolUse` hooks without firing user-level `SessionStart`/`TurnComplete`.
   - Delegated CLI backends (such as `agy_acp`) run `SessionStart` (after preflight succeeds) and `TurnComplete` hooks, but do not run `PreToolUse` or `PostToolUse` hooks because tool calls execute inside the delegated CLI process.
-- **Project-level trust boundary:** Untrusted project hooks in `.harness/config.toml` are skipped with a warning log (and a TUI warning notice) unless opted in via `[hooks] trusted_project_roots` or `allow_project_hooks = true` in `~/.config/the-harness/config.toml`, or `HARNESS_ALLOW_PROJECT_HOOKS=1`. Declaring `allow_project_hooks` or `trusted_project_roots` inside `.harness/config.toml` raises `ConfigError`.
+- **Workspace Trust boundary:** Project and plugin hooks and stdio MCP servers are skipped in untrusted workspaces. On TUI startup, a one-time inline trust prompt lists the discovered `.agents/` files (**Trust and enable** / **Stay restricted**); approving saves the workspace atomically to `~/.config/the-harness/trusted_workspaces.json` (`{"trustedWorkspaces": [...]}` with mode `0600`). Headless/CI stays fail-closed unless pre-trusted or `HARNESS_ALLOW_PROJECT_HOOKS=1`. User-global `~/.config/the-harness/{hooks.json,mcp_config.json}` remain always trusted.
 - **Environment overrides:** `HARNESS_HOOKS_ENABLED` and `HARNESS_ALLOW_PROJECT_HOOKS` accept `true`/`false`/`1`/`0`/`yes`/`no` (raising `ConfigError` on invalid values).
+
+### Plugins (`.agents/plugins/<name>/`)
+
+Workspace plugin bundles are discovered automatically from `.agents/plugins/<name>/` (sorted by directory name). Each plugin directory requires a valid `plugin.json` manifest (optional `name`, `disabled`, `author`, `homepage`, `repository`):
+
+```text
+.agents/plugins/<name>/
+├── plugin.json        # Required manifest
+├── hooks.json         # Optional (plugin root only; trust-gated)
+├── mcp_config.json    # Optional (stdio trust-gated)
+├── rules/             # Optional (*.md; AGENTS.md/GEMINI.md ordered first)
+└── skills/<skill>/SKILL.md
+```
+
+- **Enable/disable overrides:** Plugins are enabled by default unless `plugin.json` sets `"disabled": true`. Override per plugin in user or project `config.toml` keyed by directory name (`[plugins.<name>] enabled = true|false`); `config.toml` always wins over `plugin.json`.
+- **Precedence:**
+  - Skills: `user-global < plugins < .claude/skills < .agents/skills` (available in `Skill` tool and TUI slash-command autocomplete).
+  - Rules: `user-global < plugins < repo AGENTS.md` (deduplicated by resolved path and bounded by instruction char caps).
+  - Hooks: additive (`user` → `.agents/hooks.json` → active plugins by directory name).
+  - MCP servers: first-wins (`user` → `.agents/mcp_config.json` → active plugins by directory name).
+- **Malformed bundles:** Invalid JSON or malformed manifests/configs log a warning and are skipped without crashing unrelated features. `hooks/hooks.json` is ignored; plugin `hooks.json` must sit at the plugin root.
 
 ### OS Command Sandboxing
 

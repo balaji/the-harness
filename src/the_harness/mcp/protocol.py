@@ -51,6 +51,7 @@ class MCPServerSpec:
     command: tuple[str, ...] = ()
     cwd: Path | None = None
     env_vars: dict[str, str] = field(default_factory=dict)
+    env_literals: dict[str, str] = field(default_factory=dict)
     url: str | None = None
     headers_env: dict[str, str] = field(default_factory=dict)
     bearer_token_env: str | None = None
@@ -230,6 +231,7 @@ def build_server_specs(
             command=command,
             cwd=cwd,
             env_vars=dict(raw.get("env_vars") or {}),
+            env_literals=dict(raw.get("env_literals") or {}),
             url=raw.get("url"),
             headers_env=dict(raw.get("headers_env") or {}),
             bearer_token_env=raw.get("bearer_token_env"),

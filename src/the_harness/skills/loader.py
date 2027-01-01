@@ -1,11 +1,15 @@
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import frontmatter
 import yaml
 
 from the_harness.skills.skill import Skill, validate_allowed_tools, validate_skill_model
 from the_harness.utils.text import validate_argument_names
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 logger = logging.getLogger(__name__)
 DEFAULT_SKILL_DIRS: tuple[str, ...] = (".claude/skills", ".agents/skills")
@@ -23,21 +27,24 @@ def identified_claude_skills(
     *,
     user_config_dir: Path | None = None,
     include_user_global: bool = True,
+    extra_dirs: Sequence[Path] = (),
 ) -> dict[str, Skill]:
     """Discover and load valid ``SKILL.md`` definitions from skill directories.
 
     Args:
         skills_dir: Optional root directory containing per-skill subdirectories.
             When omitted, searches user-global skills (when ``include_user_global``
-            is ``True``) followed by ``DEFAULT_SKILL_DIRS`` (``.claude/skills`` and
-            ``.agents/skills``) in order, with later directories taking precedence
-            on name collisions.
+            is ``True``), then ``extra_dirs`` (e.g. active plugins), followed by
+            ``DEFAULT_SKILL_DIRS`` (``.claude/skills`` and ``.agents/skills``) in
+            order, with later directories taking precedence on name collisions.
         workspace_root: Optional base directory used to resolve relative
             ``skills_dir`` paths instead of ``Path.cwd()``.
         user_config_dir: Optional replacement for ``~/.config/the-harness``; global
             skills are loaded from ``user_config_dir / "skills"``.
         include_user_global: Whether to include user-global skills when
             ``skills_dir`` is omitted.
+        extra_dirs: Optional additional skill roots (such as plugin ``skills/``
+            directories) layered after user-global skills and before project dirs.
 
     Returns:
         A dict mapping skill name to loaded ``Skill`` instances. Entries that fail
@@ -47,6 +54,7 @@ def identified_claude_skills(
         skills_dir=skills_dir,
         user_config_dir=user_config_dir,
         include_user_global=include_user_global,
+        extra_dirs=extra_dirs,
     )
     skills: dict[str, Skill] = {}
     for directory in dirs:
@@ -59,15 +67,16 @@ def _resolve_skill_dirs(
     skills_dir: str | Path | None,
     user_config_dir: Path | None,
     include_user_global: bool,
+    extra_dirs: Sequence[Path] = (),
 ) -> tuple[str | Path, ...]:
     if skills_dir is not None:
         return (skills_dir,)
     if not include_user_global:
-        return DEFAULT_SKILL_DIRS
+        return (*extra_dirs, *DEFAULT_SKILL_DIRS)
     global_dir = (
         user_config_dir / "skills" if user_config_dir is not None else default_user_skills_dir()
     )
-    return (global_dir, *DEFAULT_SKILL_DIRS)
+    return (global_dir, *extra_dirs, *DEFAULT_SKILL_DIRS)
 
 
 def _load_skills_from_dir(

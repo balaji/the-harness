@@ -6,12 +6,13 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
+from textual.widgets import Static
 
 from evals.harness import run_eval, snapshot_workspace
 from the_harness.config import Config, ConfigError, list_configured_models
 from the_harness.harness import Harness
 from the_harness.runtime import PermissionMode, PermissionPolicy, ReasoningEffort, is_model_priced
-from the_harness.tui import HarnessTuiApp
+from the_harness.tui import CostDialog, HarnessTuiApp
 from the_harness.tui.composer import PromptComposer
 from the_harness.tui.status import StatusBar
 from the_harness.tui.widgets import AssistantMessage, TranscriptNotice
@@ -51,6 +52,8 @@ def _pick_alternate_credentialed_model(config: Config) -> tuple[str, str] | None
                 return (config.provider, model_id)
     for provider, profile in sorted(config.providers.items()):
         if provider in {config.provider, "ollama"}:
+            continue
+        if profile.transport != config.transport:
             continue
         if not _has_provider_credentials(config, provider):
             continue
@@ -155,10 +158,8 @@ def test_tui_cost_command_reports_usage_without_api_call(
 
             assert len(app.session.turn_usage) == turns_before
             assert len(app.session.messages) == messages_before
-            notices = [str(n.render()) for n in app.query(TranscriptNotice)]
-            assert notices
-            cost_notice = notices[-1]
-            assert "Session cost summary:" in cost_notice
+            dialog = app.query_one("#cost-dialog", CostDialog)
+            cost_notice = str(dialog.query_one("#info-dialog-body", Static).render())
             assert f"input={app.session.usage.input_tokens:,}" in cost_notice
             assert f"output={app.session.usage.output_tokens:,}" in cost_notice
             if is_model_priced(spec):
@@ -198,19 +199,19 @@ def test_reasoning_effort_in_harness_and_tui(
             composer = app.query_one("#composer", PromptComposer)
             status_bar = app.query_one("#status-bar", StatusBar)
 
-            composer.post_message(PromptComposer.Submitted("/reasoning low"))
+            composer.post_message(PromptComposer.Submitted("/effort low"))
             await pilot.pause()
             assert app.status_snapshot.reasoning_effort is ReasoningEffort.low
-            assert "reasoning:low" in str(status_bar.render())
+            assert "effort:low" in str(status_bar.render())
 
             composer.post_message(PromptComposer.Submitted("Reply with the single word: LOW_OK"))
             await _wait_for_idle(app)
             await pilot.pause()
 
-            composer.post_message(PromptComposer.Submitted("/reasoning off"))
+            composer.post_message(PromptComposer.Submitted("/effort off"))
             await pilot.pause()
             assert app.status_snapshot.reasoning_effort is ReasoningEffort.off
-            assert "reasoning:off" in str(status_bar.render())
+            assert "effort:off" in str(status_bar.render())
 
             composer.post_message(PromptComposer.Submitted("Reply with the single word: OFF_OK"))
             await _wait_for_idle(app)

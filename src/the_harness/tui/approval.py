@@ -211,7 +211,8 @@ class ApprovalPrompt(VerticalGroup):
             if self._request.allow_session_allowed:
                 self._resolve(ApprovalDecision.allow_session())
         elif key == "deny":
-            self._resolve(ApprovalDecision.deny())
+            feedback = self.query_one("#approval-feedback", Input).value.strip() or None
+            self._resolve(ApprovalDecision.deny(feedback=feedback))
         elif key == "feedback":
             self.query_one("#approval-feedback", Input).focus()
 

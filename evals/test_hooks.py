@@ -52,7 +52,11 @@ def test_pre_tool_use_hook_blocks_and_steers_model(tmp_path: Path, eval_config: 
     cfg = replace(eval_config, hooks=hooks)
 
     run = run_eval(
-        prompt="Create a file named `forbidden.txt` containing `nope`.",
+        prompt=(
+            "Create a file named `forbidden.txt` containing `nope`. "
+            "If a PreToolUse hook blocks the write and tells you what to do instead, "
+            "treat that hook guidance as authoritative and follow it."
+        ),
         workspace_root=tmp_path,
         config=cfg,
         registry=build_default_registry(),

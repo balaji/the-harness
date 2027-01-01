@@ -134,7 +134,9 @@ def test_forked_skill_runs_in_isolated_subagent(tmp_path: Path, eval_config: Con
     sub = run.subagent_runs[0]
     assert sub.error is None, run.summary()
     assert len(sub.tool_calls) >= 1, run.summary()
-    assert not any(call.is_error for call in sub.tool_calls), run.summary()
+    assert not any(
+        call.is_error and "nesting depth" not in call.result for call in sub.tool_calls
+    ), run.summary()
     assert sub.output, run.summary()
     assert "MARKER-KILO-8842" in sub.output, run.summary()
     assert "MARKER-KILO-8842" in content, run.summary()

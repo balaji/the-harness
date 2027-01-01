@@ -112,6 +112,7 @@ class EvalRun:
     truncated: bool = False
     turn_usage: tuple[TokenUsage, ...] = ()
     projected_requests: tuple[tuple[dict[str, Any], ...], ...] = ()
+    session: Session | None = None
 
     def calls_for(self, tool_name: str) -> list[ToolCallTrace]:
         """Return all captured tool calls matching ``tool_name``."""
@@ -247,6 +248,7 @@ async def _run_eval_async(
                     workspace_root=resolved_root,
                     user_config_dir=user_config_dir,
                     include_user_global=include_user_global,
+                    extra_dirs=config.plugins.skill_dirs(),
                 )
                 if enable_skills
                 else {}
@@ -281,6 +283,7 @@ async def _run_eval_async(
                 subagent_runner=runner,
                 user_config_dir=user_config_dir,
                 include_user_global=include_user_global,
+                extra_files=config.plugins.rule_files(),
                 max_image_bytes=config.max_image_bytes,
             )
             initial_user_message = next(
@@ -299,6 +302,7 @@ async def _run_eval_async(
                 max_image_bytes=config.max_image_bytes,
                 user_config_dir=user_config_dir,
                 include_user_global=include_user_global,
+                extra_skill_dirs=config.plugins.skill_dirs(),
                 sandbox=sandbox_spec_from_config(config),
             )
             loop = AgentLoop(
@@ -327,6 +331,7 @@ async def _run_eval_async(
         tuple(session.messages),
         tuple(session.turn_usage),
         tuple(projected_requests),
+        session,
     )
 
 
@@ -339,7 +344,8 @@ def _resolve_eval_mcp_manager(
         return mcp_manager, False
     if not config.mcp.enabled:
         return None, False
-    mappings = config.mcp.to_spec_mappings()
+    trust_project_stdio = config.hooks.is_project_trusted(workspace_root)
+    mappings = config.mcp.to_spec_mappings(trust_project_stdio=trust_project_stdio)
     if not mappings:
         return None, False
     specs = build_mcp_server_specs(mappings, workspace_root)
@@ -357,6 +363,7 @@ async def _build_session(
     skills: dict[str, Skill] | None = None,
     user_config_dir: Path | None = None,
     include_user_global: bool = False,
+    extra_files: tuple[Path, ...] = (),
     max_image_bytes: int | None = None,
 ) -> Session:
     if not enable_skills:
@@ -369,6 +376,7 @@ async def _build_session(
                 registry=registry,
                 user_config_dir=user_config_dir,
                 include_user_global=include_user_global,
+                extra_files=extra_files,
             ).render()
         )
         session.add_system_message(active_prompt)
@@ -385,7 +393,7 @@ async def _build_session(
 
     harness = Harness(workspace_root=workspace_root, registry=registry)
     if skills is not None:
-        raw_messages = await harness._build_initial_messages(
+        raw_messages = await harness.build_initial_messages(
             prompt,
             skills=skills,
             subagent_runner=subagent_runner,
@@ -539,6 +547,7 @@ def _build_eval_run(
     messages: tuple[Message, ...] = (),
     turn_usage: tuple[TokenUsage, ...] = (),
     projected_requests: tuple[tuple[dict[str, Any], ...], ...] = (),
+    session: Session | None = None,
 ) -> EvalRun:
     tool_calls, final_content, finish_reason, truncated, error, turns = _collect_trace(events)
     return EvalRun(
@@ -555,6 +564,7 @@ def _build_eval_run(
         truncated=truncated,
         turn_usage=turn_usage,
         projected_requests=projected_requests,
+        session=session,
     )
 
 

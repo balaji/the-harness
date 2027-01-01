@@ -280,6 +280,7 @@ class HarnessExecutor:
             max_image_bytes=config.max_image_bytes,
             user_config_dir=user_config_dir,
             include_user_global=include_user_global,
+            extra_skill_dirs=config.plugins.skill_dirs(),
             sandbox=sandbox_spec_from_config(config),
         )
 

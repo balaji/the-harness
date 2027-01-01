@@ -31,6 +31,7 @@ from the_harness.tui.status import StatusBar
 
 def _make_config() -> Any:
     return load_config(
+        cwd=Path("/nonexistent/workspace"),
         env={"OPENROUTER_API_KEY": "test-key", "OPENAI_API_KEY": "test-key"},
         cli_overrides={"provider": "openrouter", "model": "anthropic/claude-haiku-4.5"},
         user_config_path=Path("/nonexistent/user.toml"),

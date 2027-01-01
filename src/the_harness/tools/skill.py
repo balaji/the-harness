@@ -33,6 +33,7 @@ class SkillTool:
             workspace_root=ctx.workspace_root,
             user_config_dir=ctx.user_config_dir,
             include_user_global=ctx.include_user_global,
+            extra_dirs=ctx.extra_skill_dirs,
         )
         if name in skills:
             arguments = raw_args or ""

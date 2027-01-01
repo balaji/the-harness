@@ -15,6 +15,7 @@ ADRs record the **why** behind non-obvious architectural choices and rejected al
 | [0007](0007-stdio-jsonrpc-lsp-manager.md) | Standard stdio JSON-RPC 2.0 LSP manager | Accepted |
 | [0008](0008-extensible-cli-agent-backends.md) | Extensible CLI agent backends over native stdio protocols | Accepted |
 | [0009](0009-stdlib-mcp-client-and-tool-namespacing.md) | Stdlib MCP client and namespaced tool registration | Accepted |
+| [0010](0010-standardize-hooks-and-mcp-json-config.md) | Standardize hooks and MCP on `hooks.json` and `mcp_config.json` with Workspace Trust | Accepted |
 
 ## Template
 

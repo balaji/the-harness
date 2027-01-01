@@ -1,3 +1,9 @@
+from the_harness.config.agents_hooks_loader import (
+    ANTIGRAVITY_TOOL_ALIASES,
+    DEFAULT_AGENTS_HOOK_TIMEOUT_SECONDS,
+    load_agents_hooks_file,
+)
+from the_harness.config.agents_mcp_loader import load_agents_mcp_file
 from the_harness.config.catalog import (
     DEFAULT_CATALOG_CACHE_SUBDIR,
     DEFAULT_CATALOG_SOURCES,
@@ -9,6 +15,9 @@ from the_harness.config.catalog import (
     start_background_catalog_refresh,
 )
 from the_harness.config.defaults import (
+    AGENTS_HOOKS_RELATIVE_PATH,
+    AGENTS_MCP_RELATIVE_PATH,
+    AGENTS_PLUGINS_RELATIVE_PATH,
     DEFAULT_CATALOG_TTL_SECONDS,
     DEFAULT_CONTEXT_SAFETY_RESERVE,
     DEFAULT_MAX_IMAGE_BYTES,
@@ -17,6 +26,9 @@ from the_harness.config.defaults import (
     DEFAULT_REQUEST_TIMEOUT_SECONDS,
     PROJECT_CONFIG_RELATIVE_PATH,
     USER_CONFIG_PATH,
+    USER_HOOKS_PATH,
+    USER_MCP_PATH,
+    USER_TRUSTED_WORKSPACES_PATH,
 )
 from the_harness.config.hooks_models import (
     DEFAULT_HOOK_TIMEOUT_SECONDS,
@@ -34,6 +46,7 @@ from the_harness.config.mcp_models import (
     VALID_MCP_TRANSPORTS,
     MCPConfig,
     MCPServerConfig,
+    MCPServerSource,
     MCPTransportKind,
 )
 from the_harness.config.models import (
@@ -68,6 +81,7 @@ from the_harness.config.models_dev_catalog import (
     parse_models_dev_provider_shard,
     resolve_catalog_provider,
 )
+from the_harness.config.plugins_models import PluginManifest, PluginsConfig
 from the_harness.config.sandbox_models import (
     VALID_MISSING_BINARY_POLICIES,
     SandboxMissingBinaryPolicy,
@@ -80,8 +94,14 @@ from the_harness.config.switching import (
     resolve_model_target,
     switch_config_model,
 )
+from the_harness.config.trust import load_trusted_workspaces, save_trusted_workspace
 
 __all__ = [
+    "AGENTS_HOOKS_RELATIVE_PATH",
+    "AGENTS_MCP_RELATIVE_PATH",
+    "AGENTS_PLUGINS_RELATIVE_PATH",
+    "ANTIGRAVITY_TOOL_ALIASES",
+    "DEFAULT_AGENTS_HOOK_TIMEOUT_SECONDS",
     "DEFAULT_CATALOG_CACHE_SUBDIR",
     "DEFAULT_CATALOG_FETCH_TIMEOUT_SECONDS",
     "DEFAULT_CATALOG_PROVIDER_MAP",
@@ -105,6 +125,9 @@ __all__ = [
     "MAX_HOOK_TIMEOUT_SECONDS",
     "PROJECT_CONFIG_RELATIVE_PATH",
     "USER_CONFIG_PATH",
+    "USER_HOOKS_PATH",
+    "USER_MCP_PATH",
+    "USER_TRUSTED_WORKSPACES_PATH",
     "VALID_MCP_TRANSPORTS",
     "VALID_MISSING_BINARY_POLICIES",
     "VALID_TRANSPORTS",
@@ -119,6 +142,7 @@ __all__ = [
     "LSPServerOverride",
     "MCPConfig",
     "MCPServerConfig",
+    "MCPServerSource",
     "MCPTransportKind",
     "ModelCatalogCache",
     "ModelCatalogSource",
@@ -126,6 +150,8 @@ __all__ = [
     "ModelsDevCatalogSource",
     "NotificationsConfig",
     "PermissionRules",
+    "PluginManifest",
+    "PluginsConfig",
     "ProviderProfile",
     "SandboxConfig",
     "SandboxMissingBinaryPolicy",
@@ -139,13 +165,17 @@ __all__ = [
     "filter_configured_models",
     "is_known_model",
     "list_configured_models",
+    "load_agents_hooks_file",
+    "load_agents_mcp_file",
     "load_cached_catalog_models",
     "load_config",
+    "load_trusted_workspaces",
     "map_catalog_models_for_providers",
     "parse_models_dev_provider_shard",
     "refresh_model_catalog",
     "resolve_catalog_provider",
     "resolve_model_target",
+    "save_trusted_workspace",
     "start_background_catalog_refresh",
     "switch_config_model",
 ]

@@ -4,10 +4,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from the_harness.config.hooks_models import HooksConfig
 from the_harness.config.mcp_models import MCPConfig
+from the_harness.config.plugins_models import PluginsConfig
 from the_harness.config.sandbox_models import SandboxConfig
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 TransportKind = Literal["openai_compat", "agy_acp"]
 VALID_TRANSPORTS: frozenset[str] = frozenset({"openai_compat", "agy_acp"})
@@ -286,6 +288,8 @@ class Config:
     hooks: HooksConfig = field(default_factory=HooksConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
+    plugins: PluginsConfig = field(default_factory=PluginsConfig)
+    trusted_workspaces_path: Path | None = None
 
     @property
     def transport(self) -> TransportKind:

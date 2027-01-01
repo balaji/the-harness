@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -29,11 +30,17 @@ class HookDefinition:
     timeout_seconds: float = DEFAULT_HOOK_TIMEOUT_SECONDS
     enabled: bool = True
     source: HookSource = "user"
+    cwd: Path | None = None
+    extra_env: tuple[tuple[str, str], ...] = ()
+    source_path: Path | None = None
+    matcher_is_regex: bool = False
 
     def matches_tool(self, tool_name: str) -> bool:
         """Return ``True`` when this hook applies to ``tool_name``."""
         if not self.matchers:
             return True
+        if self.matcher_is_regex:
+            return any(re.fullmatch(pattern, tool_name) is not None for pattern in self.matchers)
         return any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in self.matchers)
 
 

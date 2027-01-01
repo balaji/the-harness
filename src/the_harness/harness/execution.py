@@ -206,6 +206,7 @@ class HarnessExecutor:
             raise CompactionError(
                 f"Conversation compaction is managed natively by the '{config.provider}' CLI backend."
             )
+        await asyncio.to_thread(self._ensure_mcp)
         client, owns_client = self._resolve_client(config)
         compactor = Compactor(
             config,

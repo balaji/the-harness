@@ -313,6 +313,16 @@ class Harness:
         self._file_snapshots.clear()
         self._backends.close_sync()
 
+    def warm_mcp_tools(self) -> None:
+        """Connect MCP servers and register discovered tools ahead of the first turn.
+
+        Blocking network round-trips make this unsuitable for startup paths; callers
+        that need an interactive UI should run it on a background thread. It is
+        idempotent, so a later ``stream``/``run_prompt`` only waits on whatever
+        work has not finished yet.
+        """
+        self._ensure_mcp_initialized()
+
     def close(self) -> None:
         """Shut down harness-owned resources such as LSP, MCP, and CLI backend subprocesses."""
         try:
@@ -555,7 +565,6 @@ class Harness:
         return create_harness_session(
             self._resolve_config(),
             workspace_root=self.workspace_root,
-            ensure_mcp=self._ensure_mcp_initialized,
             load_skills_fn=self._load_skills,
             system_messages_fn=self._system_messages,
             persist_session=self._persist_session,

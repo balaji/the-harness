@@ -1,5 +1,8 @@
+from pathlib import Path
+
 import pytest
 
+from the_harness.config import loader
 from the_harness.config.models import Config
 
 
@@ -52,3 +55,24 @@ def _isolate_user_json_configs(
         "the_harness.config.loader.USER_TRUSTED_WORKSPACES_PATH",
         cfg_dir / "trusted_workspaces.json",
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_repo_agents_mcp_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests from loading this repository's own ``.agents/mcp_config.json``.
+
+    ``load_config`` resolves project-level MCP servers under the current working
+    directory, so a test that omits ``cwd`` would otherwise connect to the real
+    servers configured for this repository. Tests that build their own
+    ``tmp_path/.agents`` layout are unaffected.
+    """
+    repo_agents = Path(__file__).resolve().parent.parent / ".agents"
+    original = loader.load_agents_mcp_file
+
+    def _load_agents_mcp_file(path, *args, **kwargs):
+        resolved = Path(path).resolve()
+        if resolved.is_relative_to(repo_agents):
+            return {}
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(loader, "load_agents_mcp_file", _load_agents_mcp_file)

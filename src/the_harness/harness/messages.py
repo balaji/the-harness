@@ -182,7 +182,6 @@ def create_harness_session(  # noqa: PLR0913
     config: Config,
     *,
     workspace_root: Path,
-    ensure_mcp: Callable[[], None],
     load_skills_fn: Callable[..., dict[str, Skill]],
     system_messages_fn: Callable[..., list[ChatCompletionMessageParam]],
     persist_session: Callable[[Session], None],
@@ -190,7 +189,11 @@ def create_harness_session(  # noqa: PLR0913
     user_config_dir: Path | None = None,
     include_user_global: bool = True,
 ) -> Session:
-    """Create and persist a new CLI or OpenAI-compatible session for ``config``."""
+    """Create and persist a new CLI or OpenAI-compatible session for ``config``.
+
+    MCP servers are deliberately not connected here: ``tools/list`` round-trips
+    to remote servers can take seconds, so they are deferred to first turn use.
+    """
     if config.is_cli_backend:
         session = Session(
             workspace_root=workspace_root,
@@ -199,7 +202,6 @@ def create_harness_session(  # noqa: PLR0913
         )
         persist_session(session)
         return session
-    ensure_mcp()
     skills = load_skills_fn(user_config_dir, include_user_global=include_user_global)
     system_messages = system_messages_fn(
         skills, system_prompt, user_config_dir, include_user_global=include_user_global

@@ -91,6 +91,15 @@ flowchart TD
 
 ## Core Execution & Data Flows
 
+### 0. MCP Connection Timing
+
+MCP servers require blocking `initialize` + `tools/list` round-trips (seconds for remote Streamable HTTP servers), so they are **never** connected during process startup:
+
+- `Harness.create_session()` no longer connects MCP servers; it only assembles the system prompt and persists the session, so the TUI can paint the composer immediately.
+- `HarnessTuiApp.on_mount()` schedules `Harness.warm_mcp_tools()` on a background worker, so the composer and status bar are interactive while servers connect. A blocked warm-up never delays first paint.
+- `HarnessExecutor._stream_openai()` and `compact_session()` still call the idempotent `ensure_mcp` hook before building a turn, so a turn that starts before warm-up completes simply waits for the remaining connection work and then sees the discovered tools.
+- `ensure_mcp_initialized` serializes check-and-connect with a lock, so a turn racing the warm-up worker cannot double-connect; `warm_mcp_tools()` is idempotent.
+
 ### 1. CLI Dispatch
 
 `__init__.py:main()` → configures logging → branches on `-p`:

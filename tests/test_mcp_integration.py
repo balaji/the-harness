@@ -346,10 +346,11 @@ class TestHarnessMCPIntegration:
         try:
             assert "secret-mcp-val-99" in harness.known_secrets()
             session = harness.create_session()
-            assert "mcp__calc__add" in harness.registry
-            assert "mcp__calc__add" not in harness_module._DEFAULT_REGISTRY
+            assert "mcp__calc__add" not in harness.registry
             session.add_user_message("add 2 and 3")
             events = asyncio.run(_collect_events(harness, session))
+            assert "mcp__calc__add" in harness.registry
+            assert "mcp__calc__add" not in harness_module._DEFAULT_REGISTRY
             assert any(
                 isinstance(ev, ApprovalRequired) and ev.name == "mcp__calc__add" for ev in events
             )
@@ -358,6 +359,43 @@ class TestHarnessMCPIntegration:
             assert results[0].result == "5"
             assert seen_approvals == ["mcp__calc__add"]
             assert "mcp__calc__add" in fake_llm.seen_tools[0]
+        finally:
+            harness.close()
+
+        assert "mcp__calc__add" not in harness.registry
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert _wait_pid_gone(pid)
+
+    def test_session_creation_defers_mcp_connect_until_first_turn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        script = tmp_path / "srv.py"
+        pid_file = tmp_path / "srv.pid"
+        script.write_text(_SIMPLE_MCP_SERVER, encoding="utf-8")
+        monkeypatch.setenv("MCP_SECRET_TOKEN", "secret-mcp-val-99")
+        mcp_cfg = MCPConfig(
+            servers={
+                "calc": MCPServerConfig(
+                    command=(sys.executable, str(script), str(pid_file)),
+                    env_vars={"TOK": "MCP_SECRET_TOKEN"},
+                )
+            }
+        )
+        config = _make_config(mcp_cfg)
+        fake_llm = _FakeClient([[_FakeChunk(text="done"), _FakeFinalChunk("stop")]])
+        harness = Harness(config=config, workspace_root=tmp_path, client=fake_llm)  # type: ignore[arg-type]
+        try:
+            harness.create_session()
+            assert "mcp__calc__add" not in harness.registry
+            assert not pid_file.exists()
+
+            harness.warm_mcp_tools()
+            assert "mcp__calc__add" in harness.registry
+            assert pid_file.exists()
+
+            tools_after_warm = len(harness.registry)
+            harness.warm_mcp_tools()
+            assert len(harness.registry) == tools_after_warm
         finally:
             harness.close()
 

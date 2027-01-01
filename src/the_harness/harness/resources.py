@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -111,6 +112,7 @@ class HarnessResources:
         self._owns_lsp_tool = lsp_tool is None
         self._mcp_manager = mcp_manager
         self._mcp_initialized = False
+        self._mcp_lock = threading.Lock()
         self._owns_mcp_manager = mcp_manager is None
         self._registered_mcp_tools: list[str] = []
         self._web_search_provider = web_search_provider
@@ -198,21 +200,26 @@ class HarnessResources:
         return self._lsp_tool
 
     def ensure_mcp_initialized(self, registry: ToolRegistry) -> ToolRegistry:
-        """Lazily initialize MCP servers and register discovered tools onto ``registry``."""
-        if self._mcp_initialized:
-            return registry
-        config = self._resolve_config()
-        if isinstance(config, Config) and config.is_cli_backend:
-            return registry
-        self._mcp_initialized = True
-        try:
-            manager = self._get_or_create_mcp_manager(config)
-            if manager is None:
+        """Lazily initialize MCP servers and register discovered tools onto ``registry``.
+
+        Safe to call concurrently: the warm-up worker and a first turn can race, so
+        the check-and-connect is serialized and late callers see already-registered tools.
+        """
+        with self._mcp_lock:
+            if self._mcp_initialized:
                 return registry
-            return self._register_discovered_mcp_tools(manager, registry)
-        except (ConfigError, OSError, RuntimeError, ValueError, KeyError) as exc:
-            logger.warning("Error initializing MCP manager: %s", exc)
-            return registry
+            config = self._resolve_config()
+            if isinstance(config, Config) and config.is_cli_backend:
+                return registry
+            self._mcp_initialized = True
+            try:
+                manager = self._get_or_create_mcp_manager(config)
+                if manager is None:
+                    return registry
+                return self._register_discovered_mcp_tools(manager, registry)
+            except (ConfigError, OSError, RuntimeError, ValueError, KeyError) as exc:
+                logger.warning("Error initializing MCP manager: %s", exc)
+                return registry
 
     def close(self, registry: ToolRegistry) -> None:
         """Synchronously unregister MCP tools and close owned MCP, background, and LSP resources."""

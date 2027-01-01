@@ -14,6 +14,7 @@ from the_harness.lsp import (
     encode_lsp_message,
     read_lsp_message,
 )
+from the_harness.lsp._process import build_initialize_params
 
 FAKE_SERVER = Path(__file__).resolve().parent / "fake_lsp_server.py"
 
@@ -68,6 +69,17 @@ class TestFraming:
         assert decoded == {"ok": 1}
 
 
+class TestInitializeParams:
+    def test_advertises_advanced_client_capabilities(self, tmp_path: Path) -> None:
+        params = build_initialize_params(tmp_path, {})
+        capabilities = params["capabilities"]
+        assert capabilities["workspace"]["symbol"]["symbolKind"]["valueSet"]
+        text_doc = capabilities["textDocument"]
+        assert text_doc["implementation"]["linkSupport"] is True
+        assert text_doc["typeDefinition"]["linkSupport"] is True
+        assert "callHierarchy" in text_doc
+
+
 class TestStdioLSPClient:
     def test_lifecycle_server_requests_and_clean_shutdown(self, tmp_path: Path) -> None:
         client = StdioLSPClient(
@@ -78,6 +90,8 @@ class TestStdioLSPClient:
         )
         try:
             assert client.is_alive
+            assert client.capabilities["implementationProvider"] is True
+            assert client.capabilities["callHierarchyProvider"] is True
             target = tmp_path / "mod.py"
             target.write_text("def foo():\n    pass\n", encoding="utf-8")
             client.notify(

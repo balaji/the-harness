@@ -1,5 +1,6 @@
 from the_harness.lsp.manager import ClientFactory, LSPManager
 from the_harness.lsp.protocol import (
+    LSPCapabilityError,
     LSPClientProtocol,
     LSPError,
     LSPServerCrashError,
@@ -23,6 +24,7 @@ __all__ = [
     "DEFAULT_LSP_SERVERS",
     "DEFAULT_REQUEST_TIMEOUT",
     "ClientFactory",
+    "LSPCapabilityError",
     "LSPClientProtocol",
     "LSPError",
     "LSPManager",

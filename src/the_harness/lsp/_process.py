@@ -70,7 +70,11 @@ def build_initialize_params(
         "initializationOptions": initialization_options,
         "capabilities": {
             "general": {"positionEncodings": ["utf-16"]},
-            "workspace": {"configuration": True, "workspaceFolders": True},
+            "workspace": {
+                "configuration": True,
+                "workspaceFolders": True,
+                "symbol": {"symbolKind": {"valueSet": list(range(1, 27))}},
+            },
             "textDocument": {
                 "synchronization": {"didSave": True, "dynamicRegistration": False},
                 "definition": {"linkSupport": True},
@@ -78,6 +82,9 @@ def build_initialize_params(
                 "hover": {"contentFormat": ["markdown", "plaintext"]},
                 "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
                 "publishDiagnostics": {"versionSupport": True},
+                "implementation": {"linkSupport": True},
+                "typeDefinition": {"linkSupport": True},
+                "callHierarchy": {"dynamicRegistration": False},
             },
         },
     }

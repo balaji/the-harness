@@ -25,12 +25,26 @@ class LSPUnavailableError(LSPError):
     """Raised when no LSP server can handle a requested file or extension."""
 
 
+class LSPCapabilityError(LSPError):
+    """Raised when an LSP server does not advertise a required capability."""
+
+    def __init__(self, servers: str, provider: str) -> None:
+        self.servers = servers
+        self.provider = provider
+        super().__init__(f"LSP server(s) {servers} do not advertise capability '{provider}'")
+
+
 class LSPClientProtocol(Protocol):
     """Structural interface implemented by stdio LSP clients and test fakes."""
 
     @property
     def is_alive(self) -> bool:
         """Return whether the underlying LSP transport is still active."""
+        ...
+
+    @property
+    def capabilities(self) -> dict[str, Any]:
+        """Return the server capabilities advertised during ``initialize``."""
         ...
 
     def request(

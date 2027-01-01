@@ -2,22 +2,44 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from the_harness.lsp._diagnostics import drain_clients_into, wait_for_dirty_diagnostics
-from the_harness.lsp.protocol import LSPClientProtocol, LSPError, LSPUnavailableError
+from the_harness.lsp.protocol import (
+    LSPCapabilityError,
+    LSPClientProtocol,
+    LSPError,
+    LSPUnavailableError,
+)
 from the_harness.lsp.servers import LSPServerSpec, build_server_specs, resolve_command
 from the_harness.lsp.stdio_client import DEFAULT_REQUEST_TIMEOUT, StdioLSPClient
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
-    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 DEFAULT_DIAGNOSTICS_WAIT_SECONDS = 1.5
 MAX_SERVER_RESTARTS = 1
+MAX_SCAN_FILES = 10_000
+_SKIP_SCAN_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+    }
+)
 
 type ClientFactory = Callable[[LSPServerSpec, Path, float], LSPClientProtocol]
 
@@ -60,11 +82,93 @@ class LSPManager:
         with self._lock:
             return {uri: doc.version for uri, doc in self._opened.items()}
 
-    def request(self, file_path: Path, method: str, params: dict[str, Any]) -> Any:
+    def request(
+        self,
+        file_path: Path,
+        method: str,
+        params: dict[str, Any],
+        *,
+        required_provider: str | None = None,
+    ) -> Any:
         """Ensure ``file_path`` is synced and send ``method`` to its owning LSP server."""
         resolved = file_path.resolve()
-        client, _ = self._require_synced_client(resolved, mark_dirty=False)
+        client, server_name = self._require_synced_client(resolved, mark_dirty=False)
+        _require_provider(client, server_name, required_provider)
         return client.request(method, params, timeout=self._request_timeout)
+
+    def workspace_request(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        file_path: Path | None = None,
+        required_provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Send a workspace-scoped request to one hinted server or all relevant servers.
+
+        When ``file_path`` is provided, the request is routed to that file's owning server
+        and unavailable servers or missing capabilities raise. Otherwise the request fans
+        out across running servers and enabled servers that match workspace file
+        extensions, skipping servers that are unavailable or lack ``required_provider``.
+        Returns a mapping of server name to response.
+        """
+        if file_path is not None:
+            resolved = file_path.resolve()
+            client, server_name = self._require_synced_client(resolved, mark_dirty=False)
+            _require_provider(client, server_name, required_provider)
+            return {server_name: client.request(method, params, timeout=self._request_timeout)}
+        return self._workspace_fanout(method, params, required_provider=required_provider)
+
+    def _workspace_fanout(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        required_provider: str | None,
+    ) -> dict[str, Any]:
+        candidates = self._workspace_server_names()
+        if not candidates:
+            raise LSPUnavailableError(
+                "No enabled LSP server matches files in this workspace. "
+                "Pass a filePath hint or use Grep/Read instead."
+            )
+        results: dict[str, Any] = {}
+        unsupported: list[str] = []
+        last_error: LSPError | None = None
+        for server_name in candidates:
+            with self._lock:
+                client = self._get_or_start_client(server_name)
+            if client is None:
+                continue
+            try:
+                _require_provider(client, server_name, required_provider)
+                results[server_name] = client.request(method, params, timeout=self._request_timeout)
+            except LSPCapabilityError:
+                unsupported.append(server_name)
+            except LSPError as exc:
+                last_error = exc
+                logger.warning("LSP %s failed on server '%s': %s", method, server_name, exc)
+        if results:
+            return results
+        if unsupported:
+            raise LSPCapabilityError(
+                ", ".join(repr(name) for name in unsupported), required_provider or ""
+            )
+        if last_error is not None:
+            raise last_error
+        raise LSPUnavailableError("No LSP server is available to handle this request")
+
+    def _workspace_server_names(self) -> list[str]:
+        extensions = _workspace_extensions(self._workspace_root)
+        names: list[str] = []
+        for server_name, spec in self._servers.items():
+            if not spec.enabled or server_name in self._unavailable:
+                continue
+            client = self._clients.get(server_name)
+            running = client is not None and client.is_alive
+            if running or any(ext in extensions for ext in spec.extension_to_language):
+                names.append(server_name)
+        return names
 
     def notify_document_change(self, file_path: Path) -> None:
         """Sync a created or modified file with its LSP server and mark it for diagnostics."""
@@ -277,3 +381,34 @@ def _read_text(file_path: Path) -> str:
         return file_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+
+
+def _require_provider(
+    client: LSPClientProtocol,
+    server_name: str,
+    provider: str | None,
+) -> None:
+    if provider is None:
+        return
+    capabilities = getattr(client, "capabilities", None)
+    if capabilities is None:
+        return
+    if not isinstance(capabilities, dict) or not capabilities.get(provider):
+        raise LSPCapabilityError(repr(server_name), provider)
+
+
+def _workspace_extensions(root: Path) -> set[str]:
+    extensions: set[str] = set()
+    seen = 0
+    for _dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            name for name in dirnames if name not in _SKIP_SCAN_DIRS and not name.startswith(".")
+        ]
+        for name in filenames:
+            seen += 1
+            if seen > MAX_SCAN_FILES:
+                return extensions
+            suffix = Path(name).suffix.lower()
+            if suffix:
+                extensions.add(suffix)
+    return extensions
